@@ -233,6 +233,5 @@ Day-by-day notes on what I am building and learning.
 - B1 German drills continued - phrases #82, #83 and #84 of 231 sent via @raisxs_bot ("Das Geschenk ist von meiner Tante aus Deutschland." / "Er interessiert sich für Autos und repariert sie gern selbst." / "Ich denke oft an meine Familie in Marokko.") - index now 85.
 
 ## 2026-11-28
-## 2026-11-28
 - Today's concept (Python): virtual environments - a venv (`python3 -m venv .venv`) gives each project its own isolated packages, so installs never touch the system Python. System pip refuses installs outside a venv (PEP 668, "externally managed environment") - the fix is one venv per project, then `pip install` inside it.
 - B1 German drills continued - phrases #85, #86 and #87 of 231 sent via @raisxs_bot ("Ich lerne Deutsch, weil ich in Deutschland eine Ausbildung machen möchte." / "Er spart jeden Monat Geld, weil er ein Auto kaufen will." / "Ich weiß, dass der Zug um neun Uhr abfährt.") - index now 88.
