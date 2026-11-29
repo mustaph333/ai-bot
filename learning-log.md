@@ -235,3 +235,8 @@ Day-by-day notes on what I am building and learning.
 ## 2026-11-28
 - Today's concept (Python): virtual environments - a venv (`python3 -m venv .venv`) gives each project its own isolated packages, so installs never touch the system Python. System pip refuses installs outside a venv (PEP 668, "externally managed environment") - the fix is one venv per project, then `pip install` inside it.
 - B1 German drills continued - phrases #85, #86 and #87 of 231 sent via @raisxs_bot ("Ich lerne Deutsch, weil ich in Deutschland eine Ausbildung machen möchte." / "Er spart jeden Monat Geld, weil er ein Auto kaufen will." / "Ich weiß, dass der Zug um neun Uhr abfährt.") - index now 88.
+
+## 2026-11-29
+- No coding today - the day went to video work (undersea-cable video build and publish), which stays out of this log by rule.
+- Today's concept (Python): `argparse` - the standard-library module that turns command-line flags into variables, e.g. `python table_watch.py --source 0` picks the webcam while `--source video.mp4` picks a file. `parser.add_argument('--source', default=0)` defines the flag, `parser.parse_args()` reads it, and the value decides which video source OpenCV opens.
+- B1 German drills continued - phrases #88, #89 and #90 of 231 sent via @raisxs_bot ("Sie sagt, dass sie morgen früher kommen kann." / "Wir bleiben heute zu Hause, weil es stark regnet." / "Er ist glücklich, weil er die Prüfung bestanden hat.") - index now 91.
