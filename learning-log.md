@@ -240,3 +240,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today - the day went to video work (undersea-cable video build and publish), which stays out of this log by rule.
 - Today's concept (Python): `argparse` - the standard-library module that turns command-line flags into variables, e.g. `python table_watch.py --source 0` picks the webcam while `--source video.mp4` picks a file. `parser.add_argument('--source', default=0)` defines the flag, `parser.parse_args()` reads it, and the value decides which video source OpenCV opens.
 - B1 German drills continued - phrases #88, #89 and #90 of 231 sent via @raisxs_bot ("Sie sagt, dass sie morgen früher kommen kann." / "Wir bleiben heute zu Hause, weil es stark regnet." / "Er ist glücklich, weil er die Prüfung bestanden hat.") - index now 91.
+
+## 2026-12-02
+- No coding today - the day went to the usage-guard pause lifting after the weekly reset (automation back on, @raisxs_bot healthy again) and admin threads.
+- Today's concept (Python): f-strings - `f"Price: {price} dh"` drops a variable's value straight into a string, much cleaner than joining pieces with `+`. My @raisxs_bot builds its Telegram replies this way, e.g. `f"Hello {name}"`.
+- B1 German drills continued - phrase #91 of 231 sent via @raisxs_bot ("Ich glaube, dass Übung wirklich den Meister macht." / "I believe practice really makes perfect.") - index now 92.
