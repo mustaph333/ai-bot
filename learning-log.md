@@ -245,3 +245,23 @@ Day-by-day notes on what I am building and learning.
 - No coding today - the day went to the usage-guard pause lifting after the weekly reset (automation back on, @raisxs_bot healthy again) and admin threads.
 - Today's concept (Python): f-strings - `f"Price: {price} dh"` drops a variable's value straight into a string, much cleaner than joining pieces with `+`. My @raisxs_bot builds its Telegram replies this way, e.g. `f"Hello {name}"`.
 - B1 German drills continued - phrase #91 of 231 sent via @raisxs_bot ("Ich glaube, dass Übung wirklich den Meister macht." / "I believe practice really makes perfect.") - index now 92.
+
+## 2026-12-03
+- No coding today - Isaac has been quiet since yesterday evening, and the day went to keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green) and the reel watch.
+- Today's concept (Python): the `json` module - `json.load()` reads a JSON file into a Python dict or list, and `json.dump()` writes one back. My @raisxs_bot stores its state this way (seen-message files, language-mode flags), so it remembers things between restarts.
+- B1 German drills continued - phrases #92, #93 and #94 of 231 sent via @raisxs_bot ("Sie trinkt viel Wasser, weil das gesund ist." / "Ich habe gehört, dass du einen neuen Job suchst." / "Er kann nicht kommen, weil sein Auto kaputt ist.") - index now 95.
+
+## 2026-12-04
+- No coding today - the day went to admin threads (the Amendis bill, the amlou buyer draft, the Meta One Essential trial ending 5 Dec) and keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green).
+- Today's concept (Django): the ORM - instead of writing SQL by hand, you query the database with Python: `Order.objects.filter(city="Tanger")` returns every order from Tangier, and `.count()` tells you how many. That is how the COD order-manager dashboard would list and count orders without a single SQL string.
+- B1 German drills continued - phrases #95, #96 and #97 of 231 sent via @raisxs_bot ("Wir freuen uns, dass du uns bald besuchst." / "Sie ist müde, weil sie die ganze Nacht gearbeitet hat." / "Ich denke, dass wir morgen mehr Zeit brauchen.") - index now 98.
+
+## 2026-12-05
+- No coding today - the day went to keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green) and the reel watch.
+- Today's concept (Python): `enumerate()` - looping with `for i, word in enumerate(words)` gives you both the index and the item, so you don't need a separate counter variable. My @raisxs_bot could use it when numbering the Tashelhit words it sends back in a list.
+- B1 German drills continued - phrases #98, #99 and #100 of 231 sent via @raisxs_bot ("Er bleibt länger im Büro, weil er die Arbeit heute fertig machen muss." / "Alle sagen, dass dieses Restaurant sehr gut ist." / "Ich lerne jeden Tag, weil ich die Prüfung im Frühjahr bestehen will.") - index now 101.
+
+## 2026-12-06
+- No coding today - the day went to video work (king parable v2), which stays out of this log by rule.
+- Today's concept (Python): the `logging` module - `import logging`, then `logging.basicConfig(level=logging.INFO)` and `logging.info("bot started")` writes timestamped log lines instead of bare `print()` calls. Levels go DEBUG, INFO, WARNING, ERROR, so you can silence the chatty stuff and keep the errors; with a file handler the messages land in a log file, so a crash leaves a trail to read afterwards. My @raisxs_bot could log each reply this way instead of printing to the terminal.
+- B1 German drills continued - phrases #101, #102 and #103 of 231 sent via @raisxs_bot ("Sie ruft mich an, weil sie eine Frage hat." / "Er hat mir erklärt, dass der Ofen sehr heiß wird." / "Ich bin sicher, dass wir das zusammen schaffen.") - index now 104.
