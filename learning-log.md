@@ -265,3 +265,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today - the day went to video work (king parable v2), which stays out of this log by rule.
 - Today's concept (Python): the `logging` module - `import logging`, then `logging.basicConfig(level=logging.INFO)` and `logging.info("bot started")` writes timestamped log lines instead of bare `print()` calls. Levels go DEBUG, INFO, WARNING, ERROR, so you can silence the chatty stuff and keep the errors; with a file handler the messages land in a log file, so a crash leaves a trail to read afterwards. My @raisxs_bot could log each reply this way instead of printing to the terminal.
 - B1 German drills continued - phrases #101, #102 and #103 of 231 sent via @raisxs_bot ("Sie ruft mich an, weil sie eine Frage hat." / "Er hat mir erklärt, dass der Ofen sehr heiß wird." / "Ich bin sicher, dass wir das zusammen schaffen.") - index now 104.
+
+## 2026-12-07
+- No coding today - the day went to keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green) and the reel watch.
+- Today's concept (Python): sets - a `set` only keeps unique items, so `processed = set()` plus `if msg_id not in processed` is the fast way to check whether something was already handled. Membership checks stay quick no matter how big the set gets, unlike scanning a list from the start each time. That is how my reel-react check keeps its 243 processed message IDs without ever reacting twice to the same share.
+- B1 German drills continued - phrases #104 and #105 of 231 sent via @raisxs_bot ("Wir nehmen den Bus, weil das Taxi zu teuer ist." / "Sie lacht, weil der Witz so lustig war.") - index now 106.
