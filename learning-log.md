@@ -270,3 +270,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today - the day went to keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green) and the reel watch.
 - Today's concept (Python): sets - a `set` only keeps unique items, so `processed = set()` plus `if msg_id not in processed` is the fast way to check whether something was already handled. Membership checks stay quick no matter how big the set gets, unlike scanning a list from the start each time. That is how my reel-react check keeps its 243 processed message IDs without ever reacting twice to the same share.
 - B1 German drills continued - phrases #104 and #105 of 231 sent via @raisxs_bot ("Wir nehmen den Bus, weil das Taxi zu teuer ist." / "Sie lacht, weil der Witz so lustig war.") - index now 106.
+
+## 2026-12-08
+- No coding today - the day went to video work, which stays out of this log by rule, and keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green).
+- Today's concept (Python): `dict.get()` - `mode = lang_mode.get(chat_id, "tashelhit")` returns the stored value if the key exists, or the default instead of crashing with a `KeyError` the way `lang_mode[chat_id]` would. That is the safe way to read per-chat state in my @raisxs_bot, where a brand-new chat has no entry yet.
+- B1 German drills continued - phrases #107, #108 and #109 of 231 sent via @raisxs_bot ("Obwohl er müde war, hat er noch lange gearbeitet." / "Es regnet stark, deshalb bleiben wir zu Hause." / "Sie ist krank, aber sie geht trotzdem zur Arbeit.") - index now 110 (#106, "Wenn ich Zeit habe, rufe ich dich an.", went out late on 2026-12-07).
