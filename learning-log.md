@@ -275,3 +275,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today - the day went to video work, which stays out of this log by rule, and keeping @raisxs_bot healthy (watchdogs, relay, usage guard all green).
 - Today's concept (Python): `dict.get()` - `mode = lang_mode.get(chat_id, "tashelhit")` returns the stored value if the key exists, or the default instead of crashing with a `KeyError` the way `lang_mode[chat_id]` would. That is the safe way to read per-chat state in my @raisxs_bot, where a brand-new chat has no entry yet.
 - B1 German drills continued - phrases #107, #108 and #109 of 231 sent via @raisxs_bot ("Obwohl er müde war, hat er noch lange gearbeitet." / "Es regnet stark, deshalb bleiben wir zu Hause." / "Sie ist krank, aber sie geht trotzdem zur Arbeit.") - index now 110 (#106, "Wenn ich Zeit habe, rufe ich dich an.", went out late on 2026-12-07).
+
+## 2026-12-09
+- No coding today, so this is a study note only - no completed work to log.
+- Today's concept (Python/AI): `try` / `except` around an API call - wrap the risky call (for example asking an AI model for a reply) in `try:`, and put a fallback reply in `except Exception:` so one failed request does not crash the whole bot. Catching the error, logging it, and answering with a simple fallback keeps @raisxs_bot alive for the next message.
+- B1 German drills continued - phrases #110, #111 and #112 of 231 sent via @raisxs_bot ("Wenn das Wetter gut ist, gehen wir ans Meer." / "Obwohl das Essen teuer war, hat es nicht gut geschmeckt." / "Er lernt jeden Tag, deshalb wird sein Deutsch immer besser.") - index now 113.
