@@ -280,3 +280,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today, so this is a study note only - no completed work to log.
 - Today's concept (Python/AI): `try` / `except` around an API call - wrap the risky call (for example asking an AI model for a reply) in `try:`, and put a fallback reply in `except Exception:` so one failed request does not crash the whole bot. Catching the error, logging it, and answering with a simple fallback keeps @raisxs_bot alive for the next message.
 - B1 German drills continued - phrases #110, #111 and #112 of 231 sent via @raisxs_bot ("Wenn das Wetter gut ist, gehen wir ans Meer." / "Obwohl das Essen teuer war, hat es nicht gut geschmeckt." / "Er lernt jeden Tag, deshalb wird sein Deutsch immer besser.") - index now 113.
+
+## 2026-12-10
+- No coding today, so this is a study note only - no completed work to log.
+- Today's concept (Python/automation): HTTP timeouts - `requests.get(url, timeout=10)` tells Python to give up after 10 seconds instead of waiting forever on a slow or dead server. Without a timeout, one hung API call can freeze a bot or a scheduled script indefinitely; with one, it raises an error you can catch, log, and retry on the next run. Every network call in @raisxs_bot should carry a timeout for exactly this reason.
+- B1 German drills continued - phrases #113, #114 and #115 of 231 sent via @raisxs_bot ("Wenn ich in Deutschland bin, möchte ich viele Städte sehen." / "Obwohl ich wenig Geld habe, bin ich zufrieden mit meinem Leben." / "Der Zug war verspätet, deshalb bin ich zu spät gekommen.") - index now 116.
