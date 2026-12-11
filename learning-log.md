@@ -285,3 +285,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today, so this is a study note only - no completed work to log.
 - Today's concept (Python/automation): HTTP timeouts - `requests.get(url, timeout=10)` tells Python to give up after 10 seconds instead of waiting forever on a slow or dead server. Without a timeout, one hung API call can freeze a bot or a scheduled script indefinitely; with one, it raises an error you can catch, log, and retry on the next run. Every network call in @raisxs_bot should carry a timeout for exactly this reason.
 - B1 German drills continued - phrases #113, #114 and #115 of 231 sent via @raisxs_bot ("Wenn ich in Deutschland bin, möchte ich viele Städte sehen." / "Obwohl ich wenig Geld habe, bin ich zufrieden mit meinem Leben." / "Der Zug war verspätet, deshalb bin ich zu spät gekommen.") - index now 116.
+
+## 2026-12-11
+- No coding today, so this is a study note only - no completed work to log.
+- Today's concept (Python/automation): environment variables for secrets - `os.environ.get("API_KEY")` reads a key from the environment instead of hard-coding it in the source. That keeps tokens out of GitHub history (where anyone can find them forever) and lets the same code run locally and on a server with different keys. If the variable is missing, fail early with a clear message rather than crashing later on a confusing API error.
+- B1 German drills continued - phrases #116, #117 and #118 of 231 sent via @raisxs_bot ("Wenn du Hilfe brauchst, sag mir einfach Bescheid." / "Er spricht langsam, aber ich verstehe trotzdem nicht alles." / "Wenn man gesund bleiben will, muss man Sport machen.") - index now 119.
