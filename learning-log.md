@@ -290,3 +290,8 @@ Day-by-day notes on what I am building and learning.
 - No coding today, so this is a study note only - no completed work to log.
 - Today's concept (Python/automation): environment variables for secrets - `os.environ.get("API_KEY")` reads a key from the environment instead of hard-coding it in the source. That keeps tokens out of GitHub history (where anyone can find them forever) and lets the same code run locally and on a server with different keys. If the variable is missing, fail early with a clear message rather than crashing later on a confusing API error.
 - B1 German drills continued - phrases #116, #117 and #118 of 231 sent via @raisxs_bot ("Wenn du Hilfe brauchst, sag mir einfach Bescheid." / "Er spricht langsam, aber ich verstehe trotzdem nicht alles." / "Wenn man gesund bleiben will, muss man Sport machen.") - index now 119.
+
+## 2026-12-12
+- No coding today, so this is a study note only - no completed work to log.
+- Today's concept (Django): URL routing with path converters - `path("users/<int:id>/", views.user_detail)` matches only a whole number and passes it to the view as an `int`, so `/users/abc/` returns a 404 instead of crashing the view. Naming the route (`name="user-detail"`) lets templates and redirects build the URL with `reverse()` instead of hard-coding it, so changing the path later breaks nothing.
+- B1 German drills continued - phrases #119, #120 and #121 of 231 sent via @raisxs_bot ("Obwohl sie weit weg wohnt, besucht sie uns oft." / "Ich war müde, deshalb bin ich früh ins Bett gegangen." / "Wenn der Ofen heiß ist, kommen die Brote hinein.") - index now 122.
