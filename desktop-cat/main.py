@@ -21,6 +21,7 @@ import brain as brain_module
 import memory as memory_module
 import router
 import updater
+import watch
 import vision
 import voice
 from cat_ui import CatUI
@@ -43,6 +44,7 @@ VOICE_NAME = getattr(config, "VOICE_NAME", "") or None
 PROACTIVE = getattr(config, "PROACTIVE_SUGGESTIONS", True)
 AUTO_UPDATE = getattr(config, "AUTO_UPDATE", True)
 AUTO_RESTART = getattr(config, "AUTO_RESTART", False)
+WATCH_REMINDERS = getattr(config, "WATCH_REMINDERS", True)
 
 
 class DesktopCat:
@@ -63,6 +65,8 @@ class DesktopCat:
             "clipboard_set": self._clipboard_set,
             "describe_screen": self.describe_screen,
         }
+        if WATCH_REMINDERS:
+            watch.ensure_default_reminders(self.memory)
         self._restore_reminders()
 
     # ---------- clipboard (via tkinter, thread-safe enough) ----------
@@ -92,16 +96,24 @@ class DesktopCat:
 
     def schedule_reminder(self, seconds, text):
         self.memory.add_reminder(seconds, text)
-        self._arm_timer(seconds, text)
+        self._arm_timer(seconds, {"text": text})
 
-    def _arm_timer(self, seconds, text):
+    def _arm_timer(self, seconds, reminder):
         timer = threading.Timer(seconds, self._fire_reminder,
-                                args=(text,))
+                                args=(reminder,))
         timer.daemon = True
         timer.start()
 
-    def _fire_reminder(self, text):
-        self.memory.due_reminders()  # clean the stored copy
+    def _fire_reminder(self, reminder):
+        text = reminder.get("text", "Reminder!")
+        if reminder.get("tag") and reminder.get("repeat_days"):
+            # Weekly watch reminder: roll to next week, re-arm.
+            due = self.memory.reschedule_repeat(
+                reminder["tag"], reminder["repeat_days"])
+            if due:
+                self._arm_timer(max(1, due - time.time()), reminder)
+        else:
+            self.memory.due_reminders()  # clean the stored copy
         self.ui.show_reply(f"⏰ {text}", seconds=25)
         voice.speak(f"Reminder: {text}", enabled=VOICE_OUT, voice_name=VOICE_NAME)
 
@@ -109,9 +121,13 @@ class DesktopCat:
         for r in list(self.memory.reminders):
             wait = r.get("due", 0) - time.time()
             if wait > 0:
-                self._arm_timer(wait, r["text"])
+                self._arm_timer(wait, r)
+            elif r.get("tag") and r.get("repeat_days"):
+                # Missed while asleep: fire once, then weekly.
+                self._arm_timer(2, r)
             else:
-                self._arm_timer(2, r["text"] + " (was due while I slept)")
+                late = dict(r, text=r["text"] + " (was due while I slept)")
+                self._arm_timer(2, late)
 
     # ---------- screen vision ----------
 

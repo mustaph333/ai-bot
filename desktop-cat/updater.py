@@ -15,6 +15,7 @@
 
 import json
 import os
+import re
 import threading
 import urllib.request
 
@@ -28,9 +29,11 @@ MANIFEST_URL = BASE_URL + "version.json"
 CODE_FILES = {
     "main.py", "actions.py", "brain.py", "cat_ui.py",
     "memory.py", "router.py", "vision.py", "voice.py",
-    "updater.py", "version.py", "tests.py",
+    "skills.py", "updater.py", "watch.py", "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }
+# Bro's playbooks: skills/<name>.md only, strict name shape.
+SKILL_FILE_RE = re.compile(r"^skills/[a-z0-9][a-z0-9-]*\.md$")
 # Belt and braces: these are refused even if a manifest lists them.
 PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md"}
 
@@ -54,10 +57,13 @@ def _fetch_bytes(url, timeout=8):
 
 
 def _is_safe_name(name):
-    return (isinstance(name, str)
-            and name in CODE_FILES
-            and name not in PROTECTED
-            and os.path.basename(name) == name)
+    if not isinstance(name, str) or name in PROTECTED:
+        return False
+    if name in CODE_FILES:
+        return os.path.basename(name) == name
+    # skills/<name>.md - no dots, slashes or traversal beyond
+    # the one fixed folder, enforced by the regex shape.
+    return bool(SKILL_FILE_RE.match(name))
 
 
 def check_and_update(base_dir=None, fetch=None, local_version=None):
@@ -89,6 +95,8 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
                 raise ValueError(f"empty download: {name}")
             if name.endswith(".py"):
                 compile(data.decode("utf-8"), name, "exec")
+            elif name.endswith(".md"):
+                data.decode("utf-8")  # playbooks must be text
             downloads[name] = data
 
         changed = []
@@ -107,6 +115,7 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
         try:
             for name in changed:
                 path = os.path.join(base_dir, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
                 if os.path.exists(path):
                     with open(path, "rb") as f:
                         old = f.read()

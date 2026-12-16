@@ -1,4 +1,4 @@
-# Desktop Cat 🐱 v2.1 — your own free AI agent, like bro
+# Desktop Cat 🐱 v2.3 — your own free AI agent, like bro
 
 A small cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,41 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 Click the cat → type (or 🎤 talk) → it answers in a bubble.
 Drag it anywhere. Right-click it to close.
 ```
+
+## What's new in v2.3 — gaming, drivers, anime 🎮
+
+Isaac picked the skills: **gaming-coach** (FPS first,
+RTX 2060 settings per game type, quiet mid-match),
+**driver-watch** (weekly driver check reminder Mon 19:00;
+nvidia-smi + nvidia.com only, never third-party driver
+sites, clean install only when fixing a problem), and
+**anime-watch** (Mushoku Tensei, Re:Zero, Black Clover,
+One Piece, Tokyo Revengers — zero spoilers, ever).
+
+Weekly watch reminders seed themselves once and repeat:
+drivers Mon 19:00, Tokyo Revengers Fri 19:30, Black
+Clover Sat 16:30, anime check Sun 20:00. No duplicates
+on restart/upgrade. Off switch in config.py:
+`WATCH_REMINDERS = False`.
+
+## What's new in v2.2 — skills 🧠
+
+Bro gives the cat new skills from his side, like Gemini
+API skills: short markdown playbooks in the `skills/`
+folder. The cat reads the relevant one before answering
+(all of them while they're few, keyword-matched as they
+grow), and auto-update delivers new/edited skills — you
+do nothing.
+
+Starter skills: **money-guard** (check before paying,
+scams, CIH retries, never share keys), **gaming-coach**
+(FPS-friendly, game mode), **study-coach** (Python /
+Django / German B1), **video-helper** (Triple Hook,
+Dopamine Loop, keywords, covers for JINX XS),
+**pc-helper** (safe fixes, never delete system files).
+
+Say **`skills`** to list them, **`skill: money-guard`**
+to read one.
 
 ## What's new in v2.1 — auto-update 🔄
 
@@ -150,6 +185,7 @@ optional libraries never crash it — that feature just says so.
 | `vision.py` | Screenshot (Pillow) + click-coordinate math |
 | `router.py` | Instant local commands, no brain needed |
 | `voice.py` | Ears (SpeechRecognition, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
+| `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
 | `tests.py` | `python tests.py` — 22 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |

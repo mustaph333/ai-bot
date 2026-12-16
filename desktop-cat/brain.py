@@ -25,6 +25,8 @@ import re
 
 import requests
 
+import skills as skills_module
+
 TOOL_MENU = """
 Actions you may request (exactly these names, or null):
 - {"name": "open_app", "app": "<app from the list>"}
@@ -121,19 +123,24 @@ class GeminiBrain(Brain):
         data = response.json()
         return data["candidates"][0]["content"]["parts"][0]["text"]
 
-    def think(self, user_text, memory_text, apps, folders):
+    def think(self, user_text, memory_text, apps, folders,
+              skills_text=None):
         if not self.api_key:
             return _fallback(
                 "I have no brain yet, Isaac. Paste your free Gemini "
                 "key into config.py and restart me. Local tricks "
                 "(time, notes, reminders) still work.")
-        prompt = "\n".join([
+        if skills_text is None:
+            # Bro's playbooks, loaded fresh so auto-updated
+            # skills count immediately.
+            skills_text = skills_module.relevant_skills_text(user_text)
+        prompt = "\n".join(filter(None, [
             PERSONALITY.format(name=self.user_name),
             "Apps you can open: " + ", ".join(sorted(apps)),
             "Folders you can open: " + ", ".join(sorted(folders)),
-            memory_text, TOOL_MENU, OUTPUT_RULES,
+            memory_text, skills_text, TOOL_MENU, OUTPUT_RULES,
             f"{self.user_name} says: {user_text}",
-        ])
+        ]))
         try:
             text = self._call([{"text": prompt}])
         except Exception as exc:

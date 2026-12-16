@@ -122,13 +122,52 @@ class Memory:
                                 "text": text})
         self.save()
 
+    def add_reminder_at(self, due, text, tag=None, repeat_days=None):
+        """Add a reminder for an epoch time. Tagged reminders
+        are added once only - returns False if the tag exists
+        (watch reminders never duplicate)."""
+        if tag and any(r.get("tag") == tag for r in self.reminders):
+            return False
+        entry = {"due": float(due), "text": text}
+        if tag:
+            entry["tag"] = tag
+        if repeat_days:
+            entry["repeat_days"] = repeat_days
+        self.reminders.append(entry)
+        self.save()
+        return True
+
+    def reschedule_repeat(self, tag, repeat_days):
+        """Move a repeating reminder to its next cycle.
+        Returns the new due epoch, or None if not found."""
+        now = time.time()
+        for r in self.reminders:
+            if r.get("tag") == tag:
+                step = max(1, int(repeat_days)) * 86400
+                due = r.get("due", now)
+                while due <= now:
+                    due += step
+                r["due"] = due
+                self.save()
+                return due
+        return None
+
     def due_reminders(self):
-        """Pop reminders whose time has come; return their texts."""
+        """Pop reminders whose time has come; return their texts.
+        Repeating reminders roll to their next cycle instead."""
         now = time.time()
         due = [r for r in self.reminders if r.get("due", 0) <= now]
         if due:
-            self.reminders = [r for r in self.reminders
-                              if r.get("due", 0) > now]
+            keep = []
+            for r in self.reminders:
+                if r.get("due", 0) > now:
+                    keep.append(r)
+                elif r.get("repeat_days"):
+                    step = max(1, int(r["repeat_days"])) * 86400
+                    while r["due"] <= now:
+                        r["due"] += step
+                    keep.append(r)
+            self.reminders = keep
             self.save()
         return [r["text"] for r in due]
 

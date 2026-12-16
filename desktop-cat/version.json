@@ -1,5 +1,5 @@
 {
-  "version": "2.1.0",
+  "version": "2.3.0",
   "files": [
     "main.py",
     "actions.py",
@@ -9,11 +9,20 @@
     "router.py",
     "vision.py",
     "voice.py",
+    "skills.py",
     "updater.py",
+    "watch.py",
     "version.py",
     "tests.py",
     "config.example.py",
     "requirements.txt",
-    "README.md"
+    "README.md",
+    "skills/gaming-coach.md",
+    "skills/money-guard.md",
+    "skills/pc-helper.md",
+    "skills/study-coach.md",
+    "skills/video-helper.md",
+    "skills/driver-watch.md",
+    "skills/anime-watch.md"
   ]
 }

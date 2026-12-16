@@ -68,3 +68,9 @@ AUTO_UPDATE = True
 # After an update lands: False = bubble "restart me" and wait
 # for you. True = cat restarts itself into the new version.
 AUTO_RESTART = False
+
+# Watch reminders: True = cat seeds weekly reminders once -
+# driver check (Mon 19:00), Tokyo Revengers (Fri 19:30),
+# Black Clover (Sat 16:30), anime check (Sun 20:00).
+# They repeat weekly and never duplicate. False = none.
+WATCH_REMINDERS = True

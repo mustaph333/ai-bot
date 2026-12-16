@@ -14,6 +14,8 @@
 
 import re
 
+import skills as skills_module
+
 _SCREEN_PHRASES = (
     "what is on my screen", "what's on my screen", "look at my screen",
     "see my screen", "describe my screen", "what do you see",
@@ -26,6 +28,21 @@ def parse_local(text, apps=(), folders=()):
     low = raw.lower()
     if not low:
         return None
+
+    # --- skills (bro's playbooks) ---
+    if low in ("skills", "my skills", "list skills", "show skills",
+               "what skills do you have"):
+        return {"reply": skills_module.skills_listing()}
+    m = re.match(r"skill[:\s]+(.+)", raw, re.I)
+    if m:
+        skill = skills_module.get_skill(m.group(1))
+        if skill:
+            body = skill["body"]
+            if len(body) > 900:
+                body = body[:900].rsplit("\n", 1)[0] + "\n..."
+            return {"reply": body}
+        return {"reply": "No skill by that name. Say 'skills' "
+                         "to see mine."}
 
     # --- memory ---
     m = re.match(r"(?:remember(?: that)?|احفظ|تذكر)\s+(.+)", raw, re.I)

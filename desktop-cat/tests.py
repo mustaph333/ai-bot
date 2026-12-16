@@ -12,7 +12,9 @@ import actions
 import brain
 import memory as memory_module
 import router
+import skills as skills_module
 import updater
+import watch
 import vision
 
 
@@ -267,6 +269,141 @@ class TestUpdater(unittest.TestCase):
             base_dir=self.dir, fetch=fetch, local_version="2.0.0")
         self.assertEqual(out["status"], "offline")
         self.assertEqual(out["files_changed"], [])
+
+
+class TestSkills(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.sdir = os.path.join(self.dir, "skills")
+        os.makedirs(self.sdir)
+        with open(os.path.join(self.sdir, "money-guard.md"),
+                  "w", encoding="utf-8") as f:
+            f.write("# money-guard - protect his money\n"
+                    "keywords: money, pay, scam\n\nCheck totals.\n")
+        with open(os.path.join(self.sdir, "gaming-coach.md"),
+                  "w", encoding="utf-8") as f:
+            f.write("# gaming-coach - FPS friendly\n"
+                    "keywords: fps, game\n\nStay quiet.\n")
+        with open(os.path.join(self.sdir, "Bad Name.md"), "w") as f:
+            f.write("# junk\n")
+
+    def test_list_and_get(self):
+        names = [s["name"] for s in
+                 skills_module.list_skills(self.sdir)]
+        self.assertEqual(names, ["gaming-coach", "money-guard"])
+        skill = skills_module.get_skill("money guard", self.sdir)
+        self.assertIn("protect his money", skill["title"])
+        self.assertIn("pay", skill["keywords"])
+        self.assertIsNone(skills_module.get_skill("nope", self.sdir))
+
+    def test_relevant_text_all_when_small(self):
+        text = skills_module.relevant_skills_text(
+            "hello", skills_dir=self.sdir)
+        self.assertIn("Check totals.", text)
+        self.assertIn("Stay quiet.", text)
+
+    def test_relevant_text_keyword_match_when_many(self):
+        big = "# big - filler\nkeywords: zzz\n\n" + "x" * 13000
+        with open(os.path.join(self.sdir, "big.md"),
+                  "w", encoding="utf-8") as f:
+            f.write(big)
+        text = skills_module.relevant_skills_text(
+            "should I pay for this?", skills_dir=self.sdir)
+        self.assertIn("Check totals.", text)
+        self.assertNotIn("Stay quiet.", text)
+        self.assertIn("gaming-coach", text)  # index line
+
+    def test_listing_and_router(self):
+        self.assertIn("money-guard",
+                      skills_module.skills_listing(self.sdir))
+        self.assertIn("My skills", router.parse_local("skills")
+                      ["reply"])
+        self.assertIn("money-guard",
+                      router.parse_local("skill: money-guard")
+                      ["reply"])
+
+    def test_starter_skills_ship(self):
+        names = [s["name"] for s in skills_module.list_skills()]
+        for expected in ("money-guard", "gaming-coach",
+                         "study-coach", "video-helper", "pc-helper",
+                         "driver-watch", "anime-watch"):
+            self.assertIn(expected, names)
+        for skill in skills_module.list_skills():
+            self.assertTrue(skill["keywords"], skill["name"])
+
+
+class TestUpdaterSkills(unittest.TestCase):
+    def test_skill_paths_safe_and_traversal_refused(self):
+        self.assertTrue(updater._is_safe_name("skills/money-guard.md"))
+        for bad in ("skills/../config.py", "skills/evil.py",
+                    "skills/sub/x.md", "../skills/x.md",
+                    "skills/UPPER.md", "skills/.md", "config.py"):
+            self.assertFalse(updater._is_safe_name(bad), bad)
+
+    def test_update_delivers_new_skill(self):
+        base = tempfile.mkdtemp()
+        manifest = {"version": "2.2.0",
+                    "files": ["skills/money-guard.md",
+                              "skills/../config.py"]}
+        def fetch(url):
+            if url.endswith("version.json"):
+                return json.dumps(manifest).encode()
+            if url.endswith("skills/money-guard.md"):
+                return b"# money-guard\nkeywords: money\n\nRules.\n"
+            raise OSError("404 " + url)
+        out = updater.check_and_update(
+            base_dir=base, fetch=fetch, local_version="2.1.0")
+        self.assertEqual(out["status"], "updated")
+        self.assertEqual(out["files_changed"],
+                         ["skills/money-guard.md"])
+        path = os.path.join(base, "skills", "money-guard.md")
+        self.assertIn("Rules.", open(path).read())
+        self.assertFalse(os.path.exists(
+            os.path.join(base, "config.py")))
+
+
+class TestWatchReminders(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.mem = memory_module.Memory(
+            md_path=os.path.join(self.tmp, "memory.md"),
+            json_path=os.path.join(self.tmp, "memory.json"))
+
+    def test_next_occurrence(self):
+        from datetime import datetime
+        # Wed 2026-12-16 09:00 -> Black Clover Sat 16:30 same week
+        now = datetime(2026, 12, 16, 9, 0)
+        due = datetime.fromtimestamp(
+            watch.next_occurrence(5, 16, 30, now=now))
+        self.assertEqual((due.weekday(), due.hour, due.minute),
+                         (5, 16, 30))
+        self.assertEqual(due.day, 19)
+        # Same day but time passed -> next week
+        late = datetime(2026, 12, 19, 17, 0)
+        due2 = datetime.fromtimestamp(
+            watch.next_occurrence(5, 16, 30, now=late))
+        self.assertEqual(due2.day, 26)
+
+    def test_seed_once_no_duplicates(self):
+        added = watch.ensure_default_reminders(self.mem)
+        self.assertEqual(len(added), 4)
+        self.assertEqual(watch.ensure_default_reminders(self.mem), [])
+        tags = [r.get("tag") for r in self.mem.reminders]
+        self.assertEqual(len(tags), len(set(tags)))
+        for r in self.mem.reminders:
+            self.assertEqual(r["repeat_days"], 7)
+
+    def test_repeat_rolls_forward_not_popped(self):
+        import time as _t
+        self.mem.add_reminder_at(_t.time() - 10, "driver check",
+                                 tag="watch:drivers", repeat_days=7)
+        self.assertEqual(self.mem.due_reminders(), ["driver check"])
+        self.assertEqual(len(self.mem.reminders), 1)
+        self.assertGreater(self.mem.reminders[0]["due"], _t.time())
+        # reschedule_repeat also advances a due tag
+        self.mem.reminders[0]["due"] = _t.time() - 5
+        due = self.mem.reschedule_repeat("watch:drivers", 7)
+        self.assertGreater(due, _t.time())
 
 
 if __name__ == "__main__":
