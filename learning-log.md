@@ -295,3 +295,18 @@ Day-by-day notes on what I am building and learning.
 - No coding today, so this is a study note only - no completed work to log.
 - Today's concept (Django): URL routing with path converters - `path("users/<int:id>/", views.user_detail)` matches only a whole number and passes it to the view as an `int`, so `/users/abc/` returns a 404 instead of crashing the view. Naming the route (`name="user-detail"`) lets templates and redirects build the URL with `reverse()` instead of hard-coding it, so changing the path later breaks nothing.
 - B1 German drills continued - phrases #119, #120 and #121 of 231 sent via @raisxs_bot ("Obwohl sie weit weg wohnt, besucht sie uns oft." / "Ich war müde, deshalb bin ich früh ins Bett gegangen." / "Wenn der Ofen heiß ist, kommen die Brote hinein.") - index now 122.
+
+## 2026-12-13
+- Built Desktop Cat v1: a Python/tkinter floating, draggable, always-on-top desktop cat with a Gemini brain called over plain HTTPS, a witty-cat personality that matches English/Arabic, and memory in `memory.md`/`memory.json` read before replies.
+- Today's concept (AI agents): an agent "learning" is mostly writing memory files and reading them before acting - learned commands and mistake notes persist, even though the underlying model itself does not get smarter. The cat also uses a hard action allowlist (open app/website, search, reminders; typing/keys only after confirmation; no delete, no arbitrary shell).
+- B1 German drills continued - phrases #122, #123 and #124 of 231 sent via @raisxs_bot ("Obwohl der Test schwer war, habe ich ihn bestanden." / "Sie spart Geld, deshalb kauft sie nichts Unnötiges." / "Wenn ich mehr verdiene, schicke ich meiner Familie Geld.") - index now 125.
+
+## 2026-12-14
+- No coding today, so this is a study note only - no completed work to log.
+- Today's concept (Django): `get_object_or_404` - in a detail view, `post = get_object_or_404(Post, id=id)` returns the object or a clean 404 page if it does not exist, instead of crashing with a `DoesNotExist` 500 error. It pairs with yesterday's URL routing: the route captures `<int:id>`, and the view safely turns that id into an object or a not-found response.
+- B1 German drills continued - phrases #125, #126 and #127 of 231 sent via @raisxs_bot ("Obwohl es kalt war, sind wir spazieren gegangen." / "Der Bus ist ausgefallen, deshalb musste ich zu Fuß gehen." / "Ich muss morgen früh aufstehen, weil ich um sieben anfange.") - index now 128.
+
+## 2026-12-15
+- No coding today, so this is a study note only - no completed work to log.
+- Today's concept (Django): QuerySet filtering - `Post.objects.filter(published=True).order_by("-created_at")` builds a database query step by step, but Django does not actually run it until the results are used (for example in a template loop). This lazy evaluation means chaining filters is cheap, and adding `[:5]` turns into a LIMIT so the database only returns the five rows needed instead of the whole table.
+- B1 German drills continued - phrases #128, #129 and #130 of 231 sent via @raisxs_bot ("Er kann sehr gut kochen und will Koch werden." / "Wir dürfen hier nicht rauchen, das ist verboten." / "Sie wollte gestern anrufen, aber sie hatte keine Zeit.") - index now 131.
