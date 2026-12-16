@@ -1,36 +1,86 @@
 # ============================================================
-#  cat_ui.py - the cat you see on screen
+#  cat_ui.py - the character you see on screen
 #
-#  Pure tkinter (built into Python, nothing to install).
-#  The cat is drawn with simple shapes - no image files.
+#  Sprite-based since v2.8: the blue cat is EXACTLY the
+#  character-sheet art Isaac picked (assets/pose-*.png,
+#  transparent cut-outs) - idle/wave/sleep/think/happy/
+#  angry poses switch with what he is doing. If the asset
+#  files are missing he falls back to the drawn blue cat.
+#  CHARACTER = "blackhole" = black hole in the universe;
+#  CHARACTER = "cat" = the orange cat. Behaviour identical.
 #  Window is transparent, always on top, and draggable.
-#  Click the cat (or press Ctrl+Space while it is focused)
-#  to type to it. Replies appear in a speech bubble.
+#  Click him (or press Ctrl+Space while he is focused)
+#  to type to him. Replies appear in a speech bubble.
 # ============================================================
 
+import math
+import os
+import time
 import tkinter as tk
 
 # A colour we paint as "invisible" on Windows.
 TRANSPARENT = "#ff00ff"
 CAT_SIZE = 140  # window width/height in pixels
+SLEEP_AFTER = 300  # seconds idle -> sleep pose (eyes closed)
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "assets")
+POSES = ("idle", "wave", "sleep", "think", "happy", "angry")
+
+# Tiny stars around the black hole: (x, y, size, phase)
+_STARS = [(18, 26, 2, 0), (122, 20, 2, 3), (30, 108, 2, 5),
+          (116, 112, 3, 1), (12, 66, 2, 4), (128, 70, 2, 2),
+          (48, 14, 2, 6), (96, 126, 2, 0), (124, 44, 1, 5),
+          (16, 92, 1, 3)]
+
+
+# Cat palettes: bluecat is Isaac's final pick; cat = orange.
+_BLUE_CAT = {
+    "fur": "#1e90ff", "dark": "#0a2a6e", "stripe": "#1463e6",
+    "belly": "#dff3ff", "pink": "#ff9eb5", "cheek": "#ff8fab",
+    "eye": "#0a1e3c",
+}
+_ORANGE_CAT = {
+    "fur": "#f5a13d", "dark": "#8a4b12", "stripe": "#e07f1f",
+    "belly": "#fff1dd", "pink": "#ff9eb5", "cheek": "#ff8fab",
+    "eye": "#2b1a08",
+}
+
+
+def _normalise_character(character):
+    """Map config value to bluecat/blackhole/cat; default bluecat."""
+    name = str(character or "bluecat").strip().lower()
+    name = name.replace("-", "").replace("_", "").replace(" ", "")
+    return name if name in ("bluecat", "blackhole", "cat") else "bluecat"
 
 
 class CatUI:
     """Floating cat window + speech bubble + input box."""
 
-    def __init__(self, on_message, on_voice=None):
+    def __init__(self, on_message, on_voice=None,
+                 character="bluecat", sleeping_fn=None):
         """
         on_message(text) is called when Isaac sends a message.
         on_voice() is called when he clicks the mic button.
+        character: "bluecat" (default), "blackhole" or "cat".
+        sleeping_fn() -> True forces the sleep pose (game mode).
         Slow work belongs in a thread inside those callbacks.
         """
         self.on_message = on_message
         self.on_voice = on_voice
+        self.character = _normalise_character(character)
+        self.sleeping_fn = sleeping_fn
         self.bob = 0          # animation counter
         self.blink = 0        # blink counter
         self._drag = None     # drag start position
         self._moved = False   # was this a drag or a click?
         self._bubble_job = None
+        self._last_activity = time.monotonic()
+        self._speaking_until = 0.0  # happy eyes while speaking
+        self._sleeping = False      # explicit sleep pose
+        self._thinking = False      # think pose (waiting on brain)
+        self._pose_override = None  # e.g. "wave" / "angry"
+        self._pose_until = 0.0
+        self._sprites = {}          # pose -> PhotoImage (bluecat)
 
         self.root = tk.Tk()
         self.root.overrideredirect(True)          # no title bar
@@ -49,6 +99,8 @@ class CatUI:
         self.canvas = tk.Canvas(self.root, width=CAT_SIZE, height=CAT_SIZE,
                                 bg=bg, highlightthickness=0)
         self.canvas.pack()
+        if self.character == "bluecat":
+            self._sprites = self._load_sprites()
 
         # Drag with left mouse; a click without moving opens chat.
         self.canvas.bind("<ButtonPress-1>", self._press)
@@ -60,61 +112,327 @@ class CatUI:
 
         self._animate()
 
-    # ---------- drawing the cat ----------
+    # ---------- mood / activity ----------
+
+    def note_activity(self):
+        """Isaac interacted: wake up, restart the idle clock."""
+        self._last_activity = time.monotonic()
+        self._sleeping = False
+
+    def set_sleeping(self, sleeping=True):
+        self._sleeping = bool(sleeping)
+        if not sleeping:
+            self.note_activity()
+
+    def set_speaking(self, seconds=4):
+        """Happy eyes while a reply bubble is up."""
+        self._speaking_until = time.monotonic() + max(1, seconds)
+        self.note_activity()
+
+    def _load_sprites(self):
+        """Load pose-*.png cut-outs, resized to fit the window.
+
+        Pillow does the resize; tkinter PhotoImage displays.
+        Any failure (no Pillow, missing files) -> {} and the
+        drawn blue cat takes over, so he never disappears.
+        """
+        sprites = {}
+        try:
+            from PIL import Image, ImageTk
+        except Exception:
+            return sprites
+        for pose in POSES:
+            path = os.path.join(ASSETS_DIR, f"pose-{pose}.png")
+            try:
+                img = Image.open(path).convert("RGBA")
+                img.thumbnail((CAT_SIZE - 4, CAT_SIZE - 4),
+                              Image.LANCZOS)
+                sprites[pose] = ImageTk.PhotoImage(img)
+            except Exception:
+                continue
+        return sprites if "idle" in sprites else {}
+
+    def set_pose(self, pose, seconds=6):
+        """Hold a sprite pose (wave/angry/...) for a while."""
+        if pose in POSES:
+            self._pose_override = pose
+            self._pose_until = time.monotonic() + max(1, seconds)
+            self.note_activity()
+
+    def set_thinking(self, thinking=True):
+        """Think pose while waiting on Gemini/the brain."""
+        self._thinking = bool(thinking)
+        if thinking:
+            self.note_activity()
+
+    def _current_pose(self, eyes_closed=False):
+        """Sprite pose for this frame."""
+        mood = self._mood(eyes_closed)
+        if mood == "sleep":
+            return "sleep"
+        if (getattr(self, "_pose_override", None)
+                and time.monotonic() < getattr(self, "_pose_until", 0)):
+            return self._pose_override
+        if getattr(self, "_thinking", False):
+            return "think"
+        if mood == "happy":
+            return "happy"
+        return "idle"
+
+    def _mood(self, eyes_closed):
+        """'sleep' | 'happy' | 'blink' | 'normal' for this frame."""
+        forced = False
+        if self.sleeping_fn:
+            try:
+                forced = bool(self.sleeping_fn())
+            except Exception:
+                forced = False
+        idle = time.monotonic() - self._last_activity
+        if forced or self._sleeping or idle > SLEEP_AFTER:
+            return "sleep"
+        if time.monotonic() < self._speaking_until:
+            return "happy"
+        return "blink" if eyes_closed else "normal"
+
+    # ---------- drawing ----------
 
     def _draw(self, bob_y, eyes_closed):
+        mood = self._mood(eyes_closed)
+        sprites = getattr(self, "_sprites", None) or {}
+        if self.character == "bluecat" and sprites:
+            pose = self._current_pose(eyes_closed)
+            image = sprites.get(pose) or sprites["idle"]
+            self.canvas.delete("all")
+            self.canvas.create_image(
+                CAT_SIZE // 2, CAT_SIZE // 2 + bob_y, image=image)
+            if pose == "sleep":
+                lift = (self.bob // 6) % 6
+                self.canvas.create_text(
+                    CAT_SIZE - 24, 30 - lift, text="z",
+                    fill="#7fb8e8", font=("Segoe UI", 11, "bold"))
+                self.canvas.create_text(
+                    CAT_SIZE - 13, 17 - lift, text="Z",
+                    fill="#bfe3ff", font=("Segoe UI", 14, "bold"))
+            return
+        if self.character == "blackhole":
+            self._draw_blackhole(bob_y, mood)
+        elif self.character == "cat":
+            self._draw_cat(bob_y, mood, _ORANGE_CAT)
+        else:  # bluecat, the default
+            self._draw_cat(bob_y, mood, _BLUE_CAT)
+
+    def _draw_blackhole(self, bob_y, mood):
         c = self.canvas
         c.delete("all")
         cx, cy = CAT_SIZE // 2, CAT_SIZE // 2 + bob_y
-        body, dark, pink = "#3a3a44", "#23232b", "#ff9eb5"
+        frame = self.bob
 
-        # Tail (curved line on the right)
-        c.create_line(cx + 34, cy + 34, cx + 58, cy + 22,
-                      cx + 54, cy - 8, smooth=True,
-                      fill=body, width=9, capstyle="round")
-        # Body
-        c.create_oval(cx - 36, cy + 6, cx + 36, cy + 52,
-                      fill=body, outline=dark, width=2)
-        # Ears
-        c.create_polygon(cx - 34, cy - 26, cx - 38, cy - 52, cx - 12, cy - 38,
-                         fill=body, outline=dark, width=2)
-        c.create_polygon(cx + 34, cy - 26, cx + 38, cy - 52, cx + 12, cy - 38,
-                         fill=body, outline=dark, width=2)
-        c.create_polygon(cx - 30, cy - 32, cx - 32, cy - 45, cx - 18, cy - 37,
-                         fill=pink, outline="")
-        c.create_polygon(cx + 30, cy - 32, cx + 32, cy - 45, cx + 18, cy - 37,
-                         fill=pink, outline="")
-        # Head
-        c.create_oval(cx - 40, cy - 42, cx + 40, cy + 26,
-                      fill=body, outline=dark, width=2)
-        # Eyes (blink = draw lines instead of ovals)
-        for dx in (-16, 16):
-            if eyes_closed:
-                c.create_line(cx + dx - 7, cy - 12, cx + dx + 7, cy - 12,
+        # Tiny stars, twinkling (colour cycles, no alpha in tk)
+        for sx, sy, size, phase in _STARS:
+            bright = (frame // 8 + phase) % 3
+            colour = ("#5a5a72", "#9a9ab5", "#ffffff")[bright]
+            c.create_oval(sx - size, sy - size, sx + size, sy + size,
+                          fill=colour, outline="")
+            if bright == 2 and size >= 2:  # sparkle cross
+                c.create_line(sx - 5, sy, sx + 5, sy,
+                              fill=colour, width=1)
+                c.create_line(sx, sy - 5, sx, sy + 5,
+                              fill=colour, width=1)
+
+        # Accretion disk geometry: wide flat ellipse, tilted feel
+        # from offset layers. Back half first (behind sphere).
+        disk_w, disk_h = 62, 17          # half-width / half-height
+        disk_y = cy + 10
+        layers = [(6, "#0a1e5e"), (4, "#0d3aa3"), (3, "#1463e6"),
+                  (2, "#1e90ff"), (1, "#4fc3ff")]
+        for grow, colour in layers:
+            c.create_arc(cx - disk_w - grow, disk_y - disk_h - grow,
+                         cx + disk_w + grow, disk_y + disk_h + grow,
+                         start=8, extent=164, style="arc",
+                         outline=colour, width=5)
+        # Shimmer: bright spots travelling along the back disk
+        for i in range(5):
+            ang = math.radians((frame * 4 + i * 72) % 180)
+            x = cx + disk_w * math.cos(ang)
+            y = disk_y - disk_h * math.sin(ang)
+            c.create_oval(x - 2, y - 2, x + 2, y + 2,
+                          fill="#aee6ff", outline="")
+
+        # The black sphere + soft purple rim light
+        r = 34
+        c.create_oval(cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3,
+                      fill="", outline="#2b3d8f", width=3)
+        c.create_oval(cx - r, cy - r, cx + r, cy + r,
+                      fill="#050508", outline="#1c1c26", width=2)
+        # Photon ring glow over the top of the sphere
+        c.create_arc(cx - r, cy - r, cx + r, cy + r,
+                     start=25, extent=130, style="arc",
+                     outline="#cfefff", width=2)
+
+        # Front half of the disk (in front of the sphere)
+        for grow, colour in layers:
+            c.create_arc(cx - disk_w - grow, disk_y - disk_h - grow,
+                         cx + disk_w + grow, disk_y + disk_h + grow,
+                         start=188, extent=164, style="arc",
+                         outline=colour, width=6)
+        c.create_arc(cx - disk_w + 8, disk_y - disk_h + 5,
+                     cx + disk_w - 8, disk_y + disk_h - 5,
+                     start=195, extent=150, style="arc",
+                     outline="#e6f7ff", width=2)
+        # Shimmer spots on the front disk, brighter
+        for i in range(6):
+            ang = math.radians(180 + (frame * 5 + i * 60) % 180)
+            x = cx + disk_w * math.cos(ang)
+            y = disk_y - disk_h * math.sin(ang)
+            c.create_oval(x - 3, y - 2, x + 3, y + 2,
+                          fill="#ffffff", outline="")
+
+        # Pink cheeks
+        for dx in (-24, 24):
+            c.create_oval(cx + dx - 7, cy + 4, cx + dx + 7, cy + 13,
+                          fill="#c25a7a", outline="")
+
+        # Eyes by mood
+        for dx in (-14, 14):
+            if mood == "sleep":
+                c.create_arc(cx + dx - 7, cy - 16, cx + dx + 7, cy - 2,
+                             start=200, extent=140, style="arc",
+                             outline="white", width=3)
+            elif mood == "happy":  # ^ ^ eyes
+                c.create_arc(cx + dx - 7, cy - 14, cx + dx + 7, cy,
+                             start=20, extent=140, style="arc",
+                             outline="white", width=3)
+            elif mood == "blink":
+                c.create_line(cx + dx - 7, cy - 9, cx + dx + 7, cy - 9,
                               fill="white", width=3)
             else:
-                c.create_oval(cx + dx - 7, cy - 20, cx + dx + 7, cy - 4,
+                c.create_oval(cx + dx - 7, cy - 17, cx + dx + 7, cy - 1,
                               fill="white", outline="")
-                c.create_oval(cx + dx - 3, cy - 16, cx + dx + 3, cy - 8,
-                              fill=dark, outline="")
-        # Nose + mouth
-        c.create_polygon(cx - 4, cy + 0, cx + 4, cy + 0, cx, cy + 5,
+                c.create_oval(cx + dx - 3, cy - 13, cx + dx + 3, cy - 5,
+                              fill="#050508", outline="")
+                c.create_oval(cx + dx + 1, cy - 15, cx + dx + 4, cy - 12,
+                              fill="white", outline="")
+
+        # Small smile (tiny open mouth when happy, flat asleep)
+        if mood == "happy":
+            c.create_arc(cx - 6, cy - 2, cx + 6, cy + 10,
+                         start=200, extent=140, style="pieslice",
+                         fill="#ff9eb5", outline="white", width=1)
+        elif mood == "sleep":
+            c.create_line(cx - 4, cy + 5, cx + 4, cy + 5,
+                          fill="white", width=2)
+            # Floating z's
+            lift = (frame // 6) % 6
+            c.create_text(cx + 40, cy - 34 - lift, text="z",
+                          fill="#9a9ab5", font=("Segoe UI", 11, "bold"))
+            c.create_text(cx + 50, cy - 46 - lift, text="Z",
+                          fill="#c9c9dd", font=("Segoe UI", 14, "bold"))
+        else:
+            c.create_arc(cx - 7, cy - 3, cx + 7, cy + 9,
+                         start=200, extent=140, style="arc",
+                         outline="white", width=2)
+
+    def _draw_cat(self, bob_y, mood, pal):
+        """Cute cat (blue default / orange option), mood-aware."""
+        c = self.canvas
+        c.delete("all")
+        cx, cy = CAT_SIZE // 2, CAT_SIZE // 2 + bob_y
+        fur, dark = pal["fur"], pal["dark"]
+        stripe, belly, pink = pal["stripe"], pal["belly"], pal["pink"]
+
+        # Tail, wagging (tip swings with the animation frame;
+        # slow lazy sway in sleep pose)
+        speed = 18.0 if mood == "sleep" else 6.0
+        wag = round(10 * math.sin(self.bob / speed))
+        c.create_line(cx + 32, cy + 38, cx + 58, cy + 30 + wag,
+                      cx + 54, cy - 6 + wag, smooth=True,
+                      fill=fur, width=10, capstyle="round")
+        c.create_line(cx + 56, cy + 12 + wag, cx + 54, cy - 6 + wag,
+                      smooth=True, fill=stripe, width=10,
+                      capstyle="round")  # striped tail tip
+        # Body + pale belly
+        c.create_oval(cx - 36, cy + 6, cx + 36, cy + 54,
+                      fill=fur, outline=dark, width=2)
+        c.create_oval(cx - 20, cy + 20, cx + 20, cy + 52,
+                      fill=belly, outline="")
+        # Front paws
+        for dx in (-18, 18):
+            c.create_oval(cx + dx - 10, cy + 42, cx + dx + 10, cy + 56,
+                          fill=fur, outline=dark, width=2)
+        # Ears + pink inner ears
+        c.create_polygon(cx - 34, cy - 26, cx - 40, cy - 54, cx - 11, cy - 39,
+                         fill=fur, outline=dark, width=2)
+        c.create_polygon(cx + 34, cy - 26, cx + 40, cy - 54, cx + 11, cy - 39,
+                         fill=fur, outline=dark, width=2)
+        c.create_polygon(cx - 30, cy - 32, cx - 34, cy - 47, cx - 18, cy - 38,
                          fill=pink, outline="")
-        c.create_arc(cx - 10, cy + 2, cx, cy + 12, start=200, extent=140,
-                     style="arc", outline="white", width=2)
-        c.create_arc(cx, cy + 2, cx + 10, cy + 12, start=200, extent=140,
-                     style="arc", outline="white", width=2)
+        c.create_polygon(cx + 30, cy - 32, cx + 34, cy - 47, cx + 18, cy - 38,
+                         fill=pink, outline="")
+        # Head (big, round)
+        c.create_oval(cx - 42, cy - 44, cx + 42, cy + 28,
+                      fill=fur, outline=dark, width=2)
+        # Forehead stripes
+        for dx in (-14, 0, 14):
+            c.create_line(cx + dx, cy - 43, cx + dx, cy - 33,
+                          fill=stripe, width=4, capstyle="round")
+        # Pale muzzle
+        c.create_oval(cx - 20, cy - 6, cx + 20, cy + 22,
+                      fill=belly, outline="")
+        # Pink cheeks
+        for dx in (-29, 29):
+            c.create_oval(cx + dx - 8, cy + 2, cx + dx + 8, cy + 13,
+                          fill=pal["cheek"], outline="")
+        # Big eyes by mood
+        for dx in (-17, 17):
+            if mood == "sleep":
+                c.create_arc(cx + dx - 8, cy - 20, cx + dx + 8, cy - 6,
+                             start=200, extent=140, style="arc",
+                             outline=dark, width=3)
+            elif mood == "happy":  # ^ ^ eyes
+                c.create_arc(cx + dx - 8, cy - 18, cx + dx + 8, cy - 4,
+                             start=20, extent=140, style="arc",
+                             outline=dark, width=3)
+            elif mood == "blink":
+                c.create_line(cx + dx - 8, cy - 13, cx + dx + 8, cy - 13,
+                              fill=dark, width=3)
+            else:
+                c.create_oval(cx + dx - 8, cy - 22, cx + dx + 8, cy - 4,
+                              fill="white", outline="")
+                c.create_oval(cx + dx - 4, cy - 19, cx + dx + 4, cy - 7,
+                              fill=pal["eye"], outline="")
+                c.create_oval(cx + dx + 1, cy - 20, cx + dx + 5, cy - 16,
+                              fill="white", outline="")
+        # Pink nose + mouth (open smile speaking, flat asleep)
+        c.create_polygon(cx - 5, cy + 1, cx + 5, cy + 1, cx, cy + 7,
+                         fill=pink, outline="")
+        if mood == "happy":
+            c.create_arc(cx - 7, cy + 4, cx + 7, cy + 18,
+                         start=200, extent=140, style="pieslice",
+                         fill="#c25a7a", outline=dark, width=1)
+        elif mood == "sleep":
+            c.create_line(cx - 4, cy + 12, cx + 4, cy + 12,
+                          fill=dark, width=2)
+            lift = (self.bob // 6) % 6
+            c.create_text(cx + 48, cy - 40 - lift, text="z",
+                          fill="#7fb8e8", font=("Segoe UI", 11, "bold"))
+            c.create_text(cx + 58, cy - 52 - lift, text="Z",
+                          fill="#bfe3ff", font=("Segoe UI", 14, "bold"))
+        else:
+            c.create_arc(cx - 11, cy + 3, cx, cy + 15, start=200,
+                         extent=140, style="arc", outline=dark, width=2)
+            c.create_arc(cx, cy + 3, cx + 11, cy + 15, start=200,
+                         extent=140, style="arc", outline=dark, width=2)
         # Whiskers
         for side in (-1, 1):
-            for dy in (-2, 4):
-                c.create_line(cx + side * 22, cy + dy,
-                              cx + side * 46, cy + dy - 3,
+            for dy in (0, 6):
+                c.create_line(cx + side * 24, cy + dy,
+                              cx + side * 50, cy + dy - 3,
                               fill="white", width=1)
 
     def _animate(self):
-        """Bob up/down slowly; blink every few seconds."""
+        """Gentle floating bob; blink every few seconds."""
         self.bob += 1
-        bob_y = 3 if (self.bob // 6) % 2 else -3
+        bob_y = round(3 * math.sin(self.bob / 9.0))
         self.blink += 1
         eyes_closed = (self.blink % 60) >= 57  # brief blink
         self._draw(bob_y, eyes_closed)
@@ -123,6 +441,7 @@ class CatUI:
     # ---------- dragging / clicking ----------
 
     def _press(self, event):
+        self.note_activity()
         self._drag = (event.x_root, event.y_root)
         self._moved = False
 
@@ -146,7 +465,17 @@ class CatUI:
     # ---------- speech bubble ----------
 
     def show_reply(self, text, seconds=9):
-        """Show text in a bubble above the cat. Thread-safe."""
+        """Show text in a bubble above him. Thread-safe.
+        Happy eyes while he is 'speaking' the reply."""
+        if text.strip() == "...":
+            self.set_thinking(True)      # waiting on the brain
+        else:
+            self.set_thinking(False)
+            lowered = text.lower()
+            if lowered.startswith(("cancelled", "can't", "cannot",
+                                   "refused", "no.")):
+                self.set_pose("angry", seconds=4)
+        self.set_speaking(min(seconds, 9))
         self.root.after(0, lambda: self._show_reply(text, seconds))
 
     def _show_reply(self, text, seconds):
@@ -178,7 +507,10 @@ class CatUI:
 
         Thread-safe. Picking a button closes the bubble and
         runs its callback; ignoring it lets it fade away.
+        Wave pose: this is the startup greeting.
         """
+        self.set_pose("wave", seconds=12)
+        self.set_speaking(9)
         self.root.after(0, lambda: self._show_choices(
             text, choices, seconds))
 
@@ -225,7 +557,8 @@ class CatUI:
     # ---------- typing to the cat ----------
 
     def open_input(self):
-        """Small input box under the cat. Enter sends, Esc closes."""
+        """Small input box under him. Enter sends, Esc closes."""
+        self.note_activity()
         if getattr(self, "_input", None) and self._input.winfo_exists():
             self._input.lift()
             return

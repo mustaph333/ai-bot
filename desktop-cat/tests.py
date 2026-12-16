@@ -10,6 +10,7 @@ import unittest
 
 import actions
 import brain
+import cat_ui
 import briefing
 import gamemode
 import memory as memory_module
@@ -665,6 +666,223 @@ class TestBriefing(unittest.TestCase):
         for name in ("wake.py", "gamemode.py", "briefing.py"):
             self.assertTrue(updater._is_safe_name(name), name)
 
+
+
+class FakeCanvas:
+    """Records draw calls; no GUI needed."""
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        def record(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+        return record
+
+
+class TestCharacters(unittest.TestCase):
+    def _ui(self, character="blackhole", sleeping_fn=None):
+        ui = object.__new__(cat_ui.CatUI)  # skip tk window
+        ui.character = character
+        ui.sleeping_fn = sleeping_fn
+        ui.bob = 10
+        ui.blink = 0
+        ui._sleeping = False
+        ui._speaking_until = 0.0
+        ui.note_activity()
+        ui.canvas = FakeCanvas()
+        return ui
+
+    def test_moods(self):
+        ui = self._ui()
+        self.assertEqual(ui._mood(False), "normal")
+        self.assertEqual(ui._mood(True), "blink")
+        ui.set_speaking(5)
+        self.assertEqual(ui._mood(False), "happy")
+        ui.set_sleeping(True)
+        self.assertEqual(ui._mood(False), "sleep")
+        ui.note_activity()  # click wakes him
+        self.assertEqual(ui._mood(False), "happy")
+
+    def test_game_mode_and_idle_sleep(self):
+        ui = self._ui(sleeping_fn=lambda: True)
+        self.assertEqual(ui._mood(False), "sleep")
+        ui = self._ui()
+        ui._last_activity -= cat_ui.SLEEP_AFTER + 1
+        self.assertEqual(ui._mood(False), "sleep")
+
+    def test_blackhole_draws_disk_stars_face(self):
+        ui = self._ui()
+        ui._draw(0, False)
+        kinds = [name for name, _, _ in ui.canvas.calls]
+        self.assertGreaterEqual(kinds.count("create_arc"), 10)
+        self.assertGreaterEqual(kinds.count("create_oval"), 15)
+        starts = [kw.get("start") for name, _, kw in ui.canvas.calls
+                  if name == "create_arc"]
+        self.assertTrue(any(s is not None and s < 90 for s in starts),
+                        "back disk arc")
+        self.assertTrue(any(s is not None and s > 180 for s in starts),
+                        "front disk arc")
+
+    def test_sleep_pose_has_zs_and_cat_still_draws(self):
+        ui = self._ui(sleeping_fn=lambda: True)
+        ui._draw(0, False)
+        texts = [kw.get("text") for name, _, kw in ui.canvas.calls
+                 if name == "create_text"]
+        self.assertIn("z", texts)
+        cat = self._ui(character="cat")
+        cat._draw(0, False)
+        kinds = [name for name, _, _ in cat.canvas.calls]
+        self.assertIn("create_polygon", kinds)  # ears/nose
+
+    def test_bluecat_is_default_and_draws_blue(self):
+        self.assertEqual(cat_ui._normalise_character(None), "bluecat")
+        self.assertEqual(cat_ui._normalise_character(""), "bluecat")
+        self.assertEqual(cat_ui._normalise_character("Blue-Cat"), "bluecat")
+        self.assertEqual(cat_ui._normalise_character("blackhole"),
+                         "blackhole")
+        self.assertEqual(cat_ui._normalise_character("cat"), "cat")
+        self.assertEqual(cat_ui._normalise_character("dragon"), "bluecat")
+        ui = self._ui(character="bluecat")
+        ui._draw(0, False)
+        fills = [kw.get("fill") for _, _, kw in ui.canvas.calls]
+        self.assertIn("#1e90ff", fills)   # electric-blue fur
+        self.assertIn("#dff3ff", fills)   # pale belly/muzzle
+        self.assertIn("#ff9eb5", fills)   # pink ears/nose
+        kinds = [name for name, _, _ in ui.canvas.calls]
+        self.assertIn("create_polygon", kinds)  # ears/nose
+        self.assertGreaterEqual(kinds.count("create_line"), 5)  # tail/whiskers
+
+    def test_bluecat_moods_and_orange_cat(self):
+        ui = self._ui(character="bluecat", sleeping_fn=lambda: True)
+        ui._draw(0, False)
+        texts = [kw.get("text") for name, _, kw in ui.canvas.calls
+                 if name == "create_text"]
+        self.assertIn("z", texts)  # sleep pose
+        ui = self._ui(character="bluecat")
+        ui.set_speaking(5)
+        ui._draw(0, False)
+        styles = [kw.get("style") for _, _, kw in ui.canvas.calls]
+        self.assertIn("pieslice", styles)  # happy open smile
+        cat = self._ui(character="cat")
+        cat._draw(0, False)
+        fills = [kw.get("fill") for _, _, kw in cat.canvas.calls]
+        self.assertIn("#f5a13d", fills)  # orange fur option
+        self.assertNotIn("#1e90ff", fills)
+
+    def test_sprite_poses_switch(self):
+        ui = self._ui(character="bluecat")
+        ui._sprites = {pose: object() for pose in cat_ui.POSES}
+        ui._thinking = False
+        ui._pose_override = None
+        ui._pose_until = 0.0
+        self.assertEqual(ui._current_pose(), "idle")
+        ui.set_pose("wave", seconds=30)      # greeting
+        self.assertEqual(ui._current_pose(), "wave")
+        ui._pose_until = 0.0                 # override expired
+        ui.set_thinking(True)                # waiting on Gemini
+        self.assertEqual(ui._current_pose(), "think")
+        ui.set_thinking(False)
+        ui.set_speaking(5)                   # reply bubble up
+        self.assertEqual(ui._current_pose(), "happy")
+        ui.set_sleeping(True)
+        self.assertEqual(ui._current_pose(), "sleep")
+        # Sprite path draws an image, not shapes.
+        ui2 = self._ui(character="bluecat")
+        ui2._sprites = {pose: object() for pose in cat_ui.POSES}
+        ui2._thinking = False
+        ui2._pose_override = None
+        ui2._pose_until = 0.0
+        ui2._draw(0, False)
+        kinds = [name for name, _, _ in ui2.canvas.calls]
+        self.assertIn("create_image", kinds)
+        # Missing assets -> drawn fallback still draws shapes.
+        ui3 = self._ui(character="bluecat")
+        ui3._sprites = {}
+        ui3._draw(0, False)
+        kinds = [name for name, _, _ in ui3.canvas.calls]
+        self.assertIn("create_polygon", kinds)
+
+    def test_sprite_assets_are_transparent_pngs(self):
+        import os
+        for pose in cat_ui.POSES:
+            path = os.path.join(cat_ui.ASSETS_DIR,
+                                f"pose-{pose}.png")
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(8),
+                                 b"\x89PNG\r\n\x1a\n", pose)
+            from PIL import Image
+            img = Image.open(path)
+            self.assertEqual(img.mode, "RGBA", pose)
+            alpha = img.getchannel("A")
+            self.assertEqual(alpha.getextrema()[0], 0, pose)
+            self.assertEqual(alpha.getextrema()[1], 255, pose)
+
+    def test_updater_sprite_assets_b64_only(self):
+        for pose in cat_ui.POSES:
+            self.assertTrue(updater._is_safe_name(
+                f"assets/pose-{pose}.png.b64"))
+            # Raw binary .png in a manifest is refused now:
+            # the GitHub push path only carries UTF-8 text.
+            self.assertFalse(updater._is_safe_name(
+                f"assets/pose-{pose}.png"))
+        for bad in ("assets/../config.py", "assets/evil.py",
+                    "assets/pose-idle.png.b64.exe",
+                    "assets/sub/pose-idle.png.b64",
+                    "assets/pose-Idle.PNG.b64",
+                    "assets/pose-idle.b64"):
+            self.assertFalse(updater._is_safe_name(bad), bad)
+        self.assertEqual(
+            updater._local_name("assets/pose-idle.png.b64"),
+            "assets/pose-idle.png")
+
+    def test_updater_delivers_b64_sprite_as_png(self):
+        import base64
+        png = b"\x89PNG\r\n\x1a\n" + b"fake-sprite-bytes"
+        manifest = {"version": "2.8.1", "files": [
+            "assets/pose-idle.png.b64",
+            "assets/../config.py"]}
+        def fetch(url):
+            if url.endswith("version.json"):
+                return json.dumps(manifest).encode()
+            if url.endswith("assets/pose-idle.png.b64"):
+                return base64.encodebytes(png)  # 76-char wrap
+            raise OSError("404 " + url)
+        base = tempfile.mkdtemp()
+        out = updater.check_and_update(
+            base_dir=base, fetch=fetch, local_version="2.8.0")
+        self.assertEqual(out["status"], "updated")
+        self.assertEqual(out["files_changed"],
+                         ["assets/pose-idle.png"])
+        with open(os.path.join(
+                base, "assets", "pose-idle.png"), "rb") as f:
+            self.assertEqual(f.read(), png)
+        self.assertFalse(os.path.exists(
+            os.path.join(base, "config.py")))
+
+    def test_updater_rejects_fake_b64_sprite(self):
+        import base64
+        manifest = {"version": "2.8.1", "files": [
+            "main.py", "assets/pose-idle.png.b64"]}
+        for payload in (b"not!base64!!",
+                        base64.b64encode(b"not a png at all")):
+            def fetch(url, payload=payload):
+                if url.endswith("version.json"):
+                    return json.dumps(manifest).encode()
+                if url.endswith("main.py"):
+                    return b"# new main\n"
+                return payload
+            base = tempfile.mkdtemp()
+            with open(os.path.join(base, "main.py"), "w") as f:
+                f.write("# old main\n")
+            out = updater.check_and_update(
+                base_dir=base, fetch=fetch,
+                local_version="2.8.0")
+            self.assertNotEqual(out["status"], "updated")
+            # Abort-all: code untouched, no sprite written.
+            self.assertEqual(open(os.path.join(
+                base, "main.py")).read(), "# old main\n")
+            self.assertFalse(os.path.exists(os.path.join(
+                base, "assets", "pose-idle.png")))
 
 
 if __name__ == "__main__":

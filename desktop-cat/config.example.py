@@ -119,3 +119,11 @@ GAME_MODE = True
 # German B1 phrase. Once per day. Say "briefing" any
 # time to hear it again.
 BRIEFING = True
+
+# --- v2.7/v2.8 settings ---
+# Character: "bluecat" = the exact blue-cat character-sheet
+# sprites in assets/ (idle/wave/sleep/think/happy/angry),
+# Isaac's final pick. Drawn blue cat if assets are missing.
+# "blackhole" = black hole in the universe.
+# "cat" = orange cat. Behaviour is identical for all three.
+CHARACTER = "bluecat"

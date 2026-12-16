@@ -4,15 +4,22 @@
 #  On startup (background thread, never blocks the cat):
 #    1. Fetch version.json manifest from Isaac's GitHub repo.
 #    2. If online version > local VERSION, download the listed
-#       CODE files only.
-#    3. Verify every download: non-empty, and .py files must
-#       compile. Any failure = abort, nothing is touched.
+#       CODE files only. Sprites travel as base64 TEXT
+#       (assets/pose-<name>.png.b64) because the GitHub
+#       push path only accepts UTF-8 files.
+#    3. Verify every download: non-empty, .py files must
+#       compile, sprite .b64 must base64-decode to bytes
+#       carrying a PNG signature, then land locally as
+#       assets/pose-<name>.png. Any failure = abort,
+#       nothing touched.
 #    4. Back up each replaced file to <name>.bak, then swap.
 #  NEVER touched: config.py (his key), memory.json,
 #  memory.md, notes.md - his data is not code.
 #  Offline / any error: silent, cat runs as before.
 # ============================================================
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -36,6 +43,11 @@ CODE_FILES = {
 }
 # Bro's playbooks: skills/<name>.md only, strict name shape.
 SKILL_FILE_RE = re.compile(r"^skills/[a-z0-9][a-z0-9-]*\.md$")
+# Character sprites: assets/pose-<name>.png.b64 only
+# (base64 text on the wire, decoded to .png on disk).
+ASSET_FILE_RE = re.compile(
+    r"^assets/pose-[a-z0-9][a-z0-9-]*\.png\.b64$")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Belt and braces: these are refused even if a manifest lists them.
 PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md"}
 
@@ -63,9 +75,19 @@ def _is_safe_name(name):
         return False
     if name in CODE_FILES:
         return os.path.basename(name) == name
-    # skills/<name>.md - no dots, slashes or traversal beyond
-    # the one fixed folder, enforced by the regex shape.
-    return bool(SKILL_FILE_RE.match(name))
+    # skills/<name>.md and assets/pose-<name>.png.b64 - no
+    # slashes or traversal beyond the one fixed folder,
+    # enforced by the regex shape.
+    return bool(SKILL_FILE_RE.match(name)
+                or ASSET_FILE_RE.match(name))
+
+
+def _local_name(name):
+    """Manifest name -> path written on disk. Sprite .b64
+    text lands as the real .png; everything else is itself."""
+    if ASSET_FILE_RE.match(name):
+        return name[:-len(".b64")]
+    return name
 
 
 def check_and_update(base_dir=None, fetch=None, local_version=None):
@@ -81,10 +103,18 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
         manifest = json.loads(fetch(MANIFEST_URL).decode("utf-8"))
         remote_version = str(manifest.get("version", ""))
         files = manifest.get("files") or []
-        if parse_version(remote_version) <= parse_version(local_version):
-            return {"status": "up_to_date", "version": local_version,
-                    "files_changed": []}
         names = [n for n in files if _is_safe_name(n)]
+        if parse_version(remote_version) <= parse_version(local_version):
+            # Repair pass: same version but a sprite .png is
+            # missing locally (e.g. an older updater skipped
+            # the .b64 entries) - fetch just those assets.
+            names = [n for n in names
+                     if ASSET_FILE_RE.match(n) and not os.path.exists(
+                         os.path.join(base_dir, _local_name(n)))]
+            if not names:
+                return {"status": "up_to_date",
+                        "version": local_version,
+                        "files_changed": []}
         if not names:
             return {"status": "error", "version": local_version,
                     "files_changed": [], "error": "no safe files"}
@@ -99,7 +129,18 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
                 compile(data.decode("utf-8"), name, "exec")
             elif name.endswith(".md"):
                 data.decode("utf-8")  # playbooks must be text
-            downloads[name] = data
+            elif ASSET_FILE_RE.match(name):
+                # Sprite arrives as base64 text: strict-decode,
+                # then verify the PNG signature before it can
+                # land as assets/pose-<name>.png.
+                try:
+                    data = base64.b64decode(
+                        b"".join(data.split()), validate=True)
+                except (binascii.Error, ValueError):
+                    raise ValueError(f"not base64: {name}")
+                if not data.startswith(PNG_SIGNATURE):
+                    raise ValueError(f"not a PNG: {name}")
+            downloads[_local_name(name)] = data
 
         changed = []
         for name, data in downloads.items():

@@ -1,6 +1,6 @@
-# Desktop Cat 🐱 v2.5 — your own free AI agent, like bro
+# Desktop Cat 💙 v2.8.1 — your own free AI agent, like bro
 
-A small cat on your Windows desktop that works like bro:
+A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
 your Yes → act → report → remember.** Short, warm, direct,
 a little attitude. Built by bro for Isaac. Cost: **0 DH**.
@@ -9,6 +9,50 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 Click the cat → type (or 🎤 talk) → it answers in a bubble.
 Drag it anywhere. Right-click it to close.
 ```
+
+## What's new in v2.8 — exactly the blue cat sheet 💙
+
+Isaac said "like this exactly", so he IS the character
+sheet now: transparent sprite cut-outs in `assets/`
+(`pose-idle/wave/sleep/think/happy/angry.png`), not drawn
+shapes. He **waves** on the startup greeting, goes
+**happy** while speaking, **think** pose while waiting on
+Gemini, **sleep** pose when idle 5 minutes or in game
+mode, **angry** on a refusal/cancel, and bobs gently in
+**idle**. Sprites arrive by auto-update too: they travel as
+base64 text (`assets/pose-*.png.b64`, since the GitHub
+push path only carries UTF-8), get decoded and
+PNG-checked, then land as real `pose-*.png` files. If `assets/` is ever missing, he falls back
+to the drawn blue cat — he never disappears.
+
+## What's new in v2.7 — blue cat, final character 💙
+
+Isaac's final pick: he's a **cute blue cat** — electric-blue
+fur, pale blue/white belly and muzzle, pink inner ears, nose
+and cheeks, big blinking eyes, wagging striped tail, gentle
+bobbing. **Happy ^ ^ eyes while speaking**, **sleep pose**
+(eyes closed, floating z's) when idle for 5 minutes or while
+game mode holds him silent. Click/drag wakes him.
+
+Other looks still there: `CHARACTER = "blackhole"` (black
+hole in the universe, blue disk) or `CHARACTER = "cat"`
+(orange cat) in config.py. Default: `CHARACTER = "bluecat"`.
+Behaviour is identical for all three.
+
+## What's new in v2.6 — black hole character 🕳️
+
+Isaac's pick: he's not a cat any more, he's a **cute black
+hole in the universe** — black sphere, glowing electric-blue
+accretion disk shimmering around him, tiny twinkling stars,
+pink cheeks, gentle floating bob. He blinks, gets **happy
+^ ^ eyes while speaking**, and falls into a **sleep pose**
+(eyes closed, floating z's) when idle for 5 minutes or
+while game mode holds him silent mid-match. Click/drag
+wakes him. Everything else — bubble, buttons, plan popup,
+voice, safety — is identical.
+
+Other looks: `CHARACTER = "cat"` (orange) in config.py.
+(v2.7 default is now `"bluecat"`.)
 
 ## What's new in v2.5 — wake word "xs", game mode, briefing 🎙️
 
@@ -233,7 +277,7 @@ optional libraries never crash it — that feature just says so.
 | File | What it is |
 |---|---|
 | `main.py` | Start: `python main.py` — wires it all, dry-run gate |
-| `cat_ui.py` | Floating cat + bubble + plan popup (tkinter) |
+| `cat_ui.py` | Floating black hole (or cat) + bubble + plan popup (tkinter) |
 | `brain.py` | Gemini brain + bro personality + vision prompts |
 | `actions.py` | Safe hands, risk classification, dry-run plans |
 | `memory.py` | Learning: facts/preferences/notes/commands/reminders |
@@ -242,7 +286,7 @@ optional libraries never crash it — that feature just says so.
 | `voice.py` | Ears (SpeechRecognition, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
 | `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
 | `startup.py` | Welcome greeting buttons + start-with-Windows |
-| `tests.py` | `python tests.py` — 46 checks, no GUI/Gemini needed |
+| `tests.py` | `python tests.py` — 65 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
 

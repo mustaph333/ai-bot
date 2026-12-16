@@ -57,6 +57,7 @@ WAKE_WORD = getattr(config, "WAKE_WORD", "xs") or "xs"
 WAKE_ENABLED = getattr(config, "WAKE_ENABLED", True)
 GAME_MODE = getattr(config, "GAME_MODE", True)
 BRIEFING = getattr(config, "BRIEFING", True)
+CHARACTER = getattr(config, "CHARACTER", "bluecat") or "bluecat"
 
 
 class DesktopCat:
@@ -67,8 +68,13 @@ class DesktopCat:
             model=getattr(config, "GEMINI_MODEL", "gemini-2.5-flash"),
             user_name=getattr(config, "USER_NAME", "Isaac"),
         )
-        self.ui = CatUI(on_message=self.handle_message,
-                        on_voice=self.handle_voice)
+        self.ui = CatUI(
+            on_message=self.handle_message,
+            on_voice=self.handle_voice,
+            character=CHARACTER,
+            # Sleep pose while game mode holds him silent.
+            sleeping_fn=lambda: bool(
+                getattr(getattr(self, "game", None), "active", False)))
         self.callbacks = {
             "set_reminder": self.schedule_reminder,
             "list_reminders": self.memory.upcoming_reminders,
@@ -179,15 +185,24 @@ class DesktopCat:
     # ---------- conversation ----------
 
     def handle_message(self, text):
-        threading.Thread(target=self._think, args=(text,),
+        threading.Thread(target=self._think_wrapped, args=(text,),
                          daemon=True).start()
+
+    def _think_wrapped(self, text):
+        # Think pose while waiting (local reflexes finish fast,
+        # Gemini takes a moment); reply clears it via show_reply.
+        self.ui.set_thinking(True)
+        try:
+            self._think(text)
+        finally:
+            self.ui.set_thinking(False)
 
     def handle_voice(self):
         def listen_and_think():
             text = voice.listen()
             if text:
                 self.ui.show_reply(f"You said: {text}", seconds=6)
-                self._think(text)
+                self._think_wrapped(text)
             else:
                 self.ui.show_reply(
                     "Heard nothing. Mic on? SpeechRecognition + "

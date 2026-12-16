@@ -1,5 +1,5 @@
 {
-  "version": "2.5.0",
+  "version": "2.8.1",
   "files": [
     "main.py",
     "actions.py",
@@ -27,6 +27,12 @@
     "skills/study-coach.md",
     "skills/video-helper.md",
     "skills/driver-watch.md",
-    "skills/anime-watch.md"
+    "skills/anime-watch.md",
+    "assets/pose-idle.png.b64",
+    "assets/pose-wave.png.b64",
+    "assets/pose-sleep.png.b64",
+    "assets/pose-think.png.b64",
+    "assets/pose-happy.png.b64",
+    "assets/pose-angry.png.b64"
   ]
 }
