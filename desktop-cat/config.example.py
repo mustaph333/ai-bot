@@ -1,0 +1,70 @@
+# ============================================================
+#  Desktop Cat - your settings
+#  HOW TO USE: copy this file, rename the copy to  config.py
+#  then paste your free Gemini API key below.
+#  Get a free key here: https://aistudio.google.com/apikey
+# ============================================================
+
+# Paste your key between the quotes. Keep it secret, never share it.
+GEMINI_API_KEY = ""
+
+# The brain model. Free tier. You can change it later if Google
+# releases a newer free model.
+GEMINI_MODEL = "gemini-2.5-flash"
+
+# What the cat calls you.
+USER_NAME = "Isaac"
+
+# Apps the cat is allowed to open.
+# Left side  = the name you say ("open chrome")
+# Right side = the program file on your PC.
+# Add your own apps here. This list is the safety wall:
+# the cat can ONLY open apps written in this list.
+APPS = {
+    "chrome": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "paint": "mspaint.exe",
+    "explorer": "explorer.exe",
+    "vscode": r"C:\Users\%USERNAME%\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+    "spotify": r"C:\Users\%USERNAME%\AppData\Roaming\Spotify\Spotify.exe",
+    "discord": r"C:\Users\%USERNAME%\AppData\Local\Discord\Update.exe",
+}
+
+# Folders the cat is allowed to open by name.
+FOLDERS = {
+    "documents": r"C:\Users\%USERNAME%\Documents",
+    "downloads": r"C:\Users\%USERNAME%\Downloads",
+    "desktop": r"C:\Users\%USERNAME%\Desktop",
+    "pictures": r"C:\Users\%USERNAME%\Pictures",
+}
+
+# Voice: True = cat speaks replies out loud with a nice free
+# neural voice (edge-tts, no key, needs internet; pyttsx3 is
+# the offline fallback). False = text bubble only.
+VOICE_ENABLED = True
+
+# Voice name override. "" = deep male English voice
+# (en-US-ChristopherNeural) for every reply. Put any
+# edge-tts voice name here to force a different one.
+VOICE_NAME = ""
+
+# --- v2 settings ---
+# Dry-run: True = cat shows its plan and waits for your Yes
+# before ANY action (like bro). False = safe actions run
+# directly; dangerous ones (type/click/keys/clipboard-read)
+# ALWAYS ask either way.
+DRY_RUN = True
+
+# Gentle proactive suggestions every ~45 min (bubble only).
+PROACTIVE_SUGGESTIONS = True
+
+# Auto-update: True = on startup the cat quietly checks GitHub
+# for bro's newest version and upgrades its own CODE files.
+# Your config.py, memory and notes are NEVER touched.
+# False = never check (manual upgrades only).
+AUTO_UPDATE = True
+
+# After an update lands: False = bubble "restart me" and wait
+# for you. True = cat restarts itself into the new version.
+AUTO_RESTART = False

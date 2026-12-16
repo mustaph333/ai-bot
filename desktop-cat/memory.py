@@ -1,0 +1,194 @@
+# ============================================================
+#  memory.py - how the cat learns, like bro (v2)
+#
+#  Bro is not magic: he WRITES THINGS DOWN and reads them
+#  before every reply. The cat does the same:
+#    memory.md    - human-readable notebook (edit it freely;
+#                   the cat re-reads it before EVERY reply,
+#                   so your edits count immediately)
+#    memory.json  - facts, preferences, notes, learned
+#                   commands, reminders, recent history
+#
+#  Teach it:
+#    "remember that my work folder is D:\\work"
+#    "I prefer short answers"          -> preference
+#    "when I say open my work, open the folder D:\\work"
+# ============================================================
+
+import json
+import os
+import time
+from datetime import date
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MEMORY_MD = os.path.join(HERE, "memory.md")
+MEMORY_JSON = os.path.join(HERE, "memory.json")
+MAX_HISTORY = 20
+
+
+class Memory:
+    """Facts + preferences + notes + commands + reminders."""
+
+    def __init__(self, md_path=MEMORY_MD, json_path=MEMORY_JSON):
+        self.md_path = md_path
+        self.json_path = json_path
+        self.facts = []
+        self.preferences = []
+        self.notes = []
+        self.commands = {}     # phrase -> action dict
+        self.reminders = []    # [{due: epoch, text: str}]
+        self.history = []      # [{role, text}] recent chat
+        self.load()
+
+    # ---------- loading / saving ----------
+
+    def load(self):
+        """Read memory.json. Never crash on bad data."""
+        if os.path.exists(self.json_path):
+            try:
+                with open(self.json_path, encoding="utf-8") as f:
+                    data = json.load(f)
+                self.facts = list(data.get("facts", []))
+                self.preferences = list(data.get("preferences", []))
+                self.notes = list(data.get("notes", []))
+                self.commands = dict(data.get("commands", {}))
+                self.reminders = list(data.get("reminders", []))
+                self.history = list(data.get("history", []))[-MAX_HISTORY:]
+            except (json.JSONDecodeError, OSError, AttributeError):
+                pass  # broken file: keep what we have, don't crash
+
+    def save(self):
+        data = {"facts": self.facts, "preferences": self.preferences,
+                "notes": self.notes, "commands": self.commands,
+                "reminders": self.reminders, "history": self.history}
+        with open(self.json_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        lines = ["# Cat Memory", "",
+                 "Everything your cat has learned. Edit this file and",
+                 "the cat reads your edits before its next reply.", "",
+                 "## Facts"]
+        lines += [f"- {x}" for x in self.facts] or ["- (nothing yet)"]
+        lines += ["", "## Preferences"]
+        lines += [f"- {x}" for x in self.preferences] or ["- (nothing yet)"]
+        lines += ["", "## Notes"]
+        lines += [f"- {x}" for x in self.notes[-20:]] or ["- (nothing yet)"]
+        lines += ["", "## Learned commands"]
+        if self.commands:
+            lines += [f'- "{p}" -> {a}' for p, a in self.commands.items()]
+        else:
+            lines.append('- (nothing yet - teach me: "when I say '
+                         'open my work, open the downloads folder")')
+        with open(self.md_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+    # ---------- learning ----------
+
+    def _add(self, bucket, item):
+        item = (item or "").strip()
+        if not item or item in bucket:
+            return False
+        bucket.append(item)
+        self.save()
+        return True
+
+    def add_fact(self, fact):
+        return self._add(self.facts, fact)
+
+    def add_preference(self, pref):
+        return self._add(self.preferences, pref)
+
+    def add_note(self, note):
+        return self._add(self.notes, note)
+
+    def learn_command(self, phrase, action):
+        phrase = (phrase or "").strip().lower()
+        if not phrase or not isinstance(action, dict):
+            return False
+        self.commands[phrase] = action
+        self.save()
+        return True
+
+    def find_command(self, text):
+        text = (text or "").strip().lower()
+        for phrase, action in self.commands.items():
+            if phrase in text:
+                return action
+        return None
+
+    # ---------- reminders (survive restart) ----------
+
+    def add_reminder(self, seconds, text):
+        self.reminders.append({"due": time.time() + seconds,
+                                "text": text})
+        self.save()
+
+    def due_reminders(self):
+        """Pop reminders whose time has come; return their texts."""
+        now = time.time()
+        due = [r for r in self.reminders if r.get("due", 0) <= now]
+        if due:
+            self.reminders = [r for r in self.reminders
+                              if r.get("due", 0) > now]
+            self.save()
+        return [r["text"] for r in due]
+
+    def upcoming_reminders(self):
+        out = []
+        for r in sorted(self.reminders, key=lambda x: x.get("due", 0)):
+            mins = max(0, round((r["due"] - time.time()) / 60))
+            out.append(f"in {mins} min: {r['text']}")
+        return out
+
+    # ---------- conversation history ----------
+
+    def add_history(self, role, text):
+        if text:
+            self.history.append({"role": role, "text": str(text)[:500]})
+            self.history = self.history[-MAX_HISTORY:]
+            self.save()
+
+    def history_text(self):
+        if not self.history:
+            return ""
+        lines = ["Recent conversation (oldest first):"]
+        lines += [f"{h['role']}: {h['text']}" for h in self.history]
+        return "\n".join(lines)
+
+    # ---------- feeding the brain ----------
+
+    def context_text(self):
+        """Read memory FRESH before every reply, like bro.
+
+        Re-loads memory.json and reads memory.md from disk, so
+        anything Isaac edited by hand is known immediately.
+        """
+        self.load()
+        parts = [f"Today is {date.today().isoformat()}."]
+        if self.facts:
+            parts.append("Facts you remember about your human:")
+            parts += [f"- {x}" for x in self.facts]
+        if self.preferences:
+            parts.append("His preferences (follow these):")
+            parts += [f"- {x}" for x in self.preferences]
+        if self.notes:
+            parts.append("His recent notes:")
+            parts += [f"- {x}" for x in self.notes[-10:]]
+        if self.commands:
+            parts.append("Commands he taught you (phrase -> action):")
+            parts += [f'- "{p}" -> {a}' for p, a in self.commands.items()]
+        upcoming = self.upcoming_reminders()
+        if upcoming:
+            parts.append("Waiting reminders: " + "; ".join(upcoming))
+        # The human notebook itself: Isaac may have edited it.
+        try:
+            with open(self.md_path, encoding="utf-8") as f:
+                md = f.read().strip()
+            if md:
+                parts.append("Your notebook (memory.md, as it is now):\n"
+                             + md[:3000])
+        except OSError:
+            pass
+        hist = self.history_text()
+        if hist:
+            parts.append(hist)
+        return "\n".join(parts)

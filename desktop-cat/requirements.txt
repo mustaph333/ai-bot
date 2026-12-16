@@ -1,0 +1,13 @@
+# Core install. The cat also runs without edge-tts (text only),
+# but edge-tts gives it the nice free voice, so it's included.
+requests
+Pillow
+edge-tts
+
+# OPTIONAL (only if you want these features):
+# pyautogui          -> cat can click / type / press keys (after your Yes)
+# pyttsx3            -> offline voice fallback when no internet
+# SpeechRecognition  -> talk to the cat (mic button)
+# pyaudio            -> microphone access for SpeechRecognition
+# Install optional ones with:
+#   pip install pyautogui pyttsx3 SpeechRecognition pyaudio

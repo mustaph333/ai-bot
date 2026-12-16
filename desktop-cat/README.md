@@ -1,0 +1,167 @@
+# Desktop Cat 🐱 v2.1 — your own free AI agent, like bro
+
+A small cat on your Windows desktop that works like bro:
+**memory read before every reply → plan first (dry-run) →
+your Yes → act → report → remember.** Short, warm, direct,
+a little attitude. Built by bro for Isaac. Cost: **0 DH**.
+
+```
+Click the cat → type (or 🎤 talk) → it answers in a bubble.
+Drag it anywhere. Right-click it to close.
+```
+
+## What's new in v2.1 — auto-update 🔄
+
+Bro upgrades the cat from his side; you only restart.
+On startup the cat quietly checks GitHub
+(`mustaph333/ai-bot`, folder `desktop-cat/`) for a newer
+version and, if there is one, downloads the new **code
+files only**, verifies each one compiles, keeps a `.bak`
+backup of every replaced file, then bubbles
+*"Updated to vX — restart me."*
+
+- **Never touched:** your `config.py` (your key),
+  `memory.json`, `memory.md`, `notes.md`.
+- **Offline or broken download:** nothing changes, cat
+  runs as before. No error popups.
+- **Off switch:** `AUTO_UPDATE = False` in `config.py`.
+- **Hands-free:** `AUTO_RESTART = True` and the cat
+  restarts itself into the new version after updating.
+
+## What's new in v2
+
+- **Dry-run plans**: before ANY action the cat shows its plan
+  ("Plan: 1. Open app: chrome — Risk: safe — Do it?") and waits
+  for your Yes/No. Turn off in `config.py` (`DRY_RUN = False`)
+  and safe actions run directly — dangerous ones still ask.
+- **Dangerous-action wall**: typing, clicking, key presses and
+  reading your clipboard ALWAYS need your Yes. Delete / send /
+  pay / password / shell are refused outright, even if the AI
+  is tricked. Classification lives in `actions.py`, not the AI.
+- **Screen vision 👀**: say `what is on my screen?` — the cat
+  screenshots (Pillow), Gemini describes it. Say
+  `click the save button` — it finds it, shows you the click
+  plan, and clicks only after your Yes (needs `pyautogui`).
+  It will not plan clicks on Pay / Send / Delete / passwords.
+- **Stronger memory**: facts + preferences + notes + learned
+  commands + reminders + recent chat, in `memory.md` /
+  `memory.json`, re-read from disk before every reply — edit
+  `memory.md` by hand and it knows immediately.
+- **Bro personality**: verdict first, remembers you, one
+  next-step suggestion when useful, gentle proactive nudges
+  every ~45 min (off: `PROACTIVE_SUGGESTIONS = False`).
+- **More hands**: notes (`note: ...`, `read my notes`),
+  clipboard (`copy: ...`, `what's in my clipboard`),
+  reminders that survive restart, `my reminders`.
+- **Voice**: speaks replies in a nice free neural voice (deep male English); 🎤 talk to it optional.
+- **Fast reflexes**: time, notes, reminders, open/search,
+  screen questions work instantly — even with no key/internet.
+
+## Setup (Windows, ~5 minutes, copy-paste)
+
+1. **Install Python**: https://www.python.org/downloads/
+   ⚠️ Tick **"Add python.exe to PATH"** on the first screen.
+2. **Terminal in this folder**: open the folder, click the
+   address bar, type `cmd`, press Enter.
+3. **Install the two required libraries:**
+   ```
+   pip install -r requirements.txt
+   ```
+4. **Free brain key**: https://aistudio.google.com/apikey →
+   **Create API key** → copy it. Free tier, no card.
+5. **Give the key to the cat**: copy `config.example.py`,
+   rename the copy to `config.py`, paste your key between
+   the quotes. Never share it. (Already have `config.py`
+   from v1? It still works — new settings have safe defaults.)
+6. **Run it:**
+   ```
+   python main.py
+   ```
+
+### Optional extras (each is independent, skip any)
+
+```
+pip install pyautogui                    :: click / type / keys (after your Yes)
+pip install pyttsx3                      :: offline voice fallback (no internet)
+pip install SpeechRecognition pyaudio    :: talk to the cat with the 🎤 button
+```
+
+### Voice (nice + free, on by default)
+
+The cat speaks replies out loud using **edge-tts** — free
+Microsoft neural voices, no API key (included in
+`requirements.txt`, needs internet). One voice for every
+reply: `en-US-ChristopherNeural` (deep male English).
+
+Install / repair it any time with:
+
+```
+pip install edge-tts
+```
+
+No internet or edge-tts missing? It falls back to pyttsx3
+offline if installed, else replies stay in the bubble.
+Settings in `config.py`: `VOICE_ENABLED = False` mutes it;
+`VOICE_NAME = "..."` forces any edge-tts voice name.
+
+The cat runs fine with only `requests` + `Pillow`. Missing
+optional libraries never crash it — that feature just says so.
+
+## Talk to it
+
+| Say this | Cat does |
+|---|---|
+| `what is on my screen?` | Screenshots + describes (read-only) |
+| `click the save button` | Finds it, shows click plan, waits for Yes |
+| `open chrome` / `open downloads` / `open youtube.com` | Opens it (plan first) |
+| `search django tutorial` / `play lofi on youtube` | Search pages |
+| `remind me in 10 minutes to drink water` | Reminder, survives restart |
+| `my reminders` | Lists waiting reminders |
+| `note: buy cables` / `read my notes` | Notes in `notes.md` |
+| `copy: hello` / `what's in my clipboard` | Clipboard (read asks first) |
+| `type hello world` | Types it — only after your Yes |
+| `remember that I study German at 21:00` | Learns a fact |
+| `I prefer short answers` | Learns a preference |
+| `when I say study time, open vscode` | Learns a command |
+| anything else | Chats like bro. English or Arabic. |
+
+## Safety (read once)
+
+- **Plan before action.** Nothing happens silently.
+- Allowlist only (`actions.py`). No delete, no sending, no
+  paying, no passwords, no shell — refused in code, not just
+  by the AI's good mood.
+- Only opens apps **you** listed in `config.py`.
+- Screenshots go to Google's Gemini API when you ask it to
+  look. Don't ask it to look at passwords/banking.
+- Every action is logged in `cat.log`. Your key stays in
+  `config.py` on your PC; messages + memory go to Gemini
+  to think. Don't tell it secrets.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `main.py` | Start: `python main.py` — wires it all, dry-run gate |
+| `cat_ui.py` | Floating cat + bubble + plan popup (tkinter) |
+| `brain.py` | Gemini brain + bro personality + vision prompts |
+| `actions.py` | Safe hands, risk classification, dry-run plans |
+| `memory.py` | Learning: facts/preferences/notes/commands/reminders |
+| `vision.py` | Screenshot (Pillow) + click-coordinate math |
+| `router.py` | Instant local commands, no brain needed |
+| `voice.py` | Ears (SpeechRecognition, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
+| `tests.py` | `python tests.py` — 22 checks, no GUI/Gemini needed |
+| `config.example.py` | Copy to `config.py`, paste your key |
+| `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
+
+## Honest limits
+
+- Vision click accuracy depends on Gemini; that's why you
+  approve the plan and see the label before it clicks.
+- Free Gemini has daily limits; if it stops answering, wait
+  or make a second key. Later: Groq (fast) or local Ollama
+  on your RTX 2060 — the brain is swappable.
+- Ctrl+Space works only while the cat is focused; clicking
+  always works. No wake word yet.
+- MCP server mode (Claude/Codex driving the cat) is the
+  next step, after dry-run + vision prove themselves.

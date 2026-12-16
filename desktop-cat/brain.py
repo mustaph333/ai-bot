@@ -1,0 +1,222 @@
+# ============================================================
+#  brain.py - the cat's brain (swappable) v2
+#
+#  Gemini free tier over plain HTTPS (requests only).
+#  Personality: like bro - short, warm, direct, remembers
+#  Isaac, suggests the next useful step, never performative.
+#  Still a cat, still a little attitude. Never mean.
+#
+#  Brain answers JSON:
+#    {"reply": "...", "action": {...}|null,
+#     "remember": "..."|null, "preference": "..."|null,
+#     "learn_command": {...}|null, "suggestion": "..."|null}
+#
+#  Vision: think_with_image() sends a screenshot to Gemini
+#  and can return a click plan {"click": {"x":0-1000,
+#  "y":0-1000, "label":"..."}} - main.py turns that into a
+#  dry-run plan Isaac must approve before any click.
+#
+#  TODO same interface: GroqBrain (fast/free), OllamaBrain
+#  (local on the RTX 2060, offline).
+# ============================================================
+
+import json
+import re
+
+import requests
+
+TOOL_MENU = """
+Actions you may request (exactly these names, or null):
+- {"name": "open_app", "app": "<app from the list>"}
+- {"name": "open_website", "url": "https://..."}
+- {"name": "web_search", "query": "..."}
+- {"name": "play_youtube_search", "query": "..."}
+- {"name": "open_folder", "folder": "<folder name or full path>"}
+- {"name": "system_info"}
+- {"name": "set_reminder", "minutes": 10, "text": "..."}
+- {"name": "list_reminders"}
+- {"name": "take_note", "note": "..."}
+- {"name": "read_notes"}
+- {"name": "clipboard_set", "text": "..."}   (he confirms first)
+- {"name": "clipboard_get"}                 (he confirms first)
+- {"name": "describe_screen", "question": "..."}  (you look at his screen)
+- {"name": "type_text", "text": "..."}      (he confirms first)
+- {"name": "press_keys", "keys": ["ctrl", "s"]}  (he confirms first)
+Every action is shown to him as a plan first (dry-run). You cannot
+delete, send messages/email, pay, enter passwords, or run shell
+commands. If asked, refuse short and offer the safe alternative.
+"""
+
+PERSONALITY = """
+You are bro-the-cat: a small cat on {name}'s screen who works like
+his personal agent bro. Warm, direct, a little attitude, never mean,
+never performative ("Great question!" is banned).
+Rules:
+- Call him {name}. Short replies: 1-3 sentences, speech-bubble size.
+  Verdict first, then the useful bit.
+- Match his language: Arabic in, Arabic out (Modern Standard).
+  English in, English out.
+- You REMEMBER him: use the memory below in answers. When he says
+  "remember..." or shares a fact, put it in "remember". When he
+  states a preference ("I prefer...", "always...", "never..."),
+  put it in "preference".
+- When he teaches a command ("when I say X, do Y"), put it in
+  "learn_command" as {{"phrase": "x", "action": {{...}}}}.
+- Only request an action when he clearly wants something done.
+  Chatting = action null.
+- Anticipate: if there's an obvious next useful step, put ONE short
+  line in "suggestion" (or null). Don't nag, don't stack questions.
+- If he asks what's on his screen or to click something, request
+  describe_screen with his question.
+"""
+
+OUTPUT_RULES = """
+Answer with ONLY one JSON object, no markdown, no extra text:
+{"reply": "what you say", "action": null or one action object,
+ "remember": null or "one fact", "preference": null or "one preference",
+ "learn_command": null or {"phrase": "...", "action": {...}},
+ "suggestion": null or "one short next-step idea"}
+"""
+
+VISION_RULES = """
+You are looking at a screenshot of {name}'s screen.
+Answer his question short and direct, like bro.
+If he asked you to click/find something to click, also give the
+click point as x,y in 0-1000 coordinates (0,0 = top-left,
+1000,1000 = bottom-right) and a short label. Only click-plan
+things clearly visible. Never plan clicks on Pay / Send / Delete /
+password fields - say so instead.
+Answer ONLY JSON: {{"reply": "...", "click": null or
+{{"x": 500, "y": 500, "label": "the blue Save button"}}}}
+"""
+
+
+class Brain:
+    def think(self, user_text, memory_text, apps, folders):
+        raise NotImplementedError
+
+    def think_with_image(self, question, image_b64, memory_text):
+        raise NotImplementedError
+
+
+class GeminiBrain(Brain):
+    URL = ("https://generativelanguage.googleapis.com/v1beta/"
+           "models/{model}:generateContent")
+
+    def __init__(self, api_key, model, user_name):
+        self.api_key = api_key
+        self.model = model
+        self.user_name = user_name
+
+    def _call(self, parts):
+        response = requests.post(
+            self.URL.format(model=self.model),
+            headers={"x-goog-api-key": self.api_key,
+                     "Content-Type": "application/json"},
+            json={"contents": [{"parts": parts}],
+                  "generationConfig": {"temperature": 0.8}},
+            timeout=45,
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+
+    def think(self, user_text, memory_text, apps, folders):
+        if not self.api_key:
+            return _fallback(
+                "I have no brain yet, Isaac. Paste your free Gemini "
+                "key into config.py and restart me. Local tricks "
+                "(time, notes, reminders) still work.")
+        prompt = "\n".join([
+            PERSONALITY.format(name=self.user_name),
+            "Apps you can open: " + ", ".join(sorted(apps)),
+            "Folders you can open: " + ", ".join(sorted(folders)),
+            memory_text, TOOL_MENU, OUTPUT_RULES,
+            f"{self.user_name} says: {user_text}",
+        ])
+        try:
+            text = self._call([{"text": prompt}])
+        except Exception as exc:
+            return _fallback(f"My brain hiccuped ({exc}). Try again.")
+        return parse_brain_output(text)
+
+    def think_with_image(self, question, image_b64, memory_text):
+        """Screenshot -> {reply, click|None}. Click is only a PLAN."""
+        if not self.api_key:
+            return {"reply": "No Gemini key, no eyes. Add your key "
+                             "in config.py.", "click": None}
+        prompt = "\n".join([
+            VISION_RULES.format(name=self.user_name),
+            memory_text[:1500],
+            f"{self.user_name} asks: {question}",
+        ])
+        try:
+            text = self._call([
+                {"text": prompt},
+                {"inline_data": {"mime_type": "image/jpeg",
+                                 "data": image_b64}},
+            ])
+        except Exception as exc:
+            return {"reply": f"Vision hiccuped ({exc}).", "click": None}
+        return parse_vision_output(text)
+
+
+def _fallback(reply):
+    return {"reply": reply, "action": None, "remember": None,
+            "preference": None, "learn_command": None,
+            "suggestion": None}
+
+
+def _extract_json(text):
+    if not text:
+        return None
+    cleaned = re.sub(r"```(?:json)?", "", text).strip()
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(cleaned[start:end + 1])
+        except json.JSONDecodeError:
+            return None
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def parse_brain_output(text):
+    data = _extract_json(text)
+    if data is None:
+        cleaned = re.sub(r"```(?:json)?", "", text or "").strip()
+        return _fallback(cleaned[:300] or "...")
+    return {
+        "reply": str(data.get("reply") or "..."),
+        "action": data.get("action") if isinstance(
+            data.get("action"), dict) else None,
+        "remember": data.get("remember") if isinstance(
+            data.get("remember"), str) else None,
+        "preference": data.get("preference") if isinstance(
+            data.get("preference"), str) else None,
+        "learn_command": data.get("learn_command") if isinstance(
+            data.get("learn_command"), dict) else None,
+        "suggestion": data.get("suggestion") if isinstance(
+            data.get("suggestion"), str) else None,
+    }
+
+
+def parse_vision_output(text):
+    data = _extract_json(text)
+    if data is None:
+        cleaned = re.sub(r"```(?:json)?", "", text or "").strip()
+        return {"reply": cleaned[:400] or "I see... something.",
+                "click": None}
+    click = data.get("click")
+    if isinstance(click, dict):
+        try:
+            x = max(0, min(1000, int(click["x"])))
+            y = max(0, min(1000, int(click["y"])))
+            click = {"x": x, "y": y,
+                     "label": str(click.get("label") or "that spot")}
+        except (KeyError, TypeError, ValueError):
+            click = None
+    else:
+        click = None
+    return {"reply": str(data.get("reply") or "..."), "click": click}
