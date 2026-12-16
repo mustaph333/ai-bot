@@ -18,6 +18,8 @@ from datetime import datetime
 
 import actions
 import brain as brain_module
+import briefing as briefing_module
+import gamemode
 import memory as memory_module
 import router
 import startup
@@ -25,6 +27,7 @@ import updater
 import watch
 import vision
 import voice
+import wake
 from cat_ui import CatUI
 
 try:
@@ -50,6 +53,10 @@ GREETING = getattr(config, "GREETING", True)
 ANIME_SITE = getattr(config, "ANIME_SITE", "animenana")
 ANIME_SITE_URL = getattr(config, "ANIME_SITE_URL", "")
 START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", False)
+WAKE_WORD = getattr(config, "WAKE_WORD", "xs") or "xs"
+WAKE_ENABLED = getattr(config, "WAKE_ENABLED", True)
+GAME_MODE = getattr(config, "GAME_MODE", True)
+BRIEFING = getattr(config, "BRIEFING", True)
 
 
 class DesktopCat:
@@ -72,6 +79,14 @@ class DesktopCat:
         }
         if WATCH_REMINDERS:
             watch.ensure_default_reminders(self.memory)
+        self.game = gamemode.GameMode(
+            enabled=GAME_MODE, on_exit=self._game_exited)
+        self.wake_listener = wake.WakeListener(
+            on_command=self.handle_message,
+            on_wake=lambda: self.ui.show_reply(
+                "Yes, Isaac?", seconds=5),
+            wake_word=WAKE_WORD, enabled=WAKE_ENABLED,
+            paused_fn=lambda: self.game.active)
         self._restore_reminders()
 
     # ---------- clipboard (via tkinter, thread-safe enough) ----------
@@ -119,6 +134,8 @@ class DesktopCat:
                 self._arm_timer(max(1, due - time.time()), reminder)
         else:
             self.memory.due_reminders()  # clean the stored copy
+        if self.game.hold(f"Reminder: {text}"):
+            return  # silent mid-match; summary after game
         self.ui.show_reply(f"⏰ {text}", seconds=25)
         voice.speak(f"Reminder: {text}", enabled=VOICE_OUT, voice_name=VOICE_NAME)
 
@@ -190,6 +207,20 @@ class DesktopCat:
         local = router.parse_local(text, apps=config.APPS,
                                    folders=config.FOLDERS)
         if local:
+            if "game_mode" in local:
+                reply = self.game.set_manual(local["game_mode"])
+                # Turning off drains held messages via on_exit;
+                # still confirm in the bubble (no voice needed
+                # if he just turned it on).
+                self.memory.add_history("Cat", reply)
+                self.ui.show_reply(reply, seconds=12)
+                if not self.game.active:
+                    voice.speak(reply, enabled=VOICE_OUT,
+                                voice_name=VOICE_NAME)
+                return
+            if local.get("briefing"):
+                self._say(self._briefing_text())
+                return
             self._apply_learning(local)
             if local.get("action"):
                 self._offer_plan(local["action"], local.get("reply", ""))
@@ -260,6 +291,23 @@ class DesktopCat:
             return
         self.memory.add_history("Cat", text)
         self.ui.show_reply(text, seconds=14)
+        if self.game.active:
+            return  # bubble only mid-match, no voice over game
+        voice.speak(text, enabled=VOICE_OUT, voice_name=VOICE_NAME)
+
+    # ---------- game mode exit: held summary ----------
+
+    def _game_exited(self, held):
+        if not held:
+            return
+        if len(held) == 1:
+            text = f"While you played: {held[0]}"
+        else:
+            text = (f"While you played, {len(held)} things "
+                    "waited:\n" + "\n".join(
+                        f"- {m}" for m in held))
+        self.memory.add_history("Cat", text)
+        self.ui.show_reply(text, seconds=30)
         voice.speak(text, enabled=VOICE_OUT, voice_name=VOICE_NAME)
 
     # ---------- proactive, bro-style (gentle) ----------
@@ -275,8 +323,9 @@ class DesktopCat:
         while True:
             time.sleep(45 * 60)
             if PROACTIVE:
-                self.ui.show_reply("💡 " + suggestions[i % len(suggestions)],
-                                   seconds=15)
+                tip = suggestions[i % len(suggestions)]
+                if not self.game.hold("Tip: " + tip):
+                    self.ui.show_reply("💡 " + tip, seconds=15)
                 i += 1
 
     # ---------- auto-update: bro upgrades, Isaac restarts ----------
@@ -285,6 +334,8 @@ class DesktopCat:
         def landed(result):
             msg = (f"Updated to v{result['version']}, "
                    f"{len(result['files_changed'])} files. ")
+            if self.game.hold(msg + "Restart me to use it."):
+                return  # never restart/talk mid-match
             if AUTO_RESTART:
                 self.ui.root.after(0, lambda: self.ui.show_reply(
                     msg + "Restarting me now...", seconds=8))
@@ -308,6 +359,9 @@ class DesktopCat:
         if startup.already_greeted():
             return
         startup.mark_greeted()
+        if self.game.active:
+            self.game.hold(startup.GREETING_TEXT)
+            return
         self.memory.add_history("Cat", startup.GREETING_TEXT)
         self.ui.show_choices(startup.GREETING_TEXT, [
             ("Anime", self._greeting_anime),
@@ -341,7 +395,30 @@ class DesktopCat:
     def _greeting_neither(self):
         self._say(startup.NEITHER_REPLY)
 
+    # ---------- morning briefing (v2.5, once per day) ----------
+
+    def _briefing_text(self):
+        return briefing_module.build_briefing(
+            reminders=self.memory.reminders,
+            user_name=getattr(config, "USER_NAME", "Isaac"))
+
+    def _morning_briefing(self):
+        if not BRIEFING:
+            return
+        today = datetime.now().date().isoformat()
+        if self.memory.briefing_done(today):
+            return
+        self.memory.mark_briefing(today)
+        text = self._briefing_text()
+        if self.game.hold(text):
+            return  # delivered in post-game summary
+        self.memory.add_history("Cat", text)
+        self.ui.show_reply(text, seconds=30)
+        voice.speak(text, enabled=VOICE_OUT, voice_name=VOICE_NAME)
+
     def run(self):
+        if GAME_MODE:
+            self.game.poll_once()  # know before greeting speaks
         if START_WITH_WINDOWS:
             startup.install_startup()  # quiet; no-op off Windows
         if GREETING:
@@ -353,6 +430,13 @@ class DesktopCat:
                    "Gemini key, restart me. Local tricks work now.")
             self.ui.root.after(
                 600, lambda: self.ui.show_reply(msg, seconds=16))
+        # Briefing after the greeting, first start of the day.
+        self.ui.root.after(15000 if GREETING else 2000,
+                           self._morning_briefing)
+        self.game.start()
+        if WAKE_ENABLED:
+            ok, _msg = self.wake_listener.start()
+            # Not installed = quietly off; typing still works.
         self._start_updater()
         if PROACTIVE:
             threading.Thread(target=self._proactive_loop,

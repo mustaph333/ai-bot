@@ -96,3 +96,26 @@ ANIME_SITE_URL = ""
 # You can also just tell the cat "start with windows" /
 # "stop starting with windows" any time.
 START_WITH_WINDOWS = False
+
+# --- v2.5 settings ---
+# Wake word: say "xs", then your command - hands free.
+# Needs: pip install SpeechRecognition pyaudio
+# Not installed = quietly off. False = never listen.
+# The listener pauses itself while game mode is on.
+WAKE_ENABLED = True
+WAKE_WORD = "xs"
+
+# Game mode: True = cat detects ARC Raiders running and
+# goes silent + light: reminders/tips/greeting are held
+# and summarised after you exit, wake listener pauses,
+# replies are bubble-only. Say "game mode on/off" to
+# force it, "game mode auto" to hand control back.
+# Detection: psutil if installed, else Windows tasklist.
+GAME_MODE = True
+
+# Morning briefing: True = first start of the day, after
+# the greeting, one short spoken briefing: today's anime
+# drops, Monday driver check, today's reminders, one
+# German B1 phrase. Once per day. Say "briefing" any
+# time to hear it again.
+BRIEFING = True

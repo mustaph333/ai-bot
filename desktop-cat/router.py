@@ -44,6 +44,17 @@ def parse_local(text, apps=(), folders=()):
         return {"reply": "No skill by that name. Say 'skills' "
                          "to see mine."}
 
+    # --- game mode (v2.5): silent + light while gaming ---
+    if low in ("game mode on", "game mode", "gaming mode on",
+               "be quiet i'm gaming", "be quiet im gaming"):
+        return {"game_mode": True}
+    if low in ("game mode off", "gaming mode off",
+               "game mode auto"):
+        return {"game_mode": False if low.endswith("off") else None}
+    if low in ("briefing", "morning briefing", "my briefing",
+               "daily briefing"):
+        return {"briefing": True}
+
     # --- start with Windows ---
     if low in ("start with windows", "start when windows starts",
                "open when my pc opens", "start on boot",

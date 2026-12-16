@@ -1,5 +1,5 @@
 {
-  "version": "2.4.0",
+  "version": "2.5.0",
   "files": [
     "main.py",
     "actions.py",
@@ -13,6 +13,9 @@
     "updater.py",
     "watch.py",
     "startup.py",
+    "wake.py",
+    "gamemode.py",
+    "briefing.py",
     "version.py",
     "tests.py",
     "config.example.py",

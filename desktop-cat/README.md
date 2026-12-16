@@ -1,4 +1,4 @@
-# Desktop Cat 🐱 v2.4 — your own free AI agent, like bro
+# Desktop Cat 🐱 v2.5 — your own free AI agent, like bro
 
 A small cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,37 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 Click the cat → type (or 🎤 talk) → it answers in a bubble.
 Drag it anywhere. Right-click it to close.
 ```
+
+## What's new in v2.5 — wake word "xs", game mode, briefing 🎙️
+
+**Wake word:** say **"xs"**, then your command — hands free,
+no clicking. *"xs, open chrome"* in one breath works too.
+Speech-to-text hears the short word many ways (ex es,
+excess...), the cat matches them all. Needs the optional
+mic install: `pip install SpeechRecognition pyaudio` —
+without it the wake word is quietly off and typing still
+works. Short listen chunks, low CPU. Off switch:
+`WAKE_ENABLED = False`. Change the word: `WAKE_WORD`.
+
+**Game mode:** when ARC Raiders is running, the cat goes
+silent + light — reminders, tips and greeting voice are
+held in a queue, the wake listener pauses (zero FPS/mic
+cost), direct replies are bubble-only. Exit the game and
+you get one summary: *"While you played: ..."*. Detection
+uses psutil if installed, else Windows `tasklist`. Force
+it any time: `game mode on` / `game mode off` /
+`game mode auto`. Off switch: `GAME_MODE = False`.
+
+**Morning briefing:** first start of the day, after the
+greeting, one short spoken briefing — today's anime drops
+(Fri Tokyo Revengers, Sat Black Clover), Monday driver
+check, today's reminders, one German B1 phrase. Once per
+day only (date stored in memory.json). Say `briefing` any
+time to hear it again. Off switch: `BRIEFING = False`.
+
+Safety unchanged: wake-word commands go through the same
+dry-run plan + your Yes, dangerous actions always ask,
+delete/send/pay/password are refused outright.
 
 ## What's new in v2.4 — welcome greeting 👋
 

@@ -10,6 +10,8 @@ import unittest
 
 import actions
 import brain
+import briefing
+import gamemode
 import memory as memory_module
 import router
 import startup
@@ -17,6 +19,7 @@ import skills as skills_module
 import updater
 import watch
 import vision
+import wake
 
 
 class FakeConfig:
@@ -491,6 +494,177 @@ class TestStartupGreeting(unittest.TestCase):
 
     def test_updater_delivers_startup_module(self):
         self.assertTrue(updater._is_safe_name("startup.py"))
+
+
+class TestWakeWord(unittest.TestCase):
+    def test_variants_match(self):
+        for phrase in ("xs", "ex es", "x s", "excess", "hey xs",
+                       "XS!"):
+            heard, command = wake.match_wake(phrase)
+            self.assertTrue(heard, phrase)
+            self.assertIsNone(command, phrase)
+
+    def test_command_in_same_breath(self):
+        heard, command = wake.match_wake("xs open chrome")
+        self.assertTrue(heard)
+        self.assertEqual(command, "open chrome")
+        heard, command = wake.match_wake("ex es what time is it")
+        self.assertEqual(command, "what time is it")
+
+    def test_no_false_wake(self):
+        for phrase in ("boxes are heavy", "excessive heat",
+                       "the access code is secret", "", None,
+                       "open chrome"):
+            heard, _ = wake.match_wake(phrase)
+            self.assertFalse(heard, phrase)
+
+    def test_listener_routes_command(self):
+        routed, woke = [], []
+        listener = wake.WakeListener(
+            on_command=routed.append,
+            on_wake=lambda: woke.append(1),
+            listen_fn=lambda t, p: "open chrome")
+        # Wake word alone -> listens again for the command.
+        self.assertEqual(listener.handle_phrase("xs"),
+                         "open chrome")
+        self.assertEqual(routed, ["open chrome"])
+        self.assertEqual(woke, [1])
+        # Same-breath command routes without second listen.
+        self.assertEqual(
+            listener.handle_phrase("xs what time is it"),
+            "what time is it")
+        # No wake word -> nothing routed.
+        self.assertIsNone(listener.handle_phrase("hello cat"))
+        self.assertEqual(len(routed), 2)
+
+    def test_listener_disabled_and_paused(self):
+        listener = wake.WakeListener(
+            on_command=lambda c: None, enabled=False,
+            listen_fn=lambda t, p: "xs")
+        ok, _ = listener.start()
+        self.assertFalse(ok)
+        self.assertFalse(listener.running)
+
+
+class TestGameMode(unittest.TestCase):
+    def test_process_detection(self):
+        self.assertTrue(gamemode.game_running(
+            process_names=["chrome.exe", "PioneerGame.exe"]))
+        self.assertTrue(gamemode.game_running(
+            process_names=["ARC Raiders.exe"]))
+        self.assertFalse(gamemode.game_running(
+            process_names=["chrome.exe", "Code.exe"]))
+        self.assertFalse(gamemode.game_running(
+            process_names=[], platform="linux"))
+
+    def test_tasklist_parsing(self):
+        class Out:
+            stdout = ('"PioneerGame.exe","1234","Console"\n'
+                      '"chrome.exe","99","Console"\n')
+        self.assertTrue(gamemode.game_running(
+            platform="win32", runner=lambda *a, **k: Out()))
+
+    def test_hold_and_summary_on_exit(self):
+        state = {"running": False}
+        exited = []
+        game = gamemode.GameMode(
+            detector=lambda: state["running"],
+            on_exit=exited.append)
+        self.assertFalse(game.hold("early"))  # not gaming yet
+        state["running"] = True
+        self.assertTrue(game.poll_once())
+        self.assertTrue(game.hold("Reminder: stretch"))
+        self.assertTrue(game.hold("Tip: water"))
+        state["running"] = False
+        self.assertFalse(game.poll_once())
+        self.assertEqual(exited,
+                         [["Reminder: stretch", "Tip: water"]])
+        self.assertEqual(game.drain(), [])  # queue cleared
+
+    def test_manual_override_and_router(self):
+        game = gamemode.GameMode(detector=lambda: False)
+        game.set_manual(True)
+        self.assertTrue(game.active)
+        self.assertTrue(game.hold("held"))
+        game.set_manual(False)
+        self.assertFalse(game.active)
+        self.assertEqual(router.parse_local("game mode on"),
+                         {"game_mode": True})
+        self.assertEqual(router.parse_local("game mode off"),
+                         {"game_mode": False})
+        self.assertEqual(router.parse_local("game mode auto"),
+                         {"game_mode": None})
+
+    def test_disabled_never_active(self):
+        game = gamemode.GameMode(enabled=False,
+                                 detector=lambda: True)
+        game.poll_once()
+        game.set_manual(True)
+        self.assertFalse(game.active)
+        self.assertFalse(game.hold("x"))
+
+
+class TestBriefing(unittest.TestCase):
+    def test_friday_anime_and_german(self):
+        from datetime import datetime
+        friday = datetime(2026, 12, 18, 9, 0)  # a Friday
+        self.assertEqual(friday.weekday(), 4)
+        text = briefing.build_briefing(now=friday, reminders=[])
+        self.assertIn("Tokyo Revengers", text)
+        self.assertIn("German phrase:", text)
+        self.assertNotIn("Black Clover", text)
+        self.assertNotIn("Driver check", text)
+
+    def test_monday_driver_saturday_clover(self):
+        from datetime import datetime
+        monday = datetime(2026, 12, 21, 9, 0)
+        self.assertEqual(monday.weekday(), 0)
+        self.assertIn("Driver check",
+                      briefing.build_briefing(now=monday))
+        saturday = datetime(2026, 12, 19, 9, 0)
+        self.assertEqual(saturday.weekday(), 5)
+        self.assertIn("Black Clover",
+                      briefing.build_briefing(now=saturday))
+
+    def test_todays_reminders_only(self):
+        from datetime import datetime, timedelta
+        now = datetime(2026, 12, 18, 9, 0)
+        reminders = [
+            {"due": now.timestamp() + 3600, "text": "call bank"},
+            {"due": (now + timedelta(days=1)).timestamp(),
+             "text": "tomorrow thing"},
+            {"due": now.timestamp() + 60, "text": "watch thing",
+             "tag": "watch:drivers"},
+        ]
+        text = briefing.build_briefing(now=now,
+                                       reminders=reminders)
+        self.assertIn("call bank", text)
+        self.assertNotIn("tomorrow thing", text)
+        self.assertNotIn("watch thing", text)
+
+    def test_once_per_day_via_memory(self):
+        from datetime import datetime
+        tmp = tempfile.mkdtemp()
+        mem = memory_module.Memory(
+            md_path=os.path.join(tmp, "memory.md"),
+            json_path=os.path.join(tmp, "memory.json"))
+        today = datetime.now().date().isoformat()
+        self.assertTrue(briefing.briefing_due(mem.last_briefing))
+        self.assertFalse(mem.briefing_done(today))
+        mem.mark_briefing(today)
+        self.assertTrue(mem.briefing_done(today))
+        self.assertFalse(briefing.briefing_due(mem.last_briefing))
+        # Survives reload (restart same day = no repeat).
+        fresh = memory_module.Memory(md_path=mem.md_path,
+                                     json_path=mem.json_path)
+        self.assertTrue(fresh.briefing_done(today))
+        self.assertEqual(router.parse_local("briefing"),
+                         {"briefing": True})
+
+    def test_updater_delivers_new_modules(self):
+        for name in ("wake.py", "gamemode.py", "briefing.py"):
+            self.assertTrue(updater._is_safe_name(name), name)
+
 
 
 if __name__ == "__main__":

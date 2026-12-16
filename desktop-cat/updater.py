@@ -30,6 +30,7 @@ CODE_FILES = {
     "main.py", "actions.py", "brain.py", "cat_ui.py",
     "memory.py", "router.py", "vision.py", "voice.py",
     "skills.py", "updater.py", "watch.py", "startup.py",
+    "wake.py", "gamemode.py", "briefing.py",
     "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }

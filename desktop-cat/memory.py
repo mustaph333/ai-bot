@@ -38,6 +38,7 @@ class Memory:
         self.commands = {}     # phrase -> action dict
         self.reminders = []    # [{due: epoch, text: str}]
         self.history = []      # [{role, text}] recent chat
+        self.last_briefing = ""  # YYYY-MM-DD of last briefing
         self.load()
 
     # ---------- loading / saving ----------
@@ -54,13 +55,15 @@ class Memory:
                 self.commands = dict(data.get("commands", {}))
                 self.reminders = list(data.get("reminders", []))
                 self.history = list(data.get("history", []))[-MAX_HISTORY:]
+                self.last_briefing = str(data.get("last_briefing", "") or "")
             except (json.JSONDecodeError, OSError, AttributeError):
                 pass  # broken file: keep what we have, don't crash
 
     def save(self):
         data = {"facts": self.facts, "preferences": self.preferences,
                 "notes": self.notes, "commands": self.commands,
-                "reminders": self.reminders, "history": self.history}
+                "reminders": self.reminders, "history": self.history,
+                "last_briefing": self.last_briefing}
         with open(self.json_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         lines = ["# Cat Memory", "",
@@ -231,3 +234,14 @@ class Memory:
         if hist:
             parts.append(hist)
         return "\n".join(parts)
+
+
+    # ---------- morning briefing (once per day) ----------
+
+    def briefing_done(self, today_iso):
+        self.load()
+        return self.last_briefing == today_iso
+
+    def mark_briefing(self, today_iso):
+        self.last_briefing = today_iso
+        self.save()

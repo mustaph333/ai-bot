@@ -7,7 +7,9 @@ edge-tts
 # OPTIONAL (only if you want these features):
 # pyautogui          -> cat can click / type / press keys (after your Yes)
 # pyttsx3            -> offline voice fallback when no internet
-# SpeechRecognition  -> talk to the cat (mic button)
+# SpeechRecognition  -> talk to the cat (mic button + 'xs' wake word)
 # pyaudio            -> microphone access for SpeechRecognition
+# psutil             -> smoother ARC Raiders detection for game mode
+#                       (without it, Windows tasklist is used)
 # Install optional ones with:
-#   pip install pyautogui pyttsx3 SpeechRecognition pyaudio
+#   pip install pyautogui pyttsx3 SpeechRecognition pyaudio psutil
