@@ -29,7 +29,8 @@ MANIFEST_URL = BASE_URL + "version.json"
 CODE_FILES = {
     "main.py", "actions.py", "brain.py", "cat_ui.py",
     "memory.py", "router.py", "vision.py", "voice.py",
-    "skills.py", "updater.py", "watch.py", "version.py", "tests.py",
+    "skills.py", "updater.py", "watch.py", "startup.py",
+    "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }
 # Bro's playbooks: skills/<name>.md only, strict name shape.

@@ -20,6 +20,7 @@ import actions
 import brain as brain_module
 import memory as memory_module
 import router
+import startup
 import updater
 import watch
 import vision
@@ -45,6 +46,10 @@ PROACTIVE = getattr(config, "PROACTIVE_SUGGESTIONS", True)
 AUTO_UPDATE = getattr(config, "AUTO_UPDATE", True)
 AUTO_RESTART = getattr(config, "AUTO_RESTART", False)
 WATCH_REMINDERS = getattr(config, "WATCH_REMINDERS", True)
+GREETING = getattr(config, "GREETING", True)
+ANIME_SITE = getattr(config, "ANIME_SITE", "animenana")
+ANIME_SITE_URL = getattr(config, "ANIME_SITE_URL", "")
+START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", False)
 
 
 class DesktopCat:
@@ -294,27 +299,65 @@ class DesktopCat:
         import sys
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
+    # ---------- startup greeting (v2.4) ----------
+
+    def _greet(self):
+        """Bubble + voice, exactly Isaac's words, 3 buttons.
+        Once per session: an auto-update restart inherits the
+        env flag and stays quiet."""
+        if startup.already_greeted():
+            return
+        startup.mark_greeted()
+        self.memory.add_history("Cat", startup.GREETING_TEXT)
+        self.ui.show_choices(startup.GREETING_TEXT, [
+            ("Anime", self._greeting_anime),
+            ("ARC Raiders", self._greeting_arc),
+            ("Neither", self._greeting_neither),
+        ])
+        voice.speak(startup.GREETING_TEXT, enabled=VOICE_OUT,
+                    voice_name=VOICE_NAME)
+
+    def _greeting_anime(self):
+        target = ANIME_SITE_URL.strip() or f"search: {ANIME_SITE}"
+        self.ui.ask_confirmation(
+            f"Plan (nothing done yet):\n"
+            f"  1. Open anime ({target}) in your browser\n"
+            f"Do it?",
+            on_yes=lambda: self._say(startup.open_anime(
+                ANIME_SITE, ANIME_SITE_URL)),
+            on_no=lambda: self._say(
+                "Cancelled. Nothing opened."))
+
+    def _greeting_arc(self):
+        self.ui.ask_confirmation(
+            "Plan (nothing done yet):\n"
+            "  1. Launch ARC Raiders through Steam\n"
+            "Do it?",
+            on_yes=lambda: self._say(
+                startup.launch_arc_raiders()),
+            on_no=lambda: self._say(
+                "Cancelled. Nothing launched."))
+
+    def _greeting_neither(self):
+        self._say(startup.NEITHER_REPLY)
+
     def run(self):
-        hour = datetime.now().hour
-        greeting = ("Morning" if hour < 12 else
-                    "Afternoon" if hour < 18 else "Evening")
-        name = getattr(config, "USER_NAME", "Isaac")
-        if not API_KEY:
-            msg = (f"{greeting}, {name}. I need a brain: copy "
+        if START_WITH_WINDOWS:
+            startup.install_startup()  # quiet; no-op off Windows
+        if GREETING:
+            self.ui.root.after(600, self._greet)
+        elif not API_KEY:
+            name = getattr(config, "USER_NAME", "Isaac")
+            msg = (f"{name}, I need a brain: copy "
                    "config.example.py to config.py, paste your free "
                    "Gemini key, restart me. Local tricks work now.")
-        else:
-            dry = "Dry-run on: I plan, you approve." if DRY_RUN else \
-                "Dry-run off: safe stuff runs, dangerous still asks."
-            msg = (f"{greeting}, {name}. Click me, or 🎤 to talk. "
-                   f"{dry} Try: 'what is on my screen?'")
-        self.ui.root.after(600, lambda: self.ui.show_reply(msg, seconds=16))
+            self.ui.root.after(
+                600, lambda: self.ui.show_reply(msg, seconds=16))
         self._start_updater()
         if PROACTIVE:
             threading.Thread(target=self._proactive_loop,
                              daemon=True).start()
         self.ui.run()
-
 
 if __name__ == "__main__":
     DesktopCat().run()

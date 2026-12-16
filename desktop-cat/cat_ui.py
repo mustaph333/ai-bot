@@ -171,6 +171,57 @@ class CatUI:
         self._bubble_job = self.root.after(
             seconds * 1000, bubble.destroy)
 
+    # ---------- bubble with quick buttons (greeting) ----------
+
+    def show_choices(self, text, choices, seconds=90):
+        """Bubble + buttons. choices = [(label, callback), ...].
+
+        Thread-safe. Picking a button closes the bubble and
+        runs its callback; ignoring it lets it fade away.
+        """
+        self.root.after(0, lambda: self._show_choices(
+            text, choices, seconds))
+
+    def _show_choices(self, text, choices, seconds):
+        if getattr(self, "_bubble", None):
+            try:
+                self._bubble.destroy()
+            except tk.TclError:
+                pass
+        if self._bubble_job:
+            self.root.after_cancel(self._bubble_job)
+
+        bubble = tk.Toplevel(self.root)
+        bubble.overrideredirect(True)
+        bubble.attributes("-topmost", True)
+        frame = tk.Frame(bubble, bg="white", relief="solid",
+                         borderwidth=1)
+        frame.pack()
+        tk.Label(frame, text=text, wraplength=280, justify="left",
+                 bg="white", fg="#222222", font=("Segoe UI", 11),
+                 padx=12, pady=8).pack()
+        row = tk.Frame(frame, bg="white")
+        row.pack(pady=(0, 8))
+
+        def pick(callback):
+            bubble.destroy()
+            if getattr(self, "_bubble", None) is bubble:
+                self._bubble = None
+            if callback:
+                callback()
+
+        for label, callback in choices:
+            tk.Button(row, text=label, font=("Segoe UI", 10),
+                      command=lambda cb=callback: pick(cb)).pack(
+                          side="left", padx=4)
+        bubble.update_idletasks()
+        x = self.root.winfo_x() + CAT_SIZE // 2 - bubble.winfo_width() // 2
+        y = self.root.winfo_y() - bubble.winfo_height() - 8
+        bubble.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self._bubble = bubble
+        self._bubble_job = self.root.after(
+            seconds * 1000, bubble.destroy)
+
     # ---------- typing to the cat ----------
 
     def open_input(self):

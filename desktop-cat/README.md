@@ -1,4 +1,4 @@
-# Desktop Cat 🐱 v2.3 — your own free AI agent, like bro
+# Desktop Cat 🐱 v2.4 — your own free AI agent, like bro
 
 A small cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,29 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 Click the cat → type (or 🎤 talk) → it answers in a bubble.
 Drag it anywhere. Right-click it to close.
 ```
+
+## What's new in v2.4 — welcome greeting 👋
+
+When the cat starts (PC open), bubble + voice say exactly:
+*"Welcome back, Isaac. How is your day? Want to watch
+anime, or play ARC Raiders?"* — with three buttons:
+
+- **Anime** → confirm popup, then opens your anime site.
+  By default it searches the web for `animenana` (the cat
+  never invents a URL). Paste the real address into
+  `ANIME_SITE_URL` in config.py to open it directly.
+- **ARC Raiders** → confirm popup, then launches the game
+  through Steam (`steam://rungameid/1808500`).
+- **Neither** → "All good, Isaac." and quiet.
+
+Once per start only — an auto-update restart won't greet
+twice. Off switch: `GREETING = False` in config.py.
+
+**Start with Windows:** tell the cat `start with windows`
+(plan first, your Yes) and it drops `DesktopCat.bat` in
+your Startup folder so it opens itself at login, no
+console window. `stop starting with windows` removes only
+that file. Or set `START_WITH_WINDOWS = True` in config.py.
 
 ## What's new in v2.3 — gaming, drivers, anime 🎮
 
@@ -155,6 +178,7 @@ optional libraries never crash it — that feature just says so.
 | `note: buy cables` / `read my notes` | Notes in `notes.md` |
 | `copy: hello` / `what's in my clipboard` | Clipboard (read asks first) |
 | `type hello world` | Types it — only after your Yes |
+| `start with windows` / `stop starting with windows` | Cat opens itself at login, or stops |
 | `remember that I study German at 21:00` | Learns a fact |
 | `I prefer short answers` | Learns a preference |
 | `when I say study time, open vscode` | Learns a command |
@@ -186,7 +210,8 @@ optional libraries never crash it — that feature just says so.
 | `router.py` | Instant local commands, no brain needed |
 | `voice.py` | Ears (SpeechRecognition, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
 | `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
-| `tests.py` | `python tests.py` — 22 checks, no GUI/Gemini needed |
+| `startup.py` | Welcome greeting buttons + start-with-Windows |
+| `tests.py` | `python tests.py` — 46 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
 

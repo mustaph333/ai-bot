@@ -33,6 +33,8 @@ ALLOWED_ACTIONS = {
     "open_folder", "system_info", "set_reminder", "list_reminders",
     "take_note", "read_notes", "clipboard_get", "clipboard_set",
     "describe_screen",   # screenshot -> Gemini vision (read-only)
+    "startup_install",   # start with Windows (own .bat only)
+    "startup_remove",    # remove only that .bat
     "click_at",          # click planned by vision (always confirm)
     "type_text",         # always confirm
     "press_keys",        # always confirm
@@ -59,6 +61,7 @@ _RISK = {
     "describe_screen": SAFE,
     "set_reminder": CAUTION, "take_note": CAUTION,
     "clipboard_set": CAUTION,
+    "startup_install": CAUTION, "startup_remove": CAUTION,
     "clipboard_get": DANGEROUS,   # clipboard may hold a password
     "type_text": DANGEROUS, "press_keys": DANGEROUS,
     "click_at": DANGEROUS,
@@ -127,6 +130,10 @@ def describe_action(action):
         "describe_screen": "Look at your screen (screenshot, read-only)",
         "click_at": "Click", "type_text": "Type",
         "press_keys": "Press keys",
+        "startup_install": "Start with Windows (add DesktopCat.bat"
+        " to your Startup folder)",
+        "startup_remove": "Stop starting with Windows (remove"
+        " DesktopCat.bat from your Startup folder)",
     }.get(name, name)
     return f"{nice}: {detail}".strip().rstrip(":")
 
@@ -355,5 +362,13 @@ def _dispatch(name, action, config, callbacks):
         import pyautogui
         pyautogui.hotkey(*[str(k).lower() for k in keys])
         return ActionResult(True, f"Pressed {'+'.join(map(str, keys))}.")
+
+    if name in ("startup_install", "startup_remove"):
+        import startup as startup_module
+        if name == "startup_install":
+            ok, msg = startup_module.install_startup()
+        else:
+            ok, msg = startup_module.remove_startup()
+        return ActionResult(ok, msg)
 
     return ActionResult(False, "Unknown action.", risk=REFUSED)

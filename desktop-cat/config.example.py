@@ -74,3 +74,25 @@ AUTO_RESTART = False
 # Black Clover (Sat 16:30), anime check (Sun 20:00).
 # They repeat weekly and never duplicate. False = none.
 WATCH_REMINDERS = True
+
+# --- v2.4 settings ---
+# Startup greeting: True = when the cat starts it says
+# "Welcome back, Isaac. How is your day? Want to watch
+# anime, or play ARC Raiders?" (bubble + voice) with
+# Anime / ARC Raiders / Neither buttons. False = quiet.
+GREETING = True
+
+# Your anime site name. The Anime button searches the web
+# for this name - the cat never invents a URL.
+ANIME_SITE = "animenana"
+
+# Optional: paste the real site address here (copy it from
+# your browser) and the Anime button opens it directly.
+# "" = search for ANIME_SITE instead.
+ANIME_SITE_URL = ""
+
+# Start with Windows: True = cat makes sure it opens itself
+# at login (a DesktopCat.bat in your Startup folder).
+# You can also just tell the cat "start with windows" /
+# "stop starting with windows" any time.
+START_WITH_WINDOWS = False

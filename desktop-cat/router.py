@@ -44,6 +44,21 @@ def parse_local(text, apps=(), folders=()):
         return {"reply": "No skill by that name. Say 'skills' "
                          "to see mine."}
 
+    # --- start with Windows ---
+    if low in ("start with windows", "start when windows starts",
+               "open when my pc opens", "start on boot",
+               "add to startup"):
+        return {"action": {"name": "startup_install"},
+                "reply": "I'll add myself to Windows startup - "
+                         "plan first, your Yes decides."}
+    if low in ("stop starting with windows",
+               "don't start with windows",
+               "do not start with windows",
+               "remove from startup", "stop on boot"):
+        return {"action": {"name": "startup_remove"},
+                "reply": "I'll take myself out of Windows startup "
+                         "- plan first, your Yes decides."}
+
     # --- memory ---
     m = re.match(r"(?:remember(?: that)?|احفظ|تذكر)\s+(.+)", raw, re.I)
     if m:

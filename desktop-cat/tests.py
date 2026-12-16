@@ -12,6 +12,7 @@ import actions
 import brain
 import memory as memory_module
 import router
+import startup
 import skills as skills_module
 import updater
 import watch
@@ -404,6 +405,92 @@ class TestWatchReminders(unittest.TestCase):
         self.mem.reminders[0]["due"] = _t.time() - 5
         due = self.mem.reschedule_repeat("watch:drivers", 7)
         self.assertGreater(due, _t.time())
+
+
+class TestStartupGreeting(unittest.TestCase):
+    def test_greeting_text_exact(self):
+        self.assertEqual(
+            startup.GREETING_TEXT,
+            "Welcome back, Isaac. How is your day? "
+            "Want to watch anime, or play ARC Raiders?")
+
+    def test_greeted_flag_once_per_session(self):
+        env = {}
+        self.assertFalse(startup.already_greeted(env))
+        startup.mark_greeted(env)
+        self.assertTrue(startup.already_greeted(env))
+
+    def test_anime_searches_by_default_no_invented_url(self):
+        url = startup.anime_url("animenana", "")
+        self.assertIn("google.com/search", url)
+        self.assertIn("animenana", url)
+        self.assertNotIn("animenana.com", url)
+
+    def test_anime_uses_configured_url(self):
+        self.assertEqual(
+            startup.anime_url("animenana", "example.com/anime"),
+            "https://example.com/anime")
+        opened = []
+        msg = startup.open_anime("animenana", "",
+                                 opener=opened.append)
+        self.assertIn("animenana", opened[0])
+        self.assertIn("Searching", msg)
+
+    def test_arc_raiders_steam_launch(self):
+        opened = []
+        msg = startup.launch_arc_raiders(
+            opener=opened.append, platform="linux")
+        self.assertEqual(opened, ["steam://rungameid/1808500"])
+        self.assertIn("ARC Raiders", msg)
+        started = []
+        startup.launch_arc_raiders(platform="win32",
+                                   startfile=started.append)
+        self.assertEqual(started, ["steam://rungameid/1808500"])
+
+    def test_start_with_windows_install_and_remove(self):
+        tmp = tempfile.mkdtemp()
+        env = {"APPDATA": tmp}
+        ok, _ = startup.install_startup(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe")
+        self.assertTrue(ok)
+        bat = startup.startup_bat_path(env=env, platform="win32")
+        self.assertTrue(bat.endswith(
+            os.path.join("Programs", "Startup", "DesktopCat.bat")))
+        content = open(bat).read()
+        self.assertIn("pythonw.exe", content)
+        self.assertIn("main.py", content)
+        ok, _ = startup.remove_startup(env=env, platform="win32")
+        self.assertTrue(ok)
+        self.assertFalse(os.path.exists(bat))
+        # Removing again is fine, not an error.
+        ok, msg = startup.remove_startup(env=env, platform="win32")
+        self.assertTrue(ok)
+        self.assertIn("wasn't set", msg)
+
+    def test_start_with_windows_graceful_off_windows(self):
+        ok, msg = startup.install_startup(platform="linux")
+        self.assertFalse(ok)
+        self.assertIn("only works on Windows", msg)
+        ok, msg = startup.remove_startup(platform="darwin")
+        self.assertFalse(ok)
+        self.assertIsNone(startup.startup_folder(platform="linux"))
+
+    def test_router_and_classification(self):
+        self.assertEqual(router.parse_local("start with windows")
+                         ["action"]["name"], "startup_install")
+        self.assertEqual(
+            router.parse_local("stop starting with windows")
+            ["action"]["name"], "startup_remove")
+        for name in ("startup_install", "startup_remove"):
+            self.assertEqual(actions.classify_action({"name": name}),
+                             actions.CAUTION)
+            # Dry-run gate asks first.
+            self.assertTrue(actions.needs_confirmation(
+                {"name": name}, dry_run=True))
+
+    def test_updater_delivers_startup_module(self):
+        self.assertTrue(updater._is_safe_name("startup.py"))
 
 
 if __name__ == "__main__":
