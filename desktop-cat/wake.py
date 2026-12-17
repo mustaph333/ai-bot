@@ -5,8 +5,9 @@
 #  Speech-to-text hears the short word many ways, so we match
 #  the variants: xs / ex es / x s / ex-es / excess / exs.
 #
-#  OPTIONAL: needs SpeechRecognition + pyaudio.
-#      pip install SpeechRecognition pyaudio
+#  OPTIONAL: needs SpeechRecognition + sounddevice.
+#      pip install SpeechRecognition sounddevice
+#  (NOT pyaudio: no Python 3.14/3.15 wheel, build fails.)
 #  Not installed = wake word quietly off, typing/mic button
 #  still work. Config: WAKE_WORD = "xs", WAKE_ENABLED.
 #
@@ -79,28 +80,23 @@ def match_wake(text, wake_word="xs"):
 
 
 def wake_available():
-    """True if SpeechRecognition + pyaudio are installed."""
+    """True if SpeechRecognition + a mic backend (sounddevice,
+    or legacy pyaudio on old Pythons) are installed."""
     try:
-        import speech_recognition  # noqa: F401
-        import pyaudio  # noqa: F401
-        return True
-    except ImportError:
+        import voice
+        return voice.voice_input_available()
+    except Exception:
         return False
 
 
 def _listen_chunk(timeout=2, phrase_limit=4):
-    """One short listen. Returns text or None. Never raises."""
+    """One short listen. Returns text or None. Never raises.
+    Recording lives in voice.py (sounddevice raw bytes)."""
     try:
-        import speech_recognition as sr
-    except ImportError:
-        return None
-    try:
-        recognizer = sr.Recognizer()
-        with sr.Microphone() as source:
-            audio = recognizer.listen(
-                source, timeout=timeout,
-                phrase_time_limit=phrase_limit)
-        return recognizer.recognize_google(audio, language="en-US")
+        import voice
+        return voice.listen(timeout=timeout,
+                            phrase_limit=phrase_limit,
+                            languages=("en-US",))
     except Exception:
         return None
 
@@ -149,7 +145,7 @@ class WakeListener:
             return False, "Wake word off in config."
         if self.listen_fn is _listen_chunk and not wake_available():
             return False, ("Wake word needs: pip install "
-                           "SpeechRecognition pyaudio")
+                           "SpeechRecognition sounddevice")
         if self.running:
             return True, "Already listening."
         self._stop.clear()

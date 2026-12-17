@@ -18,6 +18,31 @@ object Prefs {
     fun setVoiceName(ctx: Context, name: String) =
         prefs(ctx).edit().putString("voice_name", name).apply()
 
+    /** Where his voice comes from: Gemini cloud (deep, natural) or phone TTS. */
+    enum class VoiceMode { CLOUD, PHONE }
+
+    /** Default CLOUD — the deep voice Isaac picked; falls back to phone
+     *  voice automatically with no key / offline / quota errors. */
+    fun voiceMode(ctx: Context): VoiceMode {
+        val saved = prefs(ctx).getString("voice_mode", null) ?: return VoiceMode.CLOUD
+        return try { VoiceMode.valueOf(saved) } catch (_: Exception) { VoiceMode.CLOUD }
+    }
+
+    fun setVoiceMode(ctx: Context, mode: VoiceMode) =
+        prefs(ctx).edit().putString("voice_mode", mode.name).apply()
+
+    /** Gemini prebuilt voice: Charon (deep, default), Fenrir or Puck. */
+    fun cloudVoiceName(ctx: Context): String {
+        val saved = prefs(ctx).getString("cloud_voice_name", GeminiTts.DEFAULT_VOICE)
+        return if (saved in GeminiTts.VOICES) saved!! else GeminiTts.DEFAULT_VOICE
+    }
+
+    fun setCloudVoiceName(ctx: Context, name: String) =
+        prefs(ctx).edit().putString(
+            "cloud_voice_name",
+            if (name in GeminiTts.VOICES) name else GeminiTts.DEFAULT_VOICE
+        ).apply()
+
     /** How xs listens for the wake word "xs". */
     enum class ListenMode { TAP_ONLY, LOW_BATTERY, ALWAYS }
 

@@ -20,6 +20,7 @@ import skills as skills_module
 import updater
 import watch
 import vision
+import voice
 import wake
 
 
@@ -969,6 +970,90 @@ class TestSiriVoiceOnly(unittest.TestCase):
                                  low_resource=False)
         self.assertEqual(fast.chunk_timeout, 2)
         self.assertEqual(fast.chunk_pause, 0.4)
+
+
+class TestMicRecording(unittest.TestCase):
+    """v2.9.1: sounddevice raw-bytes mic (no pyaudio/numpy)."""
+
+    def _block(self, value, frames=1024):
+        import array
+        return array.array("h", [value] * frames).tobytes()
+
+    def _feeder(self, blocks):
+        """get_block + fake clock: each call advances 64 ms."""
+        state = {"t": 0.0, "i": 0}
+
+        def now():
+            return state["t"]
+
+        def get_block(wait):
+            state["t"] += 0.064
+            if state["i"] < len(blocks):
+                block = blocks[state["i"]]
+                state["i"] += 1
+                return block
+            return None
+
+        return get_block, now
+
+    def test_block_rms(self):
+        self.assertEqual(voice._block_rms(self._block(0)), 0.0)
+        self.assertAlmostEqual(
+            voice._block_rms(self._block(1000)), 1000.0)
+        self.assertEqual(voice._block_rms(b""), 0.0)
+
+    def test_silence_times_out_to_none(self):
+        get_block, now = self._feeder([self._block(0)] * 200)
+        raw = voice._collect_phrase(
+            get_block, timeout=1, phrase_limit=4,
+            sample_rate=16000, now=now)
+        self.assertIsNone(raw)
+
+    def test_speech_then_silence_returns_phrase(self):
+        blocks = ([self._block(10)] * 3 +      # room tone
+                  [self._block(5000)] * 10 +   # speech
+                  [self._block(0)] * 30)       # trailing silence
+        get_block, now = self._feeder(blocks)
+        raw = voice._collect_phrase(
+            get_block, timeout=4, phrase_limit=5,
+            sample_rate=16000, now=now)
+        self.assertIsNotNone(raw)
+        # Pre-roll + speech + ~0.8 s silence, int16 bytes.
+        self.assertEqual(len(raw) % 2, 0)
+        self.assertGreaterEqual(len(raw), 10 * 2048)
+        self.assertLess(len(raw), 30 * 2048)
+
+    def test_phrase_limit_caps_recording(self):
+        get_block, now = self._feeder([self._block(5000)] * 500)
+        raw = voice._collect_phrase(
+            get_block, timeout=4, phrase_limit=1,
+            sample_rate=16000, now=now)
+        self.assertIsNotNone(raw)
+        # ~1 s of 16 kHz int16 = 32000 bytes, plus one block.
+        self.assertLessEqual(len(raw), 32000 + 2048)
+
+    def test_no_mic_libraries_degrades_gracefully(self):
+        # This VM has no SpeechRecognition/sounddevice: the
+        # cat must say so quietly, never crash.
+        if voice.voice_input_available():
+            self.skipTest("mic libraries installed here")
+        self.assertIsNone(voice.record_audio(timeout=0.1))
+        self.assertIsNone(voice.listen(timeout=0.1))
+        self.assertFalse(wake.wake_available())
+
+    def test_no_pyaudio_install_instruction_left(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        for name in ("voice.py", "wake.py", "main.py",
+                     "config.example.py", "requirements.txt",
+                     "README.md"):
+            with open(os.path.join(here, name),
+                      encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertNotIn(
+                "pip install SpeechRecognition pyaudio", text,
+                name)
+            self.assertNotIn("SpeechRecognition + pyaudio",
+                             text, name)
 
 
 if __name__ == "__main__":

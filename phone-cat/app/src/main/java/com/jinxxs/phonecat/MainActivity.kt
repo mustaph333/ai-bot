@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
@@ -35,6 +37,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voices: List<Voice> = emptyList()
     private var voiceSpinner: Spinner? = null
     private var voiceTouched = false
+    private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -149,7 +152,78 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             13f, Color.GRAY
         ))
 
-        root.addView(label("3) His voice (best English voice picked for you)", 16f, Color.WHITE))
+        root.addView(label("3) His voice", 16f, Color.WHITE))
+        val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val voiceModeOptions = listOf(
+            Prefs.VoiceMode.CLOUD to
+                "Cloud voice (Gemini) — deep and natural, like the sample. " +
+                "Uses your free Gemini quota + internet; falls back to phone voice if offline.",
+            Prefs.VoiceMode.PHONE to
+                "Phone voice — built into the phone, free and offline, quality depends on the phone."
+        )
+        val currentVoiceMode = Prefs.voiceMode(this)
+        for ((mode, text) in voiceModeOptions) {
+            voiceModeGroup.addView(RadioButton(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = mode == currentVoiceMode
+                setOnClickListener {
+                    Prefs.setVoiceMode(this@MainActivity, mode)
+                    toast(
+                        if (mode == Prefs.VoiceMode.CLOUD)
+                            "Cloud voice on. Tap Test cloud voice to hear him."
+                        else "Phone voice on."
+                    )
+                }
+            })
+        }
+        root.addView(voiceModeGroup)
+
+        root.addView(label("Cloud voice (Gemini)", 15f, Color.WHITE))
+        val cloudLabels = listOf(
+            "Charon — deep male (default)",
+            "Fenrir — strong male",
+            "Puck — lighter, playful"
+        )
+        val cloudSpinner = Spinner(this)
+        cloudSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, cloudLabels
+        )
+        cloudSpinner.setSelection(
+            GeminiTts.VOICES.indexOf(Prefs.cloudVoiceName(this)).coerceAtLeast(0)
+        )
+        cloudSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: AdapterView<*>?, view: View?, position: Int, id: Long
+            ) {
+                GeminiTts.VOICES.getOrNull(position)?.let {
+                    Prefs.setCloudVoiceName(this@MainActivity, it)
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        root.addView(cloudSpinner)
+        root.addView(button("Test cloud voice") {
+            val key = Prefs.geminiKey(this)
+            if (key.isBlank()) {
+                toast("Save your Gemini key first (step 1).")
+            } else {
+                toast("Asking Gemini for his voice…")
+                cloudTts.speak(
+                    apiKey = key,
+                    voiceName = Prefs.cloudVoiceName(this),
+                    text = VoiceHelper.SAMPLE,
+                    onStart = {},
+                    onDone = {},
+                    onFallback = {
+                        toast("Cloud voice failed (internet/quota/key). " +
+                            "He will use the phone voice instead.")
+                    }
+                )
+            }
+        })
+
+        root.addView(label("Phone voice (best English voice picked for you)", 15f, Color.WHITE))
         root.addView(label(
             "Network / high-quality voices sound much better than compact ones. " +
             "Pick one, tap Test, keep the one you like.",
@@ -178,7 +252,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
         root.addView(spinner)
-        root.addView(button("Test voice") {
+        root.addView(button("Test phone voice") {
             val engine = tts
             val voice = voices.getOrNull(spinner.selectedItemPosition)
             when {
@@ -263,6 +337,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        cloudTts.stop()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()

@@ -53,6 +53,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private lateinit var cloudTts: GeminiTts
     private var recognizer: SpeechRecognizer? = null
     private var listeningForCommand = false
     private var destroyed = false
@@ -143,6 +144,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         startForeground(1, buildNotification())
+        cloudTts = GeminiTts(handler)
         tts = TextToSpeech(this, this)
         showCat()
         greet()
@@ -176,6 +178,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         recognizer = null
         recognizerBusy = false
+        if (::cloudTts.isInitialized) cloudTts.stop()
         tts?.stop(); tts?.shutdown()
         super.onDestroy()
     }
@@ -257,7 +260,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             catView.setPose(R.drawable.pose_idle)
             hideCaption()
         } else {
-            tts?.stop()
+            stopSpeaking()
             startCommandListen()
         }
     }
@@ -455,17 +458,56 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }.start()
     }
 
+    /** Stop whichever voice is talking (cloud or phone). */
+    private fun stopSpeaking() {
+        if (::cloudTts.isInitialized) cloudTts.stop()
+        tts?.stop()
+        speaking = false
+    }
+
     private fun say(text: String) {
         showCaption(text, 7000)
+        speaking = true
+        handler.removeCallbacks(wakeRunnable) // never listen over his own voice
+        val key = Prefs.geminiKey(this)
+        if (Prefs.voiceMode(this) == Prefs.VoiceMode.CLOUD && key.isNotBlank()) {
+            // Deep Gemini cloud voice (Charon default). Falls back to the
+            // phone voice for anything it could not speak: no internet,
+            // quota hit, API error. Uses Isaac's free Gemini quota.
+            cloudTts.speak(
+                apiKey = key,
+                voiceName = Prefs.cloudVoiceName(this),
+                text = text,
+                onStart = {
+                    if (!listeningForCommand) catView.state = CatState.SPEAKING
+                },
+                onDone = {
+                    speaking = false
+                    if (!listeningForCommand && catView.state == CatState.SPEAKING) {
+                        catView.state = CatState.IDLE
+                    }
+                    scheduleWake(wakeMinMs())
+                },
+                onFallback = { rest -> speakWithPhone(rest) }
+            )
+        } else {
+            speakWithPhone(text)
+        }
+    }
+
+    private fun speakWithPhone(text: String) {
         val engine = tts
         if (ttsReady && engine != null) {
             speaking = true
-            handler.removeCallbacks(wakeRunnable) // never listen over his own voice
+            handler.removeCallbacks(wakeRunnable)
             VoiceHelper.apply(engine, Prefs.voiceName(this))
             catView.state = CatState.SPEAKING
             VoiceHelper.speak(engine, text)
         } else {
             speaking = false
+            if (!listeningForCommand && catView.state == CatState.SPEAKING) {
+                catView.state = CatState.IDLE
+            }
             scheduleWake(wakeMinMs())
         }
     }
@@ -599,8 +641,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     /** Tap the cat: listen for one command, Siri glow + waveform. */
     private fun startCommandListen() {
         handler.removeCallbacks(wakeRunnable)
-        tts?.stop()
-        speaking = false
+        stopSpeaking()
         listeningForCommand = true
         setPose(R.drawable.pose_idle)
         catView.state = CatState.LISTENING

@@ -247,7 +247,7 @@ class DesktopCat:
             else:
                 self.ui.show_reply(
                     "Heard nothing. Mic on? SpeechRecognition + "
-                    "pyaudio installed? Right-click me to type.")
+                    "sounddevice installed? Right-click me to type.")
         threading.Thread(target=listen_and_think, daemon=True).start()
 
     def _think(self, text):

@@ -100,7 +100,7 @@ START_WITH_WINDOWS = False
 
 # --- v2.5 settings ---
 # Wake word: say "xs", then your command - hands free.
-# Needs: pip install SpeechRecognition pyaudio
+# Needs: pip install SpeechRecognition sounddevice
 # Not installed = quietly off. False = never listen.
 # The listener pauses itself while game mode is on.
 WAKE_ENABLED = True

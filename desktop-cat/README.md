@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v2.9.0 — your own free AI agent, like bro
+# Desktop Cat 💙 v2.9.1 — your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,25 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "xs, ...".
 Drag it anywhere. Right-click it for the menu.
 ```
+
+## What's new in v2.9.1 — mic fix for Python 3.15 🎤
+
+Isaac's PC has Python 3.15 and `pyaudio` has **no wheel**
+for it (wheels stop at 3.13), so pip tried to build it and
+failed asking for Microsoft Visual C++. Fixed: the mic now
+uses **sounddevice** (prebuilt Windows wheel, raw bytes, no
+numpy needed). Install his ears with exactly:
+
+```
+pip install SpeechRecognition sounddevice
+```
+
+Click-to-talk and the "xs" wake word both record through
+sounddevice now (16 kHz mono, falls back to 44.1/48 kHz if
+the device refuses), wait for speech, stop after a short
+pause. No mic libraries = typing still works, as always.
+Old Pythons with pyaudio already installed still work as a
+fallback, but never install pyaudio on 3.14/3.15.
 
 ## What's new in v2.9 — Siri-style, voice only ✨
 
@@ -82,7 +101,7 @@ Other looks: `CHARACTER = "cat"` (orange) in config.py.
 no clicking. *"xs, open chrome"* in one breath works too.
 Speech-to-text hears the short word many ways (ex es,
 excess...), the cat matches them all. Needs the optional
-mic install: `pip install SpeechRecognition pyaudio` —
+mic install: `pip install SpeechRecognition sounddevice` —
 without it the wake word is quietly off and typing still
 works. Short listen chunks, low CPU. Off switch:
 `WAKE_ENABLED = False`. Change the word: `WAKE_WORD`.
@@ -238,7 +257,7 @@ backup of every replaced file, then bubbles
 ```
 pip install pyautogui                    :: click / type / keys (after your Yes)
 pip install pyttsx3                      :: offline voice fallback (no internet)
-pip install SpeechRecognition pyaudio    :: talk to the cat / wake word "xs"
+pip install SpeechRecognition sounddevice :: talk to the cat / wake word "xs"
 ```
 
 ### Voice (nice + free, on by default)
@@ -305,10 +324,10 @@ optional libraries never crash it — that feature just says so.
 | `memory.py` | Learning: facts/preferences/notes/commands/reminders |
 | `vision.py` | Screenshot (Pillow) + click-coordinate math |
 | `router.py` | Instant local commands, no brain needed |
-| `voice.py` | Ears (SpeechRecognition, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
+| `voice.py` | Ears (SpeechRecognition + sounddevice, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
 | `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
 | `startup.py` | Welcome greeting (voice answer) + start-with-Windows |
-| `tests.py` | `python tests.py` — 77 checks, no GUI/Gemini needed |
+| `tests.py` | `python tests.py` — 83 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
 
