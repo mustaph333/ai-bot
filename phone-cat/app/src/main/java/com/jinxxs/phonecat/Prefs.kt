@@ -11,7 +11,14 @@ object Prefs {
 
     fun geminiKey(ctx: Context): String = prefs(ctx).getString("gemini_key", "") ?: ""
     fun setGeminiKey(ctx: Context, key: String) =
-        prefs(ctx).edit().putString("gemini_key", key.trim()).apply()
+        // Strip ALL whitespace: a pasted key with a line-break/space inside
+        // fails auth (401) even though it looks right in the box.
+        prefs(ctx).edit().putString("gemini_key", key.filterNot { it.isWhitespace() }).apply()
+
+    /** Last spoken greeting (epoch ms); greeting is max once per 6 hours. */
+    fun lastGreetingAt(ctx: Context): Long = prefs(ctx).getLong("last_greeting_at", 0L)
+    fun setLastGreetingAt(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("last_greeting_at", at).apply()
 
     /** Isaac's chosen TTS voice name; empty = auto-pick the best English voice. */
     fun voiceName(ctx: Context): String = prefs(ctx).getString("voice_name", "") ?: ""
@@ -47,33 +54,55 @@ object Prefs {
     enum class ListenMode { TAP_ONLY, LOW_BATTERY, ALWAYS }
 
     /**
-     * Listen mode. Default TAP_ONLY (zero idle battery).
-     * Migration: older builds had a boolean always-listen toggle
-     * ("wake_always", then "wake_always_v2" after the mic-loop fix forced
-     * it off once). An explicitly enabled old toggle becomes ALWAYS;
-     * anything else becomes TAP_ONLY. Isaac picks LOW_BATTERY himself
-     * in settings.
+     * Listen mode. Default LOW_BATTERY always-listen: Isaac wants xs
+     * always open for "xs", but without the recognizer beep (the
+     * overlay mutes the beep streams around each mic open/close).
+     *
+     * One-time default change: the first read after this update sets
+     * LOW_BATTERY (offline-preferred, screen-on only, battery gate,
+     * slow 8-90s reopen backoff), replacing the previous forced
+     * tap-only reset. After that, an explicit choice in settings
+     * (setListenMode) sticks and is never overridden by this default.
      */
     fun listenMode(ctx: Context): ListenMode {
         val p = prefs(ctx)
-        p.getString("listen_mode", null)?.let { saved ->
-            return try { ListenMode.valueOf(saved) } catch (_: Exception) { ListenMode.TAP_ONLY }
+        if (!p.getBoolean("listen_default_v4", false) &&
+            !p.getBoolean("listen_explicit_v4", false)
+        ) {
+            p.edit()
+                .putString("listen_mode", ListenMode.LOW_BATTERY.name)
+                .putBoolean("listen_default_v4", true)
+                .putBoolean("listen_reset_v3", true)
+                .putBoolean("listen_default_notice_v4", true)
+                .remove("listen_reset_notice")
+                .remove("wake_always")
+                .remove("wake_always_v2")
+                .apply()
+            return ListenMode.LOW_BATTERY
         }
-        val migrated = if (p.getBoolean("wake_always_v2", false)) ListenMode.ALWAYS
-                       else ListenMode.TAP_ONLY
-        p.edit()
-            .putString("listen_mode", migrated.name)
-            .putBoolean("wake_migrated_v2", true)
-            .remove("wake_always")
-            .remove("wake_always_v2")
-            .apply()
-        return migrated
+        val saved = p.getString("listen_mode", null) ?: return ListenMode.LOW_BATTERY
+        return try { ListenMode.valueOf(saved) } catch (_: Exception) { ListenMode.LOW_BATTERY }
     }
 
+    /** True once, after the update switched the default to low-battery
+     *  always-listen, so the cat can explain it in a caption. */
+    fun consumeListenDefaultNotice(ctx: Context): Boolean {
+        val p = prefs(ctx)
+        val show = p.getBoolean("listen_default_notice_v4", false)
+        if (show) p.edit().putBoolean("listen_default_notice_v4", false).apply()
+        return show
+    }
+
+    /** Explicit user choice in settings — sticks across updates and
+     *  is never overridden by the low-battery default above. */
     fun setListenMode(ctx: Context, mode: ListenMode) =
         prefs(ctx).edit()
             .putString("listen_mode", mode.name)
-            .putBoolean("wake_migrated_v2", true)
+            .putBoolean("listen_default_v4", true)
+            .putBoolean("listen_explicit_v4", true)
+            .putBoolean("listen_reset_v3", true)
+            .putBoolean("listen_default_notice_v4", false)
+            .remove("listen_reset_notice")
             .remove("wake_always")
             .remove("wake_always_v2")
             .apply()

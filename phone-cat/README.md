@@ -3,7 +3,7 @@
 Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 tap him and talk, tap again to stop, drag to move, long-press for settings.
-Wake word **"xs"** if a listen mode is on (tap-only by default).
+Wake word **"xs"** — low-battery always-listen is on by default, with the mic beep muted.
 
 ## What he does
 - Floating overlay cat (poses: idle, wave, happy, think, sleep, angry sprite set)
@@ -12,31 +12,50 @@ Wake word **"xs"** if a listen mode is on (tap-only by default).
 - Smooth animation: breathing idle, pulsing glow while listening/speaking,
   shimmer while thinking, dim when asleep — states ease into each other.
 - A small caption under the cat shows what he heard/said, then fades away.
-- Greeting on start: "Welcome back, Isaac. How is your day? Want to watch anime, or play ARC Raiders?"
+- Greeting: "Welcome back, Isaac. How is your day? Want to watch anime, or play ARC Raiders?"
+  — **once per start and max once per 6 hours** (persisted), so service
+  restarts never re-greet. Anti-spam: identical speech is deduped for
+  30 seconds, new speech cancels the previous (single queue), and the
+  wake loop ignores his own voice.
   - Say **"watch anime"** → browser search for animenana.
   - Say **"ARC Raiders"** → he says honestly it's a PC game and opens its Steam page.
 - Brain: Gemini with **your own free key**, entered in the app, stored only on the phone.
 - Memory: say `remember ...`, he saves it on the phone and uses it in answers. Say `my notes` to hear them.
 - Sleep pose after 5 minutes idle. Wake him with a tap.
-- Listening for "xs" — pick in settings, **tap-only by default**:
-  - **Tap only** (recommended): zero idle battery, tap him to talk.
-  - **Low-battery always listen**: offline recognizer preferred (no internet
-    wake-ups), partial results off, screen-on only, pauses at 25% battery
-    unless charging (resumes by itself), waits 5-60 seconds between listens
-    after silence/errors, caption/animation only once "xs" is heard.
-    Trade-off: "xs" can take a few seconds to catch; tap is still instant.
-    For it to really stay offline, download the English offline voice data
-    in Google Speech Services — otherwise Android may fall back online.
+- Listening for "xs" — **low-battery always-listen by default** after
+  this update (Isaac wants him always open, just no beep). A caption
+  explains it once. Whatever Isaac then picks in settings sticks — the
+  default never overrides an explicit choice.
+  - **Low-battery always listen** (default): offline recognizer preferred
+    (no internet wake-ups), partial results off, screen-on only, pauses
+    at 25% battery unless charging (resumes by itself), waits 8-90
+    seconds between listens after silence/errors, caption/animation only
+    once "xs" is heard. Trade-off: "xs" can take a few seconds to catch;
+    tap is still instant. For it to really stay offline, download the
+    English offline voice data in Google Speech Services — otherwise
+    Android may fall back online.
+  - **Tap only**: zero idle battery, mic opens only when you tap him.
   - **Always listen**: fastest reaction, most battery (3-30s between listens).
-  In both listen modes Android shows a mic indicator/beeps each time the mic
-  reopens (see below), just much less often in low-battery mode.
+  **No beep:** around every mic start/end xs mutes the system +
+  notification streams for 1 second and restores their exact prior
+  mute states (a stream you muted yourself stays muted; overlapping
+  starts extend the window). The ringtone stream is never touched, so
+  calls still ring. Best-effort: an OEM recognizer beeping on some
+  other stream cannot be silenced this way, and Android's green mic
+  dot always shows — but the slow 8-90s low-battery duty cycle makes
+  it come back rarely.
 - Voice: **cloud voice (Gemini) by default** — deep and natural, close to
   the Atlas sample Isaac picked. Default voice **Charon** (deep male);
   **Fenrir** (strong) and **Puck** (lighter) are in **3) His voice** →
   **Test cloud voice**. It uses Isaac's own free Gemini key/quota and needs
-  internet, and speaks sentence by sentence. If there is no key, no
-  internet, or the free quota is hit, he automatically falls back to the
-  phone voice for that reply — he never goes silent.
+  internet, and speaks sentence by sentence. Models tried in order:
+  `gemini-3.8-flash-tts` → `gemini-3.8-flash-lite-tts` →
+  `gemini-2.5-flash-preview-tts` (retiring 18 Dec 2026; its HTTP 410 was
+  the silent-fallback bug). If cloud fails he falls back to the phone
+  voice for that reply and shows the **exact reason once** in the caption
+  (e.g. `HTTP 401 …` bad key, `HTTP 429 …` quota, `HTTP 410 …` model
+  gone — never the key itself). **Test cloud voice** shows the same
+  exact error in a toast.
 - Phone voice (fallback / offline option): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
@@ -75,7 +94,7 @@ The APK is built by GitHub Actions, free:
    The key stays in the app's private storage on your phone. Never send it in chat.
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
-5. Optional: pick how he listens for "xs" — tap only (default), low-battery always listen, or always listen.
+5. Optional: pick how he listens for "xs" — low-battery always listen (default, beep muted), tap only, or always listen. Your pick sticks.
 6. **His voice**: cloud voice (Gemini, Charon) is already on — tap
    **Test cloud voice** to hear the deep voice. It uses your free Gemini
    quota and internet, with automatic phone-voice fallback. Prefer free
@@ -107,24 +126,30 @@ Stop him anytime: open the app → **Stop floating cat**.
   on: it costs battery and needs the mic permission; tap-to-talk is the cheap
   way. Honest note: there is no free magic wake word like "Hey Google" — that
   uses a special chip normal apps cannot use. Low-battery mode (offline,
-  screen-on only, 25% battery gate, 5-60s duty cycle) is the cheap version,
-  not a zero-cost one, and reaction is slower.
+  screen-on only, 25% battery gate, 8-90s duty cycle) is the cheap version,
+  not a zero-cost one, and reaction is slower (8-90s duty cycle).
 - **Mic beep / green dot over and over?** That is Android's privacy indicator —
   it appears (and some phones beep) every time any app opens the microphone.
   Any listen mode must reopen the mic in a loop to hear "xs", so the
-  indicator keeps coming back. Mitigations in this build: tap-only is the
-  default; when listening, he waits at least 3 seconds between listens
-  (5 seconds in low-battery mode), backing off to 30s/60s after
-  errors/no-match, and pauses while speaking, thinking, after opening an app,
-  while the screen is off, and (low-battery) at 25% battery unplugged.
-  Tap-to-talk opens the mic once, only on tap.
+  indicator keeps coming back; it cannot be hidden. The beep is handled:
+  xs mutes the system + notification streams for 1s around each
+  recognizer start/end (including natural results/errors and cancels)
+  and restores their exact prior mute states — ringtone never touched,
+  a stream you muted yourself stays muted, overlapping windows extend
+  instead of restoring early. Low-battery always-listen is the default
+  after this update, with at least 8 seconds between listens backing
+  off to 90s after errors/no-match (always-listen: 3s to 30s), and he
+  pauses while speaking, thinking, after opening an app, while the
+  screen is off, and (low-battery) at 25% battery unplugged. Pick
+  tap-only in settings if you want the mic to open only on tap; your
+  explicit pick sticks across updates.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.
 - Without a Gemini key he still greets, opens anime/Steam, and saves notes,
   but smart chat needs the key. Cloud voice also needs the key + internet
   and spends a little of the free Gemini quota per reply (one request per
-  sentence); without it he uses the phone voice. Gemini TTS is a preview
-  model (`gemini-2.5-flash-preview-tts`), so Google may change its free
-  limits — fallback keeps him talking either way.
+  sentence); without it he uses the phone voice. Google may change TTS
+  models/limits — the model fallback chain + exact error caption keep
+  him talking and tell you why.
 - Samsung may kill background apps to save battery: if xs disappears, set
   Settings → Apps → xs phone cat → Battery → **Unrestricted**.
 

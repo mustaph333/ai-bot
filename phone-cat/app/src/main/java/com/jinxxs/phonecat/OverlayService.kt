@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
@@ -69,6 +70,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var wakeBackoffMs = WAKE_MIN_MS // grows on errors (mode-dependent cap)
     private var wakePausedUntil = 0L        // e.g. after opening another app
     private var lastBatteryGateOk = true    // act only on gate transitions
+    // Anti-spam: one speech at a time, identical text deduped 30s,
+    // greeting once per service start AND max once per 6h (persisted).
+    private var greetedThisStart = false
+    private var speechGen = 0
+    private var lastSayText = ""
+    private var lastSayAt = 0L
+    private var cloudErrorShown = false
+    // Recognizer-beep mute: streams WE muted (were unmuted before) and
+    // must restore to their exact prior state. Streams Isaac already
+    // had muted are never touched, so they stay muted.
+    private var beepMuteActive = false
+    private var beepMutedStreams: Set<Int> = emptySet()
+    private var beepMuteGen = 0
     private val wakeRunnable = Runnable { startWakeListen() }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -118,10 +132,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_WAKE_CHANGED = "com.jinxxs.phonecat.WAKE_CHANGED"
         private const val WAKE_MIN_MS = 3000L        // always-listen
         private const val WAKE_MAX_MS = 30000L
-        private const val LOW_WAKE_MIN_MS = 5000L    // low-battery duty cycle
-        private const val LOW_WAKE_MAX_MS = 60000L
+        private const val LOW_WAKE_MIN_MS = 8000L    // low-battery duty cycle
+        private const val LOW_WAKE_MAX_MS = 90000L
         private const val LOW_BATTERY_MIN_PCT = 25   // pause at/below, unplugged
         private const val APP_OPEN_PAUSE_MS = 45000L
+        private const val GREETING_GAP_MS = 6 * 60 * 60 * 1000L
+        private const val SAY_DEDUPE_MS = 30000L
+        private const val BEEP_MUTE_MS = 1000L // recognizer beep window
     }
 
     private val sleepRunnable = Runnable {
@@ -162,8 +179,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         } else {
             registerReceiver(screenReceiver, filter)
         }
-        scheduleWake(4000)
+        scheduleWake(wakeMinMs()) // low-battery always-listen is the default
         armSleep()
+        if (Prefs.consumeListenDefaultNotice(this)) {
+            handler.postDelayed({
+                if (!destroyed) showCaption(
+                    "Always listening for \"xs\" in low-battery mode, with " +
+                    "the mic beep muted. Tap me anytime; change listening " +
+                    "in settings.",
+                    9000
+                )
+            }, 3500)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -174,6 +201,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         try { wm.removeView(catView) } catch (_: Exception) {}
         caption?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        muteBeepBriefly() // cover the recognizer end beep; restore is posted
         try { recognizer?.cancel() } catch (_: Exception) {}
         recognizer?.destroy()
         recognizer = null
@@ -340,8 +368,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     // ---------- greeting + actions ----------
     private fun greet() {
+        // Once per service start AND max once per 6h across restarts:
+        // Samsung killing/restarting the service must not re-greet (spam).
+        if (greetedThisStart) return
+        greetedThisStart = true
+        val now = System.currentTimeMillis()
+        if (now - Prefs.lastGreetingAt(this) < GREETING_GAP_MS) return
+        Prefs.setLastGreetingAt(this, now)
         val msg = "Welcome back, Isaac. How is your day? Want to watch anime, or play ARC Raiders?"
         handler.postDelayed({
+            if (destroyed) return@postDelayed
             setPose(R.drawable.pose_wave)
             say(msg)
             backToIdle(7000)
@@ -460,49 +496,73 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     /** Stop whichever voice is talking (cloud or phone). */
     private fun stopSpeaking() {
+        speechGen++ // stale TTS/cloud callbacks must not re-queue or unmute wake
         if (::cloudTts.isInitialized) cloudTts.stop()
         tts?.stop()
         speaking = false
     }
 
     private fun say(text: String) {
+        // Dedupe: identical text within 30s is spam (wake loop hearing
+        // himself, service restart, double callbacks) — say it once.
+        val now = SystemClock.elapsedRealtime()
+        if (text == lastSayText && now - lastSayAt < SAY_DEDUPE_MS) return
+        lastSayText = text
+        lastSayAt = now
+        // Single speech queue: new speech cancels previous (cloud + phone).
+        stopSpeaking()
+        val gen = ++speechGen
         showCaption(text, 7000)
         speaking = true
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
         val key = Prefs.geminiKey(this)
         if (Prefs.voiceMode(this) == Prefs.VoiceMode.CLOUD && key.isNotBlank()) {
             // Deep Gemini cloud voice (Charon default). Falls back to the
-            // phone voice for anything it could not speak: no internet,
-            // quota hit, API error. Uses Isaac's free Gemini quota.
+            // phone voice for anything it could not speak, showing the
+            // exact failure reason once. Uses Isaac's free Gemini quota.
             cloudTts.speak(
                 apiKey = key,
                 voiceName = Prefs.cloudVoiceName(this),
                 text = text,
                 onStart = {
-                    if (!listeningForCommand) catView.state = CatState.SPEAKING
+                    if (gen == speechGen && !listeningForCommand) {
+                        catView.state = CatState.SPEAKING
+                    }
                 },
                 onDone = {
+                    if (gen != speechGen) return@speak // replaced; not ours
                     speaking = false
                     if (!listeningForCommand && catView.state == CatState.SPEAKING) {
                         catView.state = CatState.IDLE
                     }
                     scheduleWake(wakeMinMs())
                 },
-                onFallback = { rest -> speakWithPhone(rest) }
+                onFallback = { rest, why ->
+                    if (gen != speechGen) return@speak
+                    if (!cloudErrorShown) {
+                        cloudErrorShown = true
+                        showCaption("Cloud voice failed — $why. Using phone voice.", 8000)
+                    }
+                    speakWithPhone(rest, gen)
+                }
             )
         } else {
-            speakWithPhone(text)
+            if (Prefs.voiceMode(this) == Prefs.VoiceMode.CLOUD && !cloudErrorShown) {
+                cloudErrorShown = true
+                showCaption("Cloud voice needs your Gemini key in settings. Using phone voice.", 8000)
+            }
+            speakWithPhone(text, gen)
         }
     }
 
-    private fun speakWithPhone(text: String) {
+    private fun speakWithPhone(text: String, gen: Int = speechGen) {
         val engine = tts
         if (ttsReady && engine != null) {
             speaking = true
             handler.removeCallbacks(wakeRunnable)
             VoiceHelper.apply(engine, Prefs.voiceName(this))
             catView.state = CatState.SPEAKING
-            VoiceHelper.speak(engine, text)
+            VoiceHelper.speak(engine, text, "xs-$gen")
         } else {
             speaking = false
             if (!listeningForCommand && catView.state == CatState.SPEAKING) {
@@ -522,10 +582,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     handler.post { if (!listeningForCommand) catView.state = CatState.SPEAKING }
                 }
                 override fun onDone(utteranceId: String?) {
-                    // Last sentence done -> glow settles back to idle.
-                    if (utteranceId?.startsWith("xs-") == true &&
-                        engine.isSpeaking.not()
-                    ) {
+                    // Only the CURRENT speech generation may settle state /
+                    // reopen the wake loop. Stale sentence callbacks from a
+                    // replaced utterance must not re-queue listening over
+                    // his own voice (that fed the repeat/spam loop).
+                    val gen = utteranceId?.removePrefix("xs-")
+                        ?.substringBefore("-")?.toIntOrNull()
+                    if (gen == speechGen && engine.isSpeaking.not()) {
                         handler.post {
                             speaking = false
                             if (!listeningForCommand && catView.state == CatState.SPEAKING) {
@@ -537,6 +600,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    val gen = utteranceId?.removePrefix("xs-")
+                        ?.substringBefore("-")?.toIntOrNull()
+                    if (gen != speechGen) return
                     handler.post {
                         speaking = false
                         if (!listeningForCommand) catView.state = CatState.IDLE
@@ -549,6 +615,80 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     // ---------- voice in / wake word ----------
+
+    /**
+     * Silence the recognizer's start/end beep (the random voice/beep
+     * Isaac heard each time the mic reopened) while always-listen
+     * stays ON. Strongest safe suppression: mute STREAM_SYSTEM and
+     * STREAM_NOTIFICATION (the streams recognizer beeps use) for 1s
+     * around each mic start/end, then restore their exact prior
+     * mute states. STREAM_RING is deliberately never touched, so
+     * calls still ring. A stream Isaac already had muted stays
+     * muted; only streams we actually muted are unmuted again.
+     * Overlapping starts/ends extend the window (generation guard)
+     * instead of restoring early. Best-effort: an OEM recognizer
+     * beeping on some other stream cannot be silenced this way,
+     * and Android's green mic dot always shows.
+     */
+    private fun muteBeepBriefly() {
+        try {
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            if (!beepMuteActive) {
+                val mutedByUs = mutableSetOf<Int>()
+                for (stream in intArrayOf(
+                    AudioManager.STREAM_SYSTEM,
+                    AudioManager.STREAM_NOTIFICATION
+                )) {
+                    try {
+                        if (!am.isStreamMute(stream)) {
+                            am.adjustStreamVolume(
+                                stream, AudioManager.ADJUST_MUTE, 0
+                            )
+                            // Only claim streams that really muted, so
+                            // restore never unmutes something we did
+                            // not mute (policy/DND can refuse).
+                            if (am.isStreamMute(stream)) mutedByUs.add(stream)
+                        }
+                    } catch (_: Exception) {
+                        // One stream refused; still mute the other.
+                    }
+                }
+                beepMutedStreams = mutedByUs
+                beepMuteActive = true
+            }
+            val gen = ++beepMuteGen
+            handler.postDelayed({
+                if (gen == beepMuteGen) restoreBeepStreams()
+            }, BEEP_MUTE_MS)
+        } catch (_: Exception) {
+            // No permission / OEM quirk: recognizer still works, beep stays.
+        }
+    }
+
+    private fun restoreBeepStreams() {
+        if (!beepMuteActive) return
+        beepMuteActive = false
+        beepMuteGen++
+        val streams = beepMutedStreams
+        beepMutedStreams = emptySet()
+        try {
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            for (stream in streams) {
+                try {
+                    am.adjustStreamVolume(
+                        stream, AudioManager.ADJUST_UNMUTE, 0
+                    )
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Every mic open goes through here so the beep is muted first. */
+    private fun startListeningQuietly(r: SpeechRecognizer, intent: Intent) {
+        muteBeepBriefly()
+        r.startListening(intent)
+    }
+
     /** Single recognizer instance, reused for tap-to-talk and wake word. */
     private fun ensureRecognizer(): SpeechRecognizer? {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return null
@@ -608,12 +748,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     /**
      * The ONLY way the wake loop restarts. Guards: opt-in pref, screen on,
      * not already listening, not speaking/thinking, not just-opened-an-app.
-     * Minimum gap between mic opens (3s always / 5s low-battery), so no
+     * Minimum gap between mic opens (3s always / 8s low-battery), so no
      * beep/indicator spam. Low-battery also requires the battery gate.
      */
     private fun scheduleWake(delayMs: Long = wakeBackoffMs) {
         handler.removeCallbacks(wakeRunnable)
-        if (destroyed || listenMode() == Prefs.ListenMode.TAP_ONLY ||
+        if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+            cancelWakeSession() // tap-only: wake loop must never run
+            return
+        }
+        if (destroyed ||
             listeningForCommand || speaking || thinking || !screenOn ||
             recognizerBusy || !batteryGateOk()
         ) return
@@ -623,7 +767,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /** Error / no-match: wait current backoff, then double it
-     *  (cap 30s always / 60s low-battery — the duty cycle). */
+     *  (cap 30s always / 90s low-battery — the duty cycle, so the
+     *  mic dot and any beep risk come back rarely). */
     private fun scheduleWakeAfterFailure() {
         wakeBackoffMs = maxOf(wakeBackoffMs, wakeMinMs())
         scheduleWake(wakeBackoffMs)
@@ -633,6 +778,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun cancelWakeSession() {
         if (!listeningForCommand && recognizerBusy) {
             suppressNextError = true
+            muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
         }
@@ -650,6 +796,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (recognizerBusy) {
             // Wake session still holding the mic: cancel it, start fresh.
             suppressNextError = true
+            muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
             handler.postDelayed({ beginCommandListen() }, 350)
@@ -668,7 +815,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 return
             }
             recognizerBusy = true
-            r.startListening(listenIntent())
+            startListeningQuietly(r, listenIntent())
         } catch (_: Exception) {
             recognizerBusy = false
             listeningForCommand = false
@@ -682,14 +829,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         catView.micLevel = 0f
         if (recognizerBusy) {
             suppressNextError = true
+            muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
         }
         scheduleWake(wakeMinMs())
     }
 
-    /** Wake-listen for "xs" (opt-in mode, backoff between tries;
-     *  low-battery adds offline + battery gate + longer duty cycle). */
+    /** Wake-listen for "xs" (low-battery always-listen by default,
+     *  backoff between tries; low-battery adds offline-preferred +
+     *  battery gate + longer duty cycle). Beep muted at start/end. */
     private fun startWakeListen() {
         if (destroyed || listenMode() == Prefs.ListenMode.TAP_ONLY ||
             listeningForCommand || speaking || thinking || !screenOn ||
@@ -702,7 +851,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         try {
             val r = ensureRecognizer() ?: run { scheduleWakeAfterFailure(); return }
             recognizerBusy = true
-            r.startListening(listenIntent(wake = true))
+            startListeningQuietly(r, listenIntent(wake = true))
         } catch (_: Exception) {
             recognizerBusy = false
             scheduleWakeAfterFailure()
@@ -711,6 +860,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private val listener = object : RecognitionListener {
         override fun onResults(results: Bundle?) {
+            muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
             val heard = results
@@ -719,6 +869,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             onHeard(heard)
         }
         override fun onError(error: Int) {
+            muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
             if (suppressNextError) { // our own cancel(), not a real failure
@@ -744,7 +895,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             catView.micLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         }
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() { catView.micLevel = 0f }
+        override fun onEndOfSpeech() {
+            muteBeepBriefly() // end beep usually lands right after speech
+            catView.micLevel = 0f
+        }
         override fun onPartialResults(partialResults: Bundle?) {
             if (!listeningForCommand) return
             val partial = partialResults
@@ -756,6 +910,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun onHeard(heard: String) {
+        // Wake loop must never react to his own voice: if he is speaking
+        // or thinking, whatever the mic caught is not a command, and it
+        // must never retrigger the greeting or a repeat reply.
+        if ((speaking || thinking) && !listeningForCommand) {
+            scheduleWake(wakeMinMs())
+            return
+        }
+        if (heard.isNotEmpty() && heard.equals(lastSayText, ignoreCase = true)) {
+            scheduleWake(wakeMinMs())
+            return
+        }
         if (heard.isEmpty()) {
             if (listeningForCommand) {
                 listeningForCommand = false

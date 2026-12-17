@@ -100,10 +100,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val modeOptions = listOf(
             Prefs.ListenMode.TAP_ONLY to
-                "Tap only (recommended — zero idle battery)",
+                "Tap only (zero idle battery, mic opens only on tap)",
             Prefs.ListenMode.LOW_BATTERY to
-                "Low-battery always listen for \"xs\" (offline, screen on only, " +
-                "pauses at 25% battery unless charging)",
+                "Low-battery always listen for \"xs\" (default — offline, " +
+                "screen on only, pauses at 25% battery unless charging, " +
+                "mic beep muted)",
             Prefs.ListenMode.ALWAYS to
                 "Always listen for \"xs\" (fastest reaction, most battery)"
         )
@@ -124,7 +125,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                             Prefs.ListenMode.TAP_ONLY ->
                                 "Tap-only. Tap him to talk."
                             Prefs.ListenMode.LOW_BATTERY ->
-                                "Low-battery listen on. Say \"xs\" while the screen is on."
+                                "Low-battery always-listen on, beep muted. Say \"xs\" while the screen is on."
                             Prefs.ListenMode.ALWAYS ->
                                 "Always-listen on. Tap-to-talk still works."
                         }
@@ -136,17 +137,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(label(
             "Honest battery note: there is no free magic wake word like " +
             "\"Hey Google\" — that uses a special chip normal apps cannot. " +
-            "Low-battery mode is the cheap version: offline recognizer (no " +
+            "Low-battery always-listen is the cheap version and is the " +
+            "default after this update: offline recognizer preferred (no " +
             "internet wake-ups; download the English offline voice data in " +
             "Google Speech Services for it to really stay offline), screen-on " +
-            "only, pauses at 25% battery unless charging, and waits 5-60 " +
+            "only, pauses at 25% battery unless charging, and waits 8-90 " +
             "seconds between listens after silence/errors — so \"xs\" can " +
             "take a few seconds to catch, and tapping him is still instant. " +
-            "Why the mic beep / green dot? That is Android's privacy " +
-            "indicator: every time any app opens the microphone, Android " +
-            "shows it (and some phones beep). Any always-listen mode must " +
-            "reopen the mic in a loop to hear \"xs\", so you will see it " +
-            "come back, just much less often in low-battery mode. In both " +
+            "No beep: xs mutes the system + notification streams for 1 " +
+            "second around each mic start/end and restores them exactly " +
+            "(ringtone is never touched, so calls still ring). Android's " +
+            "green mic dot still shows each time the mic reopens — that " +
+            "privacy indicator cannot be hidden — but with the slow " +
+            "8-90s duty cycle it comes back rarely. Whatever you pick " +
+            "here sticks; the default never overrides your choice. In both " +
             "listen modes he pauses while he talks/thinks, after opening " +
             "an app, and while the screen is off.",
             13f, Color.GRAY
@@ -215,9 +219,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     text = VoiceHelper.SAMPLE,
                     onStart = {},
                     onDone = {},
-                    onFallback = {
-                        toast("Cloud voice failed (internet/quota/key). " +
-                            "He will use the phone voice instead.")
+                    onFallback = { _, why ->
+                        // Exact reason, no key: e.g. "HTTP 410: ...",
+                        // "HTTP 401: API_KEY_INVALID ...", "HTTP 429: ...".
+                        toast("Cloud voice failed — $why")
                     }
                 )
             }

@@ -121,12 +121,12 @@ object VoiceHelper {
      * sentences queued one after another so the prosody stays natural
      * instead of one rushed robot paragraph.
      */
-    fun speak(tts: TextToSpeech, text: String) {
+    fun speak(tts: TextToSpeech, text: String, utterancePrefix: String = "xs") {
         val sentences = sentences(cleanForSpeech(text))
         if (sentences.isEmpty()) return
         sentences.forEachIndexed { i, sentence ->
             val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(sentence, mode, null, "xs-$i")
+            tts.speak(sentence, mode, null, "$utterancePrefix-$i")
         }
     }
 

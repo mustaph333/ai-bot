@@ -25,7 +25,7 @@ import java.util.concurrent.Future
  *
  * API shape (REST, same key as the chat brain):
  *   POST https://generativelanguage.googleapis.com/v1beta/models/
- *        gemini-2.5-flash-preview-tts:generateContent
+ *        gemini-3.8-flash-tts:generateContent
  *   Header: x-goog-api-key: <Isaac's key>
  *   Body: {
  *     "contents": [{"parts": [{"text": "<sentence>"}]}],
@@ -42,16 +42,22 @@ import java.util.concurrent.Future
  * Sentences are fetched/played as a queue, prefetching the next sentence
  * while the current one plays so there is no long gap between sentences.
  * Any failure (no key, offline, quota, bad reply) calls [onFallback] with
- * the not-yet-spoken text so the caller can use the phone voice instead.
+ * the not-yet-spoken text AND a short exact reason (HTTP code + Google's
+ * error message, never the key) so the caller can show it once and use
+ * the phone voice instead.
  * Cloud speech uses Isaac's free Gemini quota and needs internet.
  */
 class GeminiTts(private val handler: Handler) {
 
     companion object {
-        const val MODEL = "gemini-2.5-flash-preview-tts"
-        // Preview TTS models get retired; if the primary 404s, the same
-        // generateContent shape works on the newer Flash TTS model.
-        private val MODELS = listOf(MODEL, "gemini-3.8-flash-tts")
+        const val MODEL = "gemini-3.8-flash-tts"
+        // gemini-2.5-flash-preview-tts retires 18 Dec 2026 (410 Gone was
+        // NOT in the old fallback codes, so cloud voice silently fell back
+        // to phone voice). Current GA model first, lite second, retiring
+        // preview last; same generateContent shape on all three.
+        private val MODELS = listOf(
+            MODEL, "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"
+        )
         const val SAMPLE_RATE = 24000
         val VOICES = listOf("Charon", "Fenrir", "Puck")
         const val DEFAULT_VOICE = "Charon"
@@ -74,12 +80,12 @@ class GeminiTts(private val handler: Handler) {
         text: String,
         onStart: () -> Unit,
         onDone: () -> Unit,
-        onFallback: (String) -> Unit
+        onFallback: (String, String) -> Unit
     ) {
         stop()
         val sentences = VoiceHelper.sentences(VoiceHelper.cleanForSpeech(text))
         if (apiKey.isBlank() || sentences.isEmpty()) {
-            handler.post { onFallback(text) }
+            handler.post { onFallback(text, "no Gemini key saved") }
             return
         }
         val voice = if (voiceName in VOICES) voiceName else DEFAULT_VOICE
@@ -92,9 +98,10 @@ class GeminiTts(private val handler: Handler) {
                     if (gen != generation) return@Thread // stopped/replaced
                     val current = pcm
                     if (current == null) {
-                        // Fetch failed: hand the rest to the phone voice.
+                        // Prefetch failed: hand the rest to the phone voice.
                         val rest = sentences.drop(i).joinToString(" ")
-                        handler.post { if (gen == generation) onFallback(rest) }
+                        val why = lastError ?: "cloud voice failed"
+                        handler.post { if (gen == generation) onFallback(rest, why) }
                         return@Thread
                     }
                     // Prefetch the next sentence while this one plays.
@@ -102,7 +109,8 @@ class GeminiTts(private val handler: Handler) {
                     if (i + 1 < sentences.size) {
                         val nextText = sentences[i + 1]
                         next = fetchPool.submit<ByteArray?> {
-                            try { fetchPcm(apiKey, voice, nextText) } catch (_: Exception) { null }
+                            try { fetchPcm(apiKey, voice, nextText) }
+                            catch (e: Exception) { lastError = reason(e); null }
                         }
                     }
                     if (!started) {
@@ -113,10 +121,11 @@ class GeminiTts(private val handler: Handler) {
                     pcm = try { next?.get() } catch (_: Exception) { null }
                 }
                 handler.post { if (gen == generation) onDone() }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // First fetch (or playback setup) failed before/without speech.
                 if (!started) {
-                    handler.post { if (gen == generation) onFallback(text) }
+                    val why = reason(e)
+                    handler.post { if (gen == generation) onFallback(text, why) }
                 } else {
                     handler.post { if (gen == generation) onDone() }
                 }
@@ -134,10 +143,19 @@ class GeminiTts(private val handler: Handler) {
         track = null
     }
 
-    private class HttpError(val code: Int) : Exception("Gemini TTS HTTP $code")
+    @Volatile private var lastError: String? = null
 
-    /** One sentence -> raw PCM, trying the fallback model only if the
-     *  primary model is gone (400/404). Quota/offline errors do not retry. */
+    private class HttpError(val code: Int, val detail: String) :
+        Exception("HTTP $code" + if (detail.isBlank()) "" else ": $detail")
+
+    /** Short exact failure reason for caption/toast. Never contains the key:
+     *  Google error messages don't echo it, and we strip it defensively. */
+    private fun reason(e: Exception): String =
+        (e.message ?: e.javaClass.simpleName).take(160)
+
+    /** One sentence -> raw PCM. Model-gone errors (400/404/410) and
+     *  model-access errors (403) try the next model; 401 (bad key),
+     *  429 (quota) and network errors fail fast with the exact reason. */
     private fun fetchPcm(apiKey: String, voiceName: String, sentence: String): ByteArray {
         val order = listOfNotNull(workingModel) + MODELS.filter { it != workingModel }
         var last: Exception? = null
@@ -148,7 +166,7 @@ class GeminiTts(private val handler: Handler) {
                 return pcm
             } catch (e: HttpError) {
                 last = e
-                if (e.code != 400 && e.code != 404) throw e
+                if (e.code !in listOf(400, 403, 404, 410)) throw e
             }
         }
         throw last ?: IllegalStateException("Gemini TTS failed")
@@ -187,7 +205,17 @@ class GeminiTts(private val handler: Handler) {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-            if (code !in 200..299) throw HttpError(code)
+            if (code !in 200..299) {
+                // Surface Google's exact error (status + message), key-free.
+                val detail = try {
+                    val err = JSONObject(text).optJSONObject("error")
+                    listOfNotNull(
+                        err?.optString("status")?.ifBlank { null },
+                        err?.optString("message")?.ifBlank { null }
+                    ).joinToString(" — ").replace(apiKey, "***")
+                } catch (_: Exception) { "" }
+                throw HttpError(code, detail.take(140))
+            }
             val parts = JSONObject(text)
                 .optJSONArray("candidates")?.optJSONObject(0)
                 ?.optJSONObject("content")?.optJSONArray("parts")
