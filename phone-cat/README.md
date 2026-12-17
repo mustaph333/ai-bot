@@ -24,26 +24,27 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
 - Sleep pose after 5 minutes idle. Wake him with a tap.
 - Listening for "xs" — **low-battery always-listen by default** after
   this update (Isaac wants him always open, just no beep). A caption
-  explains it once. Whatever Isaac then picks in settings sticks — the
-  default never overrides an explicit choice.
-  - **Low-battery always listen** (default): offline recognizer preferred
-    (no internet wake-ups), partial results ON (early "xs" trigger), screen-on only, pauses
-    at 25% battery unless charging (resumes by itself), waits 2.5-15
-    seconds between listens after silence/errors, caption/animation only
-    once "xs" is heard. Trade-off: "xs" can take a few seconds to catch;
-    tap is still instant. For it to really stay offline, download the
-    English offline voice data in Google Speech Services — otherwise
-    Android may fall back online.
+  explains it once. Whatever Isaac picks in settings AFTER this fix sticks — the
+  one-time default only overrides older saved choices so wake works
+  out of the box after the update.
+  - **Low-battery always listen** (default): ONLINE recognizer (the old
+    offline preference silently broke wake when no offline English model
+    was downloaded, while tap-to-talk worked — fixed 2026-12-17),
+    partial results ON (early "xs" trigger), screen-on only, pauses
+    at 25% battery unless charging (resumes by itself), mic restarts
+    0.8s after each listen (real errors back off to an 8s cap; silent
+    cycles never grow the gap). On start he shows "Listening for xs…"
+    briefly. Settings shows a wake status line (mode, last session,
+    last "xs" heard, last error) and a **Test wake** button.
   - **Tap only**: zero idle battery, mic opens only when you tap him.
-  - **Always listen**: fastest reaction, most battery (3-30s between listens).
+  - **Always listen**: same fast restart, no battery gate, most battery.
   **No beep:** around every mic start/end xs mutes the system +
   notification streams for 1 second and restores their exact prior
   mute states (a stream you muted yourself stays muted; overlapping
   starts extend the window). The ringtone stream is never touched, so
   calls still ring. Best-effort: an OEM recognizer beeping on some
   other stream cannot be silenced this way, and Android's green mic
-  dot always shows — but the faster 2.5-15s cycle makes
-  it come back rarely.
+  dot always shows while he listens.
 - Voice: **Kokoro offline (Fenrir) by default** — Isaac's pick #2,
   a natural deep male voice that runs fully on the phone (no
   internet, key or quota). One-time download in **3) His voice** →
@@ -157,8 +158,8 @@ Stop him anytime: open the app → **Stop floating cat**.
 - Wake word uses Android's speech recognizer in a loop when a listen mode is
   on: it costs battery and needs the mic permission; tap-to-talk is the cheap
   way. Honest note: there is no free magic wake word like "Hey Google" — that
-  uses a special chip normal apps cannot use. Low-battery mode (offline,
-  screen-on only, 25% battery gate, 2.5-15s cycle) is the cheap version,
+  uses a special chip normal apps cannot use. Low-battery mode (online recognizer,
+  screen-on only, 25% battery gate, 0.8s restart) is the cheap version,
   not a zero-cost one, and reaction is faster, battery a bit higher.
 - **Mic beep / green dot over and over?** That is Android's privacy indicator —
   it appears (and some phones beep) every time any app opens the microphone.
@@ -169,8 +170,8 @@ Stop him anytime: open the app → **Stop floating cat**.
   and restores their exact prior mute states — ringtone never touched,
   a stream you muted yourself stays muted, overlapping windows extend
   instead of restoring early. Low-battery always-listen is the default
-  after this update, with at least 8 seconds between listens backing
-  off to 15s after errors/no-match (both modes: 2.5s to 15s), and he
+  after this update, restarting the mic 0.8s after each listen
+  (real errors back off to an 8s cap), and he
   pauses while speaking, thinking, after opening an app, while the
   screen is off, and (low-battery) at 25% battery unplugged. Pick
   tap-only in settings if you want the mic to open only on tap; your

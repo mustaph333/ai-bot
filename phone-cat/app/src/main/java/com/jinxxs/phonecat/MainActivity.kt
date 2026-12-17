@@ -37,6 +37,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voices: List<Voice> = emptyList()
     private var voiceSpinner: Spinner? = null
     private var voiceTouched = false
+    private var wakeStatus: TextView? = null
     private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
     private lateinit var edgeTts: EdgeTts
     private lateinit var googleTts: GoogleTts
@@ -108,9 +109,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Prefs.ListenMode.TAP_ONLY to
                 "Tap only (zero idle battery, mic opens only on tap)",
             Prefs.ListenMode.LOW_BATTERY to
-                "Low-battery always listen for \"xs\" (default — offline, " +
+                "Low-battery always listen for \"xs\" (default — " +
                 "screen on only, pauses at 25% battery unless charging, " +
-                "mic beep muted)",
+                "mic beep muted, online recognizer)",
             Prefs.ListenMode.ALWAYS to
                 "Always listen for \"xs\" (fastest reaction, most battery)"
         )
@@ -140,25 +141,38 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             })
         }
         root.addView(modeGroup)
+        val wakeStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        wakeStatus = wakeStatusView
+        root.addView(wakeStatusView)
+        root.addView(button("Test wake — say \"xs\"") {
+            if (!Settings.canDrawOverlays(this)) {
+                toast("Allow floating first (step 2), then test wake.")
+            } else {
+                startForegroundService(
+                    Intent(this, OverlayService::class.java)
+                        .setAction(OverlayService.ACTION_TEST_WAKE)
+                )
+                toast("Listening… say \"xs\" now.")
+                moveTaskToBack(true)
+            }
+        })
         root.addView(label(
             "Honest battery note: there is no free magic wake word like " +
             "\"Hey Google\" — that uses a special chip normal apps cannot. " +
-            "Low-battery always-listen is the cheap version and is the " +
-            "default after this update: offline recognizer preferred (no " +
-            "internet wake-ups; download the English offline voice data in " +
-            "Google Speech Services for it to really stay offline), screen-on " +
-            "only, pauses at 25% battery unless charging, and now waits only " +
-            "2.5-15 seconds between listens (faster \"xs\" catch, a bit " +
-            "more battery than before — that is the honest trade). " +
+            "Low-battery always-listen is the cheap version and the " +
+            "default: screen-on only, pauses at 25% battery unless " +
+            "charging, mic restarts 0.8s after each listen so \"xs\" is " +
+            "caught fast (a bit more battery — that is the honest trade). " +
+            "It uses the ONLINE recognizer: the old offline preference " +
+            "silently broke wake when no offline English model was " +
+            "downloaded, while tap-to-talk still worked. " +
             "No beep: xs mutes the system + notification streams for 1 " +
             "second around each mic start/end and restores them exactly " +
             "(ringtone is never touched, so calls still ring). Android's " +
-            "green mic dot still shows each time the mic reopens — that " +
-            "privacy indicator cannot be hidden — but with the slow " +
-            "8-90s duty cycle it comes back rarely. Whatever you pick " +
-            "here sticks; the default never overrides your choice. In both " +
-            "listen modes he pauses while he talks/thinks, after opening " +
-            "an app, and while the screen is off.",
+            "green mic dot still shows while he listens — that privacy " +
+            "indicator cannot be hidden. Whatever you pick here sticks. " +
+            "In both listen modes he pauses while he talks/thinks, after " +
+            "opening an app, and while the screen is off.",
             13f, Color.GRAY
         ))
 
@@ -434,6 +448,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         setContentView(ScrollView(this).apply { addView(root) })
         tts = TextToSpeech(this, this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshWakeStatus()
+    }
+
+    private fun refreshWakeStatus() {
+        val view = wakeStatus ?: return
+        fun ago(at: Long): String {
+            if (at <= 0) return "never"
+            val mins = (System.currentTimeMillis() - at) / 60000
+            return when {
+                mins < 1 -> "just now"
+                mins < 60 -> "$mins min ago"
+                else -> "${mins / 60}h ago"
+            }
+        }
+        val mode = when (Prefs.listenMode(this)) {
+            Prefs.ListenMode.TAP_ONLY -> "tap only (wake OFF)"
+            Prefs.ListenMode.LOW_BATTERY -> "low-battery always listen"
+            Prefs.ListenMode.ALWAYS -> "always listen"
+        }
+        val err = Prefs.wakeError(this)
+        view.text = "Wake status: $mode. " +
+            "Last listen session: ${ago(Prefs.wakeSessionAt(this))}. " +
+            "Last \"xs\" heard: ${ago(Prefs.wakeHeardAt(this))}. " +
+            if (err.isEmpty()) "No wake errors recorded."
+            else "Last wake error: $err (${ago(Prefs.wakeErrorAt(this))})."
     }
 
     override fun onInit(status: Int) {

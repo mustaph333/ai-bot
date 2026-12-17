@@ -67,10 +67,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // one pending restart, backoff between listens, paused while busy.
     private var recognizerBusy = false      // a listen session is active
     private var suppressNextError = false   // error caused by our own cancel()
+    private var suppressErrorUntil = 0L     // only suppress errors right after our cancel
+    private var wakeSessionStartedAt = 0L   // watchdog: stuck recognizer session
+    private var speakingSince = 0L          // watchdog: stuck speaking flag
+    private var thinkingSince = 0L          // watchdog: stuck thinking flag
     private var speaking = false            // TTS is talking
     private var thinking = false            // waiting on Gemini
     private var screenOn = true
-    private var wakeBackoffMs = WAKE_MIN_MS // grows on errors (mode-dependent cap)
+    private var wakeBackoffMs = WAKE_RESTART_MS // grows only on REAL errors, cap 8s
     private var wakePausedUntil = 0L
     private var partialWakeHandled = false // one early trigger per wake session        // e.g. after opening another app
     private var lastBatteryGateOk = true    // act only on gate transitions
@@ -102,12 +106,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenOn = true
-                    scheduleWake(wakeMinMs())
+                    scheduleWake(WAKE_RESTART_MS)
                 }
                 ACTION_WAKE_CHANGED -> {
                     if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
-                        wakeBackoffMs = wakeMinMs()
-                        scheduleWake(wakeMinMs())
+                        wakeBackoffMs = WAKE_RESTART_MS
+                        scheduleWake(WAKE_RESTART_MS)
                     } else {
                         handler.removeCallbacks(wakeRunnable)
                         cancelWakeSession()
@@ -123,7 +127,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         if (ok != lastBatteryGateOk) {
                             lastBatteryGateOk = ok
                             if (ok) {
-                                scheduleWake(wakeMinMs())
+                                scheduleWake(WAKE_RESTART_MS)
                             } else {
                                 handler.removeCallbacks(wakeRunnable)
                                 cancelWakeSession()
@@ -137,10 +141,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val ACTION_WAKE_CHANGED = "com.jinxxs.phonecat.WAKE_CHANGED"
-        private const val WAKE_MIN_MS = 2500L        // always-listen
-        private const val WAKE_MAX_MS = 15000L
-        private const val LOW_WAKE_MIN_MS = 2500L    // responsive (Isaac: tap-only feel = too sparse)
-        private const val LOW_WAKE_MAX_MS = 15000L
+        const val ACTION_TEST_WAKE = "com.jinxxs.phonecat.TEST_WAKE"
+        // Restart the mic 800ms after a session ends/errors. The old
+        // 2.5s minimum + backoff doubling on every silent cycle (up to
+        // 15s) meant "xs" usually landed in a dead gap.
+        private const val WAKE_RESTART_MS = 800L
+        private const val WAKE_MAX_MS = 8000L   // backoff cap, real errors only
+        private const val WAKE_RECHECK_MS = 3000L // guard re-check, never a dead loop
         private const val LOW_BATTERY_MIN_PCT = 25   // pause at/below, unplugged
         private const val APP_OPEN_PAUSE_MS = 45000L
         private const val GREETING_GAP_MS = 6 * 60 * 60 * 1000L
@@ -189,12 +196,22 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         } else {
             registerReceiver(screenReceiver, filter)
         }
-        scheduleWake(wakeMinMs()) // low-battery always-listen is the default
+        scheduleWake(WAKE_RESTART_MS) // low-battery always-listen is the default
         armSleep()
+        if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
+            // Visible proof wake is armed after (re)start/update.
+            handler.postDelayed({
+                if (!destroyed && !listeningForCommand && !speaking) {
+                    catView.state = CatState.LISTENING
+                    showCaption("Listening for \"xs\"…", 4000)
+                    backToIdle(4200)
+                }
+            }, 1200)
+        }
         if (Prefs.consumeListenDefaultNotice(this)) {
             handler.postDelayed({
                 if (!destroyed) showCaption(
-                    "Always listening for \"xs\" in low-battery mode, with " +
+                    "Always listening for \"xs\" again (wake fixed), with " +
                     "the mic beep muted. Tap me anytime; change listening " +
                     "in settings.",
                     9000
@@ -203,7 +220,28 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_TEST_WAKE) handler.post { testWake() }
+        return START_STICKY
+    }
+
+    /** Settings "Test wake": prove the wake loop is alive right now. */
+    private fun testWake() {
+        if (destroyed) return
+        if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+            showCaption("Wake is off (tap only). Pick a listen mode in settings.", 6000)
+            return
+        }
+        stopSpeaking()
+        thinking = false
+        wakeBackoffMs = WAKE_RESTART_MS
+        wakePausedUntil = 0L
+        cancelWakeSession()
+        catView.state = CatState.LISTENING
+        setPose(R.drawable.pose_idle)
+        showCaption("Listening for \"xs\"… say xs now", 8000)
+        handler.postDelayed({ startWakeListen() }, 400)
+    }
 
     override fun onDestroy() {
         destroyed = true
@@ -492,6 +530,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         setPose(R.drawable.pose_think)
         catView.state = CatState.THINKING
         thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
         handler.removeCallbacks(wakeRunnable)
         val key = Prefs.geminiKey(this)
         val notes = Prefs.notes(this)
@@ -530,6 +569,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val gen = ++speechGen
         showCaption(text, 7000)
         speaking = true
+        speakingSince = SystemClock.elapsedRealtime()
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
         val key = Prefs.geminiKey(this)
         when (Prefs.voiceMode(this)) {
@@ -587,7 +627,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (!listeningForCommand && catView.state == CatState.SPEAKING) {
             catView.state = CatState.IDLE
         }
-        scheduleWake(wakeMinMs())
+        scheduleWake(WAKE_RESTART_MS)
     }
 
     /** Kokoro offline Fenrir (Isaac's pick). Falls back to Edge
@@ -675,7 +715,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             if (!listeningForCommand && catView.state == CatState.SPEAKING) {
                 catView.state = CatState.IDLE
             }
-            scheduleWake(wakeMinMs())
+            scheduleWake(WAKE_RESTART_MS)
         }
     }
 
@@ -701,7 +741,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                             if (!listeningForCommand && catView.state == CatState.SPEAKING) {
                                 catView.state = CatState.IDLE
                             }
-                            scheduleWake(wakeMinMs())
+                            scheduleWake(WAKE_RESTART_MS)
                         }
                     }
                 }
@@ -713,7 +753,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     handler.post {
                         speaking = false
                         if (!listeningForCommand) catView.state = CatState.IDLE
-                        scheduleWake(wakeMinMs())
+                        scheduleWake(WAKE_RESTART_MS)
                     }
                 }
             })
@@ -807,17 +847,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * Command listen (tap / after wake): partial results on, online OK
-     * for accuracy. Low-battery WAKE listen: offline recognizer preferred
-     * (no network wake-ups), partial results ON so "xs" triggers early. Note: EXTRA_PREFER_OFFLINE is a
-     * preference; if no offline English model is downloaded Android may
-     * still go online or fail, and the backoff covers failures.
+     * Command and wake listen: partial results on, ONLINE recognizer
+     * allowed. EXTRA_PREFER_OFFLINE was the wake killer: with no
+     * offline English model downloaded, wake sessions errored out
+     * instantly and never heard anything, while tap-to-talk (online)
+     * worked — exactly Isaac's "only hears me if I tap him".
      */
     private fun listenIntent(wake: Boolean = false): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-            val lowWake = wake && lowBatteryMode()
             // Partial ON even for wake: catch "xs" early instead of
             // waiting for the recognizer to finish the whole phrase.
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -829,16 +868,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 if (wake) 1500L else 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 if (wake) 4000L else 6000L)
-            if (lowWake) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
 
     private fun listenMode(): Prefs.ListenMode = Prefs.listenMode(this)
     private fun lowBatteryMode(): Boolean =
         listenMode() == Prefs.ListenMode.LOW_BATTERY
-    private fun wakeMinMs(): Long =
-        if (lowBatteryMode()) LOW_WAKE_MIN_MS else WAKE_MIN_MS
-    private fun wakeMaxMs(): Long =
-        if (lowBatteryMode()) LOW_WAKE_MAX_MS else WAKE_MAX_MS
+    private fun wakeMaxMs(): Long = WAKE_MAX_MS
 
     /**
      * Low-battery gate: listen only while charging, or battery above 25%.
@@ -862,39 +897,63 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * The ONLY way the wake loop restarts. Guards: opt-in pref, screen on,
-     * not already listening, not speaking/thinking, not just-opened-an-app.
-     * Minimum gap between mic opens (2.5s both modes), so no
-     * beep/indicator spam. Low-battery also requires the battery gate.
+     * The ONLY way the wake loop restarts. NEVER a dead end: if a
+     * guard blocks right now (busy/speaking/thinking/screen/battery),
+     * we still post a re-check, because a single missed callback used
+     * to kill wake forever while tap-to-talk kept working. Only
+     * tap-only / destroyed stop the loop. Restart gap is 800ms.
      */
-    private fun scheduleWake(delayMs: Long = wakeBackoffMs) {
+    private fun scheduleWake(delayMs: Long = WAKE_RESTART_MS) {
         handler.removeCallbacks(wakeRunnable)
+        if (destroyed) return
         if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
             cancelWakeSession() // tap-only: wake loop must never run
             return
         }
-        if (destroyed ||
-            listeningForCommand || speaking || thinking || !screenOn ||
-            recognizerBusy || !batteryGateOk()
-        ) return
         val pauseLeft = wakePausedUntil - SystemClock.elapsedRealtime()
-        val wait = maxOf(delayMs, pauseLeft, wakeMinMs())
+        val wait = maxOf(delayMs, pauseLeft).coerceAtLeast(0L)
         handler.postDelayed(wakeRunnable, wait)
     }
 
-    /** Error / no-match: wait current backoff, then double it
-     *  (cap 15s both modes — responsive, Isaac asked). */
+    /** REAL recognizer error: back off 2s -> 4s -> 8s cap.
+     *  Silent cycles (NO_MATCH / SPEECH_TIMEOUT) are normal and
+     *  restart in 800ms with no backoff growth (see onError). */
     private fun scheduleWakeAfterFailure() {
-        wakeBackoffMs = maxOf(wakeBackoffMs, wakeMinMs())
         scheduleWake(wakeBackoffMs)
         wakeBackoffMs = (wakeBackoffMs * 2).coerceAtMost(wakeMaxMs())
     }
 
+    private fun markSuppressError() {
+        markSuppressError()
+        suppressErrorUntil = SystemClock.elapsedRealtime() + 1500L
+    }
+
     private fun cancelWakeSession() {
         if (!listeningForCommand && recognizerBusy) {
-            suppressNextError = true
+            markSuppressError()
             muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
+            recognizerBusy = false
+        }
+    }
+
+    /** Watchdogs: a stuck flag must never silence wake forever. */
+    private fun clearStuckFlags() {
+        val now = SystemClock.elapsedRealtime()
+        if (speaking && speakingSince > 0 && now - speakingSince > 60000L) {
+            speaking = false // TTS callback was missed
+        }
+        if (thinking && thinkingSince > 0 && now - thinkingSince > 90000L) {
+            thinking = false // Gemini call hung past its own timeouts
+        }
+        if (recognizerBusy && !listeningForCommand &&
+            wakeSessionStartedAt > 0 && now - wakeSessionStartedAt > 25000L
+        ) {
+            // Recognizer session died without any callback: recycle it.
+            markSuppressError()
+            try { recognizer?.cancel() } catch (_: Exception) {}
+            try { recognizer?.destroy() } catch (_: Exception) {}
+            recognizer = null
             recognizerBusy = false
         }
     }
@@ -910,7 +969,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         showCaption("Listening…", 0)
         if (recognizerBusy) {
             // Wake session still holding the mic: cancel it, start fresh.
-            suppressNextError = true
+            markSuppressError()
             muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
@@ -943,35 +1002,62 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         listeningForCommand = false
         catView.micLevel = 0f
         if (recognizerBusy) {
-            suppressNextError = true
+            markSuppressError()
             muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
         }
-        scheduleWake(wakeMinMs())
+        scheduleWake(WAKE_RESTART_MS)
     }
 
     /** Wake-listen for "xs" (low-battery always-listen by default,
-     *  backoff between tries; low-battery adds offline-preferred +
-     *  battery gate + longer duty cycle). Beep muted at start/end. */
+     *  online recognizer, 800ms restart). Beep muted at start/end.
+     *  Guard failures re-check instead of dying. */
     private fun startWakeListen() {
-        if (destroyed || listenMode() == Prefs.ListenMode.TAP_ONLY ||
-            listeningForCommand || speaking || thinking || !screenOn ||
-            recognizerBusy || !batteryGateOk()
-        ) return
-        if (SystemClock.elapsedRealtime() < wakePausedUntil) {
-            scheduleWake(wakeMinMs()) // re-checks after the app-open pause
-            return
+        if (destroyed || listenMode() == Prefs.ListenMode.TAP_ONLY) return
+        clearStuckFlags()
+        val pauseLeft = wakePausedUntil - SystemClock.elapsedRealtime()
+        if (pauseLeft > 0) { scheduleWake(pauseLeft); return }
+        if (listeningForCommand || speaking || thinking || recognizerBusy) {
+            scheduleWake(WAKE_RECHECK_MS); return
+        }
+        if (!screenOn || !batteryGateOk()) {
+            scheduleWake(15000L); return // screen/battery receivers also wake us
         }
         try {
-            val r = ensureRecognizer() ?: run { scheduleWakeAfterFailure(); return }
+            val r = ensureRecognizer() ?: run {
+                Prefs.setWakeError(this, "no speech recognizer on phone",
+                    System.currentTimeMillis())
+                scheduleWakeAfterFailure(); return
+            }
             recognizerBusy = true
+            wakeSessionStartedAt = SystemClock.elapsedRealtime()
             partialWakeHandled = false
+            if (System.currentTimeMillis() - Prefs.wakeSessionAt(this) > 30000L) {
+                Prefs.setWakeSessionAt(this, System.currentTimeMillis())
+            }
             startListeningQuietly(r, listenIntent(wake = true))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             recognizerBusy = false
+            Prefs.setWakeError(this, "mic start failed: ${e.message}",
+                System.currentTimeMillis())
             scheduleWakeAfterFailure()
         }
+    }
+
+    private fun wakeErrorName(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "audio error"
+        SpeechRecognizer.ERROR_CLIENT -> "recognizer client error"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "mic permission missing"
+        SpeechRecognizer.ERROR_NETWORK -> "network error (online recognizer)"
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network timeout"
+        SpeechRecognizer.ERROR_NO_MATCH -> "no match"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "recognizer busy"
+        SpeechRecognizer.ERROR_SERVER -> "recognizer server error"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "speech timeout"
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "language not supported"
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "language unavailable (offline model?)"
+        else -> "recognizer error $error"
     }
 
     private val listener = object : RecognitionListener {
@@ -988,8 +1074,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
-            if (suppressNextError) { // our own cancel(), not a real failure
-                suppressNextError = false
+            val suppressed = suppressNextError &&
+                SystemClock.elapsedRealtime() <= suppressErrorUntil
+            suppressNextError = false
+            if (suppressed) {
+                // Our own cancel(). Still keep the loop alive: the old
+                // code returned here, and one stale suppress flag ate
+                // a real error and killed wake until the next tap.
+                if (!listeningForCommand) scheduleWake(WAKE_RESTART_MS)
                 return
             }
             if (listeningForCommand) {
@@ -997,12 +1089,40 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 catView.state = CatState.IDLE
                 setPose(R.drawable.pose_idle)
                 showCaption("I did not catch that. Tap me and try again.", 4000)
+                scheduleWake(WAKE_RESTART_MS)
+                return
             }
-            // No-match / timeout / busy etc: back off instead of reopening
-            // the mic every second (that was the beep/indicator spam).
-            scheduleWakeAfterFailure()
+            when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    // Normal silent cycle, not a failure: restart fast,
+                    // reset backoff. (Doubling backoff here was what
+                    // stretched gaps to 15s of deafness.)
+                    wakeBackoffMs = WAKE_RESTART_MS
+                    scheduleWake(WAKE_RESTART_MS)
+                }
+                else -> {
+                    Prefs.setWakeError(
+                        this@OverlayService, wakeErrorName(error),
+                        System.currentTimeMillis()
+                    )
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_AUDIO
+                    ) {
+                        // Wedged recognizer: recycle before next session.
+                        try { recognizer?.destroy() } catch (_: Exception) {}
+                        recognizer = null
+                    }
+                    scheduleWakeAfterFailure()
+                }
+            }
         }
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            if (!listeningForCommand) {
+                Prefs.setWakeSessionAt(this@OverlayService, System.currentTimeMillis())
+            }
+        }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {
             // Low-battery wake: stay visually quiet until "xs" is heard.
@@ -1031,7 +1151,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 isWake && (cmd.isEmpty() || cmd.split(" ").size >= 2)
             } ?: return
             partialWakeHandled = true
-            suppressNextError = true
+            markSuppressError()
             muteBeepBriefly()
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
@@ -1042,11 +1162,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     /** Wake variants recognizers actually produce for "xs", longest first. */
     private fun splitWake(text: String): Pair<Boolean, String> {
-        val clean = text.trim().trim('.', ',', '!', '?')
+        val clean = text.trim().replace(Regex("[.,!?]"), "")
+            .replace(Regex("\\s+"), " ")
         val lower = clean.lowercase(Locale.US)
         val variants = listOf(
             "yes xs", "hey xs", "ok xs", "okay xs", "x s", "ex es",
-            "excess", "exes", "iks", "xs", "ex"
+            "excess", "exes", "axis", "eggs", "iks", "xs", "ex", "x"
         )
         for (v in variants) {
             if (lower == v) return true to ""
@@ -1075,10 +1196,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val heard = bestAlternative(alternatives)
         // Wake loop must never react to his own voice.
         if ((speaking || thinking) && !listeningForCommand) {
-            scheduleWake(wakeMinMs()); return
+            scheduleWake(WAKE_RESTART_MS); return
         }
         if (heard.isNotEmpty() && heard.equals(lastSayText, ignoreCase = true)) {
-            scheduleWake(wakeMinMs()); return
+            scheduleWake(WAKE_RESTART_MS); return
         }
         if (heard.isEmpty()) {
             if (listeningForCommand) {
@@ -1095,7 +1216,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
         if (listeningForCommand) {
             listeningForCommand = false
-            wakeBackoffMs = wakeMinMs()
+            wakeBackoffMs = WAKE_RESTART_MS
             val command = if (startsWithWake) stripWake() else heard
             if (command.isEmpty()) {
                 setPose(R.drawable.pose_happy)
@@ -1103,12 +1224,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 handler.postDelayed({ startCommandListen() }, 1400)
             } else {
                 handleUserText(command)
-                scheduleWake(wakeMinMs()) // no-op while speaking/thinking/paused
+                scheduleWake(WAKE_RESTART_MS) // no-op while speaking/thinking/paused
             }
         } else {
             // Wake-word mode: only react to "xs …"
             if (startsWithWake) {
-                wakeBackoffMs = wakeMinMs()
+                Prefs.setWakeHeardAt(this, System.currentTimeMillis())
+                wakeBackoffMs = WAKE_RESTART_MS
                 val command = stripWake()
                 if (command.isEmpty()) {
                     setPose(R.drawable.pose_happy)
@@ -1117,9 +1239,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     return
                 }
                 handleUserText(command)
-                scheduleWake(wakeMinMs())
+                scheduleWake(WAKE_RESTART_MS)
             } else {
-                scheduleWake(wakeMinMs())
+                scheduleWake(WAKE_RESTART_MS)
             }
         }
     }

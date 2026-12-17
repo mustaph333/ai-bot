@@ -91,22 +91,25 @@ object Prefs {
      * always open for "xs", but without the recognizer beep (the
      * overlay mutes the beep streams around each mic open/close).
      *
-     * One-time default change: the first read after this update sets
-     * LOW_BATTERY (offline-preferred, screen-on only, battery gate,
-     * slow 8-90s reopen backoff), replacing the previous forced
-     * tap-only reset. After that, an explicit choice in settings
-     * (setListenMode) sticks and is never overridden by this default.
+     * v5 migration (2026-12-17 wake fix): wake was dead after updates
+     * (offline-preferred recognizer + sparse backoff + dead-loop
+     * guards). The first read after this fix forces LOW_BATTERY once,
+     * overriding any older saved choice — including an old tap-only
+     * pick — so wake works out of the box. Only an explicit choice
+     * made AFTER this fix (setListenMode sets listen_explicit_v5)
+     * sticks and is never overridden again.
      */
     fun listenMode(ctx: Context): ListenMode {
         val p = prefs(ctx)
-        if (!p.getBoolean("listen_default_v4", false) &&
-            !p.getBoolean("listen_explicit_v4", false)
+        if (!p.getBoolean("listen_default_v5", false) &&
+            !p.getBoolean("listen_explicit_v5", false)
         ) {
             p.edit()
                 .putString("listen_mode", ListenMode.LOW_BATTERY.name)
+                .putBoolean("listen_default_v5", true)
                 .putBoolean("listen_default_v4", true)
-                .putBoolean("listen_reset_v3", true)
-                .putBoolean("listen_default_notice_v4", true)
+                .putBoolean("listen_default_notice_v5", true)
+                .remove("listen_default_notice_v4")
                 .remove("listen_reset_notice")
                 .remove("wake_always")
                 .remove("wake_always_v2")
@@ -117,12 +120,12 @@ object Prefs {
         return try { ListenMode.valueOf(saved) } catch (_: Exception) { ListenMode.LOW_BATTERY }
     }
 
-    /** True once, after the update switched the default to low-battery
-     *  always-listen, so the cat can explain it in a caption. */
+    /** True once, after the v5 fix switched the default back to
+     *  low-battery always-listen, so the cat can explain it. */
     fun consumeListenDefaultNotice(ctx: Context): Boolean {
         val p = prefs(ctx)
-        val show = p.getBoolean("listen_default_notice_v4", false)
-        if (show) p.edit().putBoolean("listen_default_notice_v4", false).apply()
+        val show = p.getBoolean("listen_default_notice_v5", false)
+        if (show) p.edit().putBoolean("listen_default_notice_v5", false).apply()
         return show
     }
 
@@ -131,14 +134,29 @@ object Prefs {
     fun setListenMode(ctx: Context, mode: ListenMode) =
         prefs(ctx).edit()
             .putString("listen_mode", mode.name)
+            .putBoolean("listen_default_v5", true)
+            .putBoolean("listen_explicit_v5", true)
             .putBoolean("listen_default_v4", true)
             .putBoolean("listen_explicit_v4", true)
-            .putBoolean("listen_reset_v3", true)
-            .putBoolean("listen_default_notice_v4", false)
+            .putBoolean("listen_default_notice_v5", false)
+            .remove("listen_default_notice_v4")
             .remove("listen_reset_notice")
             .remove("wake_always")
             .remove("wake_always_v2")
             .apply()
+
+    // ---- wake diagnostics for the settings status line ----
+    fun setWakeError(ctx: Context, what: String, at: Long) =
+        prefs(ctx).edit().putString("wake_last_error", what)
+            .putLong("wake_last_error_at", at).apply()
+    fun wakeError(ctx: Context): String = prefs(ctx).getString("wake_last_error", "") ?: ""
+    fun wakeErrorAt(ctx: Context): Long = prefs(ctx).getLong("wake_last_error_at", 0L)
+    fun setWakeHeardAt(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("wake_last_heard_at", at).apply()
+    fun wakeHeardAt(ctx: Context): Long = prefs(ctx).getLong("wake_last_heard_at", 0L)
+    fun setWakeSessionAt(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("wake_last_session_at", at).apply()
+    fun wakeSessionAt(ctx: Context): Long = prefs(ctx).getLong("wake_last_session_at", 0L)
 
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
