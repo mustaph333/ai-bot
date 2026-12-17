@@ -250,7 +250,7 @@ class GeminiTts(private val handler: Handler) {
                 val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                 val data = inline.optString("data")
                 if (data.isEmpty()) continue
-                Regex("rate=(\d+)").find(inline.optString("mimeType"))
+                Regex("rate=(\\d+)").find(inline.optString("mimeType"))
                     ?.groupValues?.get(1)?.toIntOrNull()
                     ?.takeIf { it in 8000..48000 }?.let { rate = it }
                 val bytes = Base64.decode(data, Base64.DEFAULT)
