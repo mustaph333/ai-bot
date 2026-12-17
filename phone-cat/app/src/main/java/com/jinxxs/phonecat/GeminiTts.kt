@@ -14,6 +14,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.tanh
 
 /**
  * Cloud voice for xs: Gemini TTS with Isaac's own free Gemini key.
@@ -37,7 +40,11 @@ import java.util.concurrent.Future
  *   }
  *   Reply: candidates[0].content.parts[].inlineData.data = base64 raw PCM,
  *          mimeType "audio/L16;codec=pcm;rate=24000"
- *          (24 kHz, 16-bit signed little-endian, mono) -> AudioTrack.
+ *          (16-bit signed little-endian, mono; rate parsed from mimeType,
+ *          default 24 kHz) -> AudioTrack MODE_STREAM. Playback is chunked
+ *          with a generous buffer, 8 ms fades and a soft limiter: the old
+ *          MODE_STATIC whole-buffer playback crackled ("chach" static)
+ *          on Isaac's S9.
  *
  * Sentences are fetched/played as a queue, prefetching the next sentence
  * while the current one plays so there is no long gap between sentences.
@@ -66,6 +73,10 @@ class GeminiTts(private val handler: Handler) {
     @Volatile private var generation = 0
     @Volatile private var workingModel: String? = null
     @Volatile private var track: AudioTrack? = null
+    @Volatile private var worker: Thread? = null
+    private val trackLock = Any()
+
+    private class AudioClip(val pcm: ByteArray, val sampleRate: Int)
     private val fetchPool = Executors.newSingleThreadExecutor()
 
     /**
@@ -90,13 +101,18 @@ class GeminiTts(private val handler: Handler) {
         }
         val voice = if (voiceName in VOICES) voiceName else DEFAULT_VOICE
         val gen = generation
-        Thread {
+        val previous = worker
+        val thread = Thread {
+            // Never overlap two voices: wait for the replaced worker to
+            // finish tearing its track down before fetching/playing.
+            try { previous?.join(3000) } catch (_: InterruptedException) {}
+            if (gen != generation) return@Thread
             var started = false
             try {
-                var pcm: ByteArray? = fetchPcm(apiKey, voice, sentences[0])
+                var clip: AudioClip? = fetchPcm(apiKey, voice, sentences[0])
                 for (i in sentences.indices) {
                     if (gen != generation) return@Thread // stopped/replaced
-                    val current = pcm
+                    val current = clip
                     if (current == null) {
                         // Prefetch failed: hand the rest to the phone voice.
                         val rest = sentences.drop(i).joinToString(" ")
@@ -105,10 +121,10 @@ class GeminiTts(private val handler: Handler) {
                         return@Thread
                     }
                     // Prefetch the next sentence while this one plays.
-                    var next: Future<ByteArray?>? = null
+                    var next: Future<AudioClip?>? = null
                     if (i + 1 < sentences.size) {
                         val nextText = sentences[i + 1]
-                        next = fetchPool.submit<ByteArray?> {
+                        next = fetchPool.submit<AudioClip?> {
                             try { fetchPcm(apiKey, voice, nextText) }
                             catch (e: Exception) { lastError = reason(e); null }
                         }
@@ -118,7 +134,7 @@ class GeminiTts(private val handler: Handler) {
                         handler.post { if (gen == generation) onStart() }
                     }
                     playPcm(current, gen)
-                    pcm = try { next?.get() } catch (_: Exception) { null }
+                    clip = try { next?.get() } catch (_: Exception) { null }
                 }
                 handler.post { if (gen == generation) onDone() }
             } catch (e: Exception) {
@@ -130,17 +146,20 @@ class GeminiTts(private val handler: Handler) {
                     handler.post { if (gen == generation) onDone() }
                 }
             }
-        }.start()
+        }
+        worker = thread
+        thread.start()
     }
 
-    /** Stop current cloud speech immediately. */
+    /** Stop current cloud speech immediately. The playback thread owns
+     *  stop()/release(); here we only pause+flush so its blocking write
+     *  returns and it can tear down cleanly (double-release races crackle). */
     fun stop() {
         generation++
-        try { track?.pause() } catch (_: Exception) {}
-        try { track?.flush() } catch (_: Exception) {}
-        try { track?.stop() } catch (_: Exception) {}
-        try { track?.release() } catch (_: Exception) {}
-        track = null
+        synchronized(trackLock) {
+            try { track?.pause() } catch (_: Exception) {}
+            try { track?.flush() } catch (_: Exception) {}
+        }
     }
 
     @Volatile private var lastError: String? = null
@@ -156,14 +175,14 @@ class GeminiTts(private val handler: Handler) {
     /** One sentence -> raw PCM. Model-gone errors (400/404/410) and
      *  model-access errors (403) try the next model; 401 (bad key),
      *  429 (quota) and network errors fail fast with the exact reason. */
-    private fun fetchPcm(apiKey: String, voiceName: String, sentence: String): ByteArray {
+    private fun fetchPcm(apiKey: String, voiceName: String, sentence: String): AudioClip {
         val order = listOfNotNull(workingModel) + MODELS.filter { it != workingModel }
         var last: Exception? = null
         for (model in order) {
             try {
-                val pcm = fetchPcmFrom(model, apiKey, voiceName, sentence)
+                val clip = fetchPcmFrom(model, apiKey, voiceName, sentence)
                 workingModel = model
-                return pcm
+                return clip
             } catch (e: HttpError) {
                 last = e
                 if (e.code !in listOf(400, 403, 404, 410)) throw e
@@ -174,7 +193,7 @@ class GeminiTts(private val handler: Handler) {
 
     private fun fetchPcmFrom(
         model: String, apiKey: String, voiceName: String, sentence: String
-    ): ByteArray {
+    ): AudioClip {
         val body = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", sentence)))
@@ -220,25 +239,48 @@ class GeminiTts(private val handler: Handler) {
                 .optJSONArray("candidates")?.optJSONObject(0)
                 ?.optJSONObject("content")?.optJSONArray("parts")
                 ?: throw IllegalStateException("Gemini TTS: no audio parts")
+            // Concatenate EVERY audio part (a reply can be split across
+            // parts; playing only the first chops/crackles), and trust the
+            // rate in mimeType ("audio/L16;codec=pcm;rate=24000") instead
+            // of assuming 24 kHz — a rate mismatch sounds like static.
+            var rate = SAMPLE_RATE
+            val chunks = ArrayList<ByteArray>()
+            var total = 0
             for (i in 0 until parts.length()) {
                 val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                 val data = inline.optString("data")
-                if (data.isNotEmpty()) {
-                    val pcm = Base64.decode(data, Base64.DEFAULT)
-                    if (pcm.isNotEmpty()) return pcm
-                }
+                if (data.isEmpty()) continue
+                Regex("rate=(\d+)").find(inline.optString("mimeType"))
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                    ?.takeIf { it in 8000..48000 }?.let { rate = it }
+                val bytes = Base64.decode(data, Base64.DEFAULT)
+                if (bytes.isNotEmpty()) { chunks.add(bytes); total += bytes.size }
             }
-            throw IllegalStateException("Gemini TTS: empty audio")
+            if (total == 0) throw IllegalStateException("Gemini TTS: empty audio")
+            val pcm = ByteArray(total)
+            var at = 0
+            for (c in chunks) { c.copyInto(pcm, at); at += c.size }
+            return AudioClip(pcm, rate)
         } finally {
             conn.disconnect()
         }
     }
 
-    /** Play raw 24 kHz 16-bit mono PCM and wait until it has been heard. */
-    private fun playPcm(pcm: ByteArray, gen: Int) {
+    /**
+     * Play 16-bit mono PCM via MODE_STREAM and wait until heard.
+     * Anti-crackle measures (Isaac: voice "cracking like chach"):
+     * generous buffer (4x minimum), 20 ms blocking chunk writes on this
+     * worker thread, DC-offset removal, soft-knee limiter with -1 dB
+     * headroom, 8 ms fade in/out (kills start/stop clicks), then drain by
+     * playback head position before stop/release — never cut the tail.
+     */
+    private fun playPcm(clip: AudioClip, gen: Int) {
+        val rate = clip.sampleRate
+        val samples = decodeAndClean(clip.pcm, rate)
+        if (samples.isEmpty()) return
         val minBuffer = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
-        )
+            rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
         val audioTrack = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -249,30 +291,76 @@ class GeminiTts(private val handler: Handler) {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE)
+                    .setSampleRate(rate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(maxOf(minBuffer, pcm.size))
-            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(minBuffer * 4)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
             .build()
-        track = audioTrack
+        synchronized(trackLock) { track = audioTrack }
         try {
-            audioTrack.write(pcm, 0, pcm.size)
+            audioTrack.setVolume(0.9f)
             audioTrack.play()
-            // MODE_STATIC has no completion callback we can rely on across
-            // phones, so wait out the exact PCM duration (bytes / 2 per
-            // sample / 24000 samples per second), checking for stop().
-            val durationMs = pcm.size * 1000L / (SAMPLE_RATE * 2L) + 120L
-            var waited = 0L
-            while (waited < durationMs && gen == generation) {
-                Thread.sleep(50)
-                waited += 50
+            val chunk = maxOf(1024, rate / 50) // ~20 ms of samples
+            var offset = 0
+            while (offset < samples.size && gen == generation) {
+                val n = minOf(chunk, samples.size - offset)
+                val written = audioTrack.write(
+                    samples, offset, n, AudioTrack.WRITE_BLOCKING
+                )
+                if (written < 0) throw IllegalStateException("AudioTrack write $written")
+                if (written == 0) Thread.sleep(5) else offset += written
+            }
+            if (gen == generation) {
+                // Drain: wait until the head has actually played every
+                // frame (timeout = duration + 2 s) before stopping.
+                val deadline = System.currentTimeMillis() +
+                    samples.size * 1000L / rate + 2000L
+                while (gen == generation && System.currentTimeMillis() < deadline) {
+                    val head = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    if (head >= samples.size) break
+                    Thread.sleep(20)
+                }
             }
         } finally {
-            if (track === audioTrack) track = null
+            synchronized(trackLock) { if (track === audioTrack) track = null }
+            try { audioTrack.pause() } catch (_: Exception) {}
+            try { audioTrack.flush() } catch (_: Exception) {}
             try { audioTrack.stop() } catch (_: Exception) {}
             try { audioTrack.release() } catch (_: Exception) {}
         }
     }
+
+    /** LE bytes -> samples, cleaned: drop a trailing odd byte, remove DC
+     *  offset, soft-limit peaks (tanh knee above 0.8, -1 dB headroom so
+     *  the DAC never clips), 8 ms linear fades at both ends. */
+    private fun decodeAndClean(pcm: ByteArray, rate: Int): ShortArray {
+        val count = pcm.size / 2
+        if (count == 0) return ShortArray(0)
+        val raw = DoubleArray(count)
+        var sum = 0.0
+        for (i in 0 until count) {
+            val v = (pcm[i * 2].toInt() and 0xFF) or (pcm[i * 2 + 1].toInt() shl 8)
+            raw[i] = v.toShort().toDouble() / 32768.0
+            sum += raw[i]
+        }
+        val dc = sum / count
+        val fade = minOf(count / 2, rate * 8 / 1000) // ~8 ms
+        val out = ShortArray(count)
+        for (i in 0 until count) {
+            var x = raw[i] - dc
+            val a = abs(x)
+            if (a > 0.8) x = (if (x < 0) -1.0 else 1.0) *
+                (0.8 + 0.2 * tanh((a - 0.8) / 0.2))
+            var gain = 0.89
+            if (fade > 0 && i < fade) gain *= i.toDouble() / fade
+            if (fade > 0 && i >= count - fade) gain *= (count - 1 - i).toDouble() / fade
+            out[i] = (x * gain * 32767.0).roundToInt()
+                .coerceIn(-32768, 32767).toShort()
+        }
+        return out
+    }
+
 }

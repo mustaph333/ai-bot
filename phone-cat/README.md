@@ -55,7 +55,10 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   voice for that reply and shows the **exact reason once** in the caption
   (e.g. `HTTP 401 …` bad key, `HTTP 429 …` quota, `HTTP 410 …` model
   gone — never the key itself). **Test cloud voice** shows the same
-  exact error in a toast.
+  exact error in a toast. Playback is streamed (MODE_STREAM, 4x buffer,
+  20 ms chunks) at the sample rate parsed from the reply, with DC-offset
+  removal, a soft limiter and 8 ms fades — fixes the crackling/static
+  ("chach") voice from the old whole-buffer MODE_STATIC playback.
 - Phone voice (fallback / offline option): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
