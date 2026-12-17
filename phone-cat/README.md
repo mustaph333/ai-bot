@@ -13,6 +13,12 @@ he talks back in a deep English voice, listens with the mic button, wake word **
 - Memory: type `remember: ...` in chat, he saves it on the phone and uses it in answers.
 - Sleep pose after 5 minutes idle. Wake him with a tap.
 - Optional always-listen for "xs" (off by default — it uses more battery).
+- Voice: he auto-picks the best English voice on the phone (network /
+  high-quality male preferred over the robotic compact voices), deep and
+  calm (pitch 0.85, rate 0.95). Change it anytime in the app under
+  **3) His voice** — pick from the list, tap **Test voice**, your choice is
+  saved. He never reads markdown, emoji or links out loud, and long replies
+  are spoken sentence by sentence.
 
 ## Voice commands (hands-free)
 Say **"xs"** then the command (always-listen on), or tap 🎤 and speak — no typing needed.
@@ -47,7 +53,23 @@ The APK is built by GitHub Actions, free:
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
 5. Optional: tick always-listen for "xs" (battery warning is real).
-6. **Start floating cat** → he appears and greets you. Drag him, tap him, talk.
+6. **His voice**: the best English voice is already picked — tap **Test voice**
+   to hear him, or choose another from the list. Your pick is saved.
+7. **Start floating cat** → he appears and greets you. Drag him, tap him, talk.
+
+## If his voice still sounds bad
+The voice quality comes from the phone's text-to-speech engine, not the app.
+For the best voice:
+
+1. Install/update **Google Speech Services** from the Play Store.
+2. Phone **Settings → Text-to-speech output** (search "text-to-speech" in
+   Settings) → choose **Google** as the preferred engine.
+3. Tap the gear next to it → **Install voice data** → download
+   **English (United States)** (the high-quality/network voices).
+4. Open xs again → **3) His voice** → pick the new voice → **Test voice**.
+
+Network voices need internet to speak; if you are offline a lot, pick a
+downloaded high-quality voice instead of a network one.
 
 Stop him anytime: open the app → **Stop floating cat**.
 

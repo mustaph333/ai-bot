@@ -13,6 +13,11 @@ object Prefs {
     fun setGeminiKey(ctx: Context, key: String) =
         prefs(ctx).edit().putString("gemini_key", key.trim()).apply()
 
+    /** Isaac's chosen TTS voice name; empty = auto-pick the best English voice. */
+    fun voiceName(ctx: Context): String = prefs(ctx).getString("voice_name", "") ?: ""
+    fun setVoiceName(ctx: Context, name: String) =
+        prefs(ctx).edit().putString("voice_name", name).apply()
+
     fun wakeAlways(ctx: Context): Boolean = prefs(ctx).getBoolean("wake_always", false)
     fun setWakeAlways(ctx: Context, on: Boolean) =
         prefs(ctx).edit().putBoolean("wake_always", on).apply()

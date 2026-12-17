@@ -321,17 +321,22 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun say(text: String) {
         replyText?.text = text
-        if (ttsReady) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "xs")
+        val engine = tts
+        if (ttsReady && engine != null) {
+            // Re-apply each time so a voice picked in settings is used
+            // immediately, then speak cleaned, sentence by sentence.
+            VoiceHelper.apply(engine, Prefs.voiceName(this))
+            VoiceHelper.speak(engine, text)
         }
     }
 
     // ---------- TTS ----------
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.US
-            tts?.setPitch(0.75f)   // deeper, male-ish
-            tts?.setSpeechRate(0.95f)
+        val engine = tts
+        if (status == TextToSpeech.SUCCESS && engine != null) {
+            // Best English voice on the phone (or Isaac's saved pick),
+            // deep and calm: pitch 0.85, rate 0.95.
+            VoiceHelper.apply(engine, Prefs.voiceName(this))
             ttsReady = true
         }
     }

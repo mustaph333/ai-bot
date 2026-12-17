@@ -9,19 +9,31 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 
-/** Settings screen: key, permissions, start/stop the floating cat. */
-class MainActivity : Activity() {
+/** Settings screen: key, permissions, voice picker, start/stop the floating cat. */
+class MainActivity : Activity(), TextToSpeech.OnInitListener {
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var voices: List<Voice> = emptyList()
+    private var voiceSpinner: Spinner? = null
+    private var voiceTouched = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +100,64 @@ class MainActivity : Activity() {
         }
         root.addView(wakeBox)
 
-        root.addView(label("3) Cat on / off", 16f, Color.WHITE))
+        root.addView(label("3) His voice (best English voice picked for you)", 16f, Color.WHITE))
+        root.addView(label(
+            "Network / high-quality voices sound much better than compact ones. " +
+            "Pick one, tap Test, keep the one you like.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val spinner = Spinner(this)
+        voiceSpinner = spinner
+        spinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, listOf("Loading voices…")
+        )
+        spinner.setOnTouchListener { _, _ -> voiceTouched = true; false }
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: AdapterView<*>?, view: View?, position: Int, id: Long
+            ) {
+                // Only save real user picks, not the automatic first selection.
+                if (!voiceTouched) return
+                val voice = voices.getOrNull(position) ?: return
+                if (VoiceHelper.isNotInstalled(voice)) {
+                    toast("That voice is not downloaded yet — see the tip below.")
+                } else {
+                    Prefs.setVoiceName(this@MainActivity, voice.name)
+                    toast("Voice saved. Tap Test to hear him.")
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        root.addView(spinner)
+        root.addView(button("Test voice") {
+            val engine = tts
+            val voice = voices.getOrNull(spinner.selectedItemPosition)
+            when {
+                !ttsReady || engine == null -> toast("Voice engine still loading — try again.")
+                voice == null -> toast("No English voice found on this phone yet.")
+                VoiceHelper.isNotInstalled(voice) ->
+                    toast("That voice is not downloaded yet — see the tip below.")
+                else -> {
+                    VoiceHelper.apply(engine, voice.name)
+                    VoiceHelper.speak(engine, VoiceHelper.SAMPLE)
+                }
+            }
+        })
+        root.addView(label(
+            "Best voice tip: install/update Google Speech Services, then in phone " +
+            "Settings → Text-to-speech output, choose Google and download the " +
+            "English (US) voice data. Then come back here and pick it.",
+            13f, Color.GRAY
+        ))
+        root.addView(button("Open text-to-speech settings") {
+            try {
+                startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        })
+
+        root.addView(label("4) Cat on / off", 16f, Color.WHITE))
         root.addView(button("Start floating cat") {
             if (!Settings.canDrawOverlays(this)) {
                 toast("Allow floating first (step 2).")
@@ -110,6 +179,44 @@ class MainActivity : Activity() {
         ))
 
         setContentView(ScrollView(this).apply { addView(root) })
+        tts = TextToSpeech(this, this)
+    }
+
+    override fun onInit(status: Int) {
+        val engine = tts ?: return
+        if (status != TextToSpeech.SUCCESS) {
+            voiceSpinner?.adapter = ArrayAdapter(
+                this, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Voice engine failed to start")
+            )
+            return
+        }
+        ttsReady = true
+        voices = VoiceHelper.englishVoices(engine)
+        val spinner = voiceSpinner ?: return
+        if (voices.isEmpty()) {
+            spinner.adapter = ArrayAdapter(
+                this, android.R.layout.simple_spinner_dropdown_item,
+                listOf("No English voice found — download one (tip below)")
+            )
+            return
+        }
+        spinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            voices.map { VoiceHelper.label(it) }
+        )
+        // Show Isaac's saved pick, else the best-scoring voice (first in list).
+        val saved = Prefs.voiceName(this)
+        val index = voices.indexOfFirst { it.name == saved }.takeIf { it >= 0 } ?: 0
+        voiceTouched = false
+        spinner.setSelection(index)
+        VoiceHelper.apply(engine, saved)
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
     }
 
     private fun label(text: String, size: Float, color: Int): TextView =
