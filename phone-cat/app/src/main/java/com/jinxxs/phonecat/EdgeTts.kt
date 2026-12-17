@@ -10,6 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -30,8 +32,8 @@ import javax.net.ssl.SSLSocketFactory
  * Why: Gemini cloud voice is deep and natural, but its free quota runs
  * out (HTTP 429) and then xs falls back to the robotic phone voice.
  * Edge neural voices need NO key and NO quota — just internet.
- * Default voice en-US-ChristopherNeural (deep male, close to the Atlas
- * sample Isaac picked); Eric and Guy are offered in settings.
+ * Default voice en-US-AndrewNeural (warm male, Isaac's pick
+ * 2026-12-17); Christopher, Eric, Roger and Guy are in settings.
  *
  * Protocol (the same one the edge-tts project speaks; UNOFFICIAL
  * endpoint, Microsoft can change/break it at any time — the fallback
@@ -88,7 +90,7 @@ class EdgeTts(private val context: Context, private val handler: Handler) {
         private const val SEC_MS_GEC_VERSION = "1-$CHROMIUM_FULL_VERSION"
         private const val OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
         private const val WIN_EPOCH_SECONDS = 11644473600.0
-        private const val CONNECT_TIMEOUT_MS = 10000
+        private const val CONNECT_TIMEOUT_MS = 4000 // per address; IPv4 first
         private const val HANDSHAKE_TIMEOUT_MS = 15000
         private const val READ_TIMEOUT_MS = 20000
         const val MAX_FRAME_BYTES = 4 * 1024 * 1024
@@ -356,23 +358,50 @@ class EdgeTts(private val context: Context, private val handler: Handler) {
         }
     }
 
+    /**
+     * Connect trying EVERY resolved address, IPv4 first, short
+     * timeout each. Isaac's network handed us an IPv6 address for
+     * speech.platform.bing.com that black-holed (10s timeout in the
+     * screenshot) while IPv4 would have worked — a raw SSLSocket does
+     * no happy-eyeballs fallback, so we do it by hand. SNI and the
+     * HTTPS endpoint check always use the HOSTNAME, never the IP.
+     */
     private fun connectTls(host: String): SSLSocket {
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val socket = factory.createSocket() as SSLSocket
-        socket.connect(InetSocketAddress(host, 443), CONNECT_TIMEOUT_MS)
-        socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-        val params = socket.sslParameters
-        params.serverNames = listOf(SNIHostName(host))
-        params.endpointIdentificationAlgorithm = "HTTPS"
-        if (Build.VERSION.SDK_INT >= 29) {
-            // The service expects HTTP/1.1 upgrade; without ALPN some
-            // edges tarpit the handshake.
-            params.applicationProtocols = arrayOf("http/1.1")
+        val addresses = InetAddress.getAllByName(host).toList()
+            .sortedBy { if (it is Inet4Address) 0 else 1 }
+        if (addresses.isEmpty()) {
+            throw IllegalStateException("Edge voice: no address for $host")
         }
-        socket.sslParameters = params
-        socket.startHandshake()
-        socket.soTimeout = READ_TIMEOUT_MS
-        return socket
+        var last: Exception? = null
+        for (address in addresses) {
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val socket = factory.createSocket() as SSLSocket
+            try {
+                socket.connect(InetSocketAddress(address, 443), CONNECT_TIMEOUT_MS)
+                socket.soTimeout = HANDSHAKE_TIMEOUT_MS
+                val params = socket.sslParameters
+                params.serverNames = listOf(SNIHostName(host))
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                if (Build.VERSION.SDK_INT >= 29) {
+                    // The service expects HTTP/1.1 upgrade; without
+                    // ALPN some edges tarpit the handshake.
+                    params.applicationProtocols = arrayOf("http/1.1")
+                }
+                socket.sslParameters = params
+                socket.startHandshake()
+                socket.soTimeout = READ_TIMEOUT_MS
+                return socket
+            } catch (e: Exception) {
+                last = e
+                try { socket.close() } catch (_: Exception) {}
+                // try the next address (IPv6 after IPv4, etc.)
+            }
+        }
+        throw IllegalStateException(
+            "Edge voice: cannot connect to $host " +
+                "(${addresses.size} addresses tried): " +
+                (last?.message ?: last?.javaClass?.simpleName ?: "unknown")
+        )
     }
 
     /** HTTP/1.1 WebSocket upgrade; throws [HandshakeError] unless 101. */

@@ -13,6 +13,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+        // S9 is arm64; shipping one ABI keeps the APK small.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildTypes {
@@ -30,6 +32,9 @@ android {
 }
 
 dependencies {
-    // No exotic deps: Android framework + Kotlin stdlib only.
+    // Framework + Kotlin, plus sherpa-onnx for the offline Kokoro voice.
     implementation(kotlin("stdlib"))
+    // Kokoro offline voice engine (Fenrir) + bzip2 model unpacking.
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5")
+    implementation("org.apache.commons:commons-compress:1.26.2")
 }

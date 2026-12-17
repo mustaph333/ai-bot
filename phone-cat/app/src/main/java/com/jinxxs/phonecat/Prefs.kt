@@ -28,13 +28,23 @@ object Prefs {
     /** Where his voice comes from: Gemini cloud (deep, natural, but the
      *  free quota runs out), Edge neural (free, no key/quota), phone TTS.
      *  Fallback chain: CLOUD -> Edge -> phone; EDGE -> phone. */
-    enum class VoiceMode { CLOUD, EDGE, PHONE }
+    enum class VoiceMode { KOKORO, CLOUD, EDGE, PHONE }
 
     /** Default EDGE for fresh installs — free deep voice, no key/quota.
      *  Existing saved choices stick; CLOUD still falls back through
      *  Edge before the phone voice, so a 429 quota day no longer means
      *  the robotic voice. */
     fun voiceMode(ctx: Context): VoiceMode {
+        // One-time: Isaac picked Kokoro Fenrir offline (#2) 2026-12-17.
+        // Until he downloads the model in settings, the chain falls
+        // through to Edge Andrew, so nothing breaks before download.
+        if (!prefs(ctx).getBoolean("fenrir_voice_v1", false)) {
+            prefs(ctx).edit().putBoolean("fenrir_voice_v1", true)
+                .putBoolean("andrew_voice_v1", true)
+                .putString("voice_mode", VoiceMode.KOKORO.name)
+                .putString("edge_voice_name", "en-US-AndrewNeural").apply()
+            return VoiceMode.KOKORO
+        }
         // One-time: Isaac picked Andrew (Edge) as his voice 2026-12-17.
         if (!prefs(ctx).getBoolean("andrew_voice_v1", false)) {
             prefs(ctx).edit().putBoolean("andrew_voice_v1", true)
@@ -61,7 +71,7 @@ object Prefs {
             if (name in GeminiTts.VOICES) name else GeminiTts.DEFAULT_VOICE
         ).apply()
 
-    /** Edge neural voice: Christopher (deep, default), Eric or Guy. */
+    /** Edge neural voice: Andrew (warm, default), Christopher, Eric, Roger, Guy. */
     fun edgeVoiceName(ctx: Context): String {
         val saved = prefs(ctx).getString("edge_voice_name", EdgeTts.DEFAULT_VOICE)
         return if (saved in EdgeTts.VOICES) saved!! else EdgeTts.DEFAULT_VOICE

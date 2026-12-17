@@ -56,6 +56,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var ttsReady = false
     private lateinit var cloudTts: GeminiTts
     private lateinit var edgeTts: EdgeTts
+    private lateinit var googleTts: GoogleTts
+    private lateinit var kokoroTts: KokoroTts
     private var recognizer: SpeechRecognizer? = null
     private var listeningForCommand = false
     private var destroyed = false
@@ -79,6 +81,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var lastSayAt = 0L
     private var cloudErrorShown = false
     private var edgeErrorShown = false
+    private var googleErrorShown = false
+    private var kokoroErrorShown = false
     // Recognizer-beep mute: streams WE muted (were unmuted before) and
     // must restore to their exact prior state. Streams Isaac already
     // had muted are never touched, so they stay muted.
@@ -165,6 +169,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         startForeground(1, buildNotification())
         cloudTts = GeminiTts(handler)
         edgeTts = EdgeTts(this, handler)
+        googleTts = GoogleTts(this, handler)
+        kokoroTts = KokoroTts(this, handler)
         tts = TextToSpeech(this, this)
         showCat()
         greet()
@@ -211,6 +217,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizerBusy = false
         if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
+        if (::googleTts.isInitialized) googleTts.stop()
+        if (::kokoroTts.isInitialized) kokoroTts.stop()
         tts?.stop(); tts?.shutdown()
         super.onDestroy()
     }
@@ -503,6 +511,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         speechGen++ // stale TTS/cloud callbacks must not re-queue or unmute wake
         if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
+        if (::googleTts.isInitialized) googleTts.stop()
+        if (::kokoroTts.isInitialized) kokoroTts.stop()
         tts?.stop()
         speaking = false
     }
@@ -558,6 +568,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     speakWithEdge(text, gen)
                 }
             }
+            Prefs.VoiceMode.KOKORO -> speakWithKokoro(text, gen)
             Prefs.VoiceMode.EDGE -> speakWithEdge(text, gen)
             Prefs.VoiceMode.PHONE -> speakWithPhone(text, gen)
         }
@@ -578,9 +589,33 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         scheduleWake(wakeMinMs())
     }
 
-    /** Free Edge neural voice (Christopher deep male default, no key or
-     *  quota, needs internet). Falls back to the phone voice for
-     *  anything it could not speak, exact reason shown once. */
+    /** Kokoro offline Fenrir (Isaac's pick). Falls back to Edge
+     *  Andrew -> Google -> phone; exact reason shown once. */
+    private fun speakWithKokoro(text: String, gen: Int) {
+        speaking = true
+        handler.removeCallbacks(wakeRunnable)
+        kokoroTts.speak(
+            text = text,
+            onStart = { onVoiceStarted(gen) },
+            onDone = { onVoiceDone(gen) },
+            onFallback = { rest, why ->
+                if (gen != speechGen) return@speak
+                if (!kokoroErrorShown) {
+                    kokoroErrorShown = true
+                    showCaption(
+                        "Kokoro voice — $why. Using Edge Andrew voice.",
+                        8000
+                    )
+                }
+                if (rest.isNotBlank()) speakWithEdge(rest, gen)
+                else onVoiceDone(gen)
+            }
+        )
+    }
+
+    /** Free Edge neural voice (Andrew warm male default, no key or
+     *  quota, needs internet). Falls back to the free Google voice,
+     *  then the phone voice; exact reason shown once. */
     private fun speakWithEdge(text: String, gen: Int) {
         speaking = true
         handler.removeCallbacks(wakeRunnable)
@@ -593,7 +628,33 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 if (gen != speechGen) return@speak
                 if (!edgeErrorShown) {
                     edgeErrorShown = true
-                    showCaption("Edge voice failed — $why. Using phone voice.", 8000)
+                    showCaption(
+                        "Edge voice failed — $why. Using free Google voice.",
+                        8000
+                    )
+                }
+                speakWithGoogle(rest, gen)
+            }
+        )
+    }
+
+    /** Last free online fallback (Google Translate TTS, unofficial,
+     *  fixed English voice) before the robotic phone voice. */
+    private fun speakWithGoogle(text: String, gen: Int) {
+        speaking = true
+        handler.removeCallbacks(wakeRunnable)
+        googleTts.speak(
+            text = text,
+            onStart = { onVoiceStarted(gen) },
+            onDone = { onVoiceDone(gen) },
+            onFallback = { rest, why ->
+                if (gen != speechGen) return@speak
+                if (!googleErrorShown) {
+                    googleErrorShown = true
+                    showCaption(
+                        "Google voice failed — $why. Using phone voice.",
+                        8000
+                    )
                 }
                 speakWithPhone(rest, gen)
             }

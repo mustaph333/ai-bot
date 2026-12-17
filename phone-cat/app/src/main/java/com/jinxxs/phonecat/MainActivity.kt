@@ -39,10 +39,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voiceTouched = false
     private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
     private lateinit var edgeTts: EdgeTts
+    private lateinit var googleTts: GoogleTts
+    private lateinit var kokoroTts: KokoroTts
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         edgeTts = EdgeTts(this, Handler(Looper.getMainLooper()))
+        googleTts = GoogleTts(this, Handler(Looper.getMainLooper()))
+        kokoroTts = KokoroTts(this, Handler(Looper.getMainLooper()))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -161,14 +165,21 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(label("3) His voice", 16f, Color.WHITE))
         val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val voiceModeOptions = listOf(
+            Prefs.VoiceMode.KOKORO to
+                "Kokoro offline voice (Fenrir) — natural deep male, " +
+                "works with NO internet, no key, no quota. One-time " +
+                "download below (~126 MB, use Wi-Fi). Until downloaded " +
+                "he uses Edge Andrew, then Google, then phone voice.",
             Prefs.VoiceMode.EDGE to
                 "Edge voice (free) — deep Microsoft neural voice, no key, " +
-                "no quota. Needs internet; falls back to phone voice if offline. " +
+                "no quota. Needs internet; if Edge is unreachable he uses the " +
+                "free Google voice, then phone voice. " +
                 "Unofficial service, Microsoft may change it.",
             Prefs.VoiceMode.CLOUD to
                 "Cloud voice (Gemini) — deep and natural, like the sample. " +
                 "Uses your free Gemini quota + internet; when quota runs out " +
-                "he falls back to the free Edge voice, then phone voice.",
+                "he falls back to the free Edge voice, then Google voice, " +
+                "then phone voice.",
             Prefs.VoiceMode.PHONE to
                 "Phone voice — built into the phone, free and offline, quality depends on the phone."
         )
@@ -182,6 +193,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     Prefs.setVoiceMode(this@MainActivity, mode)
                     toast(
                         when (mode) {
+                            Prefs.VoiceMode.KOKORO ->
+                                "Kokoro Fenrir on. Download his voice below if needed."
                             Prefs.VoiceMode.EDGE ->
                                 "Edge voice on. Tap Test Edge voice to hear him."
                             Prefs.VoiceMode.CLOUD ->
@@ -194,10 +207,66 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         root.addView(voiceModeGroup)
 
+        root.addView(label("Kokoro offline voice — Fenrir", 15f, Color.WHITE))
+        val kokoroStatus = label(
+            if (KokoroTts.isInstalled(this))
+                "Fenrir is downloaded (${KokoroTts.installedSizeMb(this)} MB). " +
+                    "He works offline now."
+            else
+                "Not downloaded yet. One-time ~126 MB download " +
+                    "(~181 MB on the phone). Use Wi-Fi — mobile data " +
+                    "will eat your bundle.",
+            13f, Color.rgb(190, 215, 255)
+        )
+        root.addView(kokoroStatus)
+        root.addView(button("Download Fenrir voice (~126 MB, Wi-Fi)") {
+            if (KokoroTts.isInstalled(this)) {
+                toast("Fenrir already downloaded.")
+            } else {
+                toast("Downloading Fenrir… keep xs open.")
+                kokoroTts.download(
+                    onProgress = { pct ->
+                        kokoroStatus.text = if (pct < 0)
+                            "Download done. Unpacking his voice…"
+                        else "Downloading Fenrir… $pct%"
+                    },
+                    onDone = {
+                        kokoroStatus.text =
+                            "Fenrir is downloaded (${KokoroTts.installedSizeMb(this)} MB). " +
+                                "He works offline now."
+                        Prefs.setVoiceMode(this, Prefs.VoiceMode.KOKORO)
+                        toast("Fenrir ready. Tap Test Kokoro voice.")
+                    },
+                    onError = { why ->
+                        kokoroStatus.text = "Download failed — $why. Tap download to retry."
+                        toast("Fenrir download failed — $why")
+                    }
+                )
+            }
+        })
+        root.addView(button("Test Kokoro voice") {
+            if (!KokoroTts.isInstalled(this)) {
+                toast("Download Fenrir first (button above).")
+            } else {
+                toast("Fenrir is thinking… (offline, a second or two)")
+                kokoroTts.speak(
+                    text = VoiceHelper.SAMPLE,
+                    onStart = {},
+                    onDone = {},
+                    onFallback = { _, why ->
+                        toast("Kokoro voice failed — $why")
+                    }
+                )
+            }
+        })
+
         root.addView(label("Edge voice (free, no key)", 15f, Color.WHITE))
+        // Must stay in the same order as EdgeTts.VOICES.
         val edgeLabels = listOf(
-            "Christopher — deep male (default)",
+            "Andrew — warm male (default)",
+            "Christopher — deep male",
             "Eric — warm male",
+            "Roger — lively, strong male",
             "Guy — strong male"
         )
         val edgeSpinner = Spinner(this)
@@ -225,8 +294,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 text = VoiceHelper.SAMPLE,
                 onStart = {},
                 onDone = {},
-                onFallback = { _, why ->
-                    toast("Edge voice failed — $why")
+                onFallback = { rest, why ->
+                    // Last free online fallback before phone voice.
+                    toast("Edge voice failed — $why. Trying free Google voice…")
+                    googleTts.speak(
+                        text = rest,
+                        onStart = {},
+                        onDone = {},
+                        onFallback = { _, why2 ->
+                            toast("Google voice failed too — $why2")
+                        }
+                    )
                 }
             )
         })
@@ -392,6 +470,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
+        if (::kokoroTts.isInitialized) kokoroTts.stop()
+        if (::googleTts.isInitialized) googleTts.stop()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
