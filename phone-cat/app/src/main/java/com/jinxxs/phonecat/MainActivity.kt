@@ -147,9 +147,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "default after this update: offline recognizer preferred (no " +
             "internet wake-ups; download the English offline voice data in " +
             "Google Speech Services for it to really stay offline), screen-on " +
-            "only, pauses at 25% battery unless charging, and waits 8-90 " +
-            "seconds between listens after silence/errors — so \"xs\" can " +
-            "take a few seconds to catch, and tapping him is still instant. " +
+            "only, pauses at 25% battery unless charging, and now waits only " +
+            "2.5-15 seconds between listens (faster \"xs\" catch, a bit " +
+            "more battery than before — that is the honest trade). " +
             "No beep: xs mutes the system + notification streams for 1 " +
             "second around each mic start/end and restores them exactly " +
             "(ringtone is never touched, so calls still ring). Android's " +

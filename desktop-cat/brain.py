@@ -110,18 +110,36 @@ class GeminiBrain(Brain):
         self.model = model
         self.user_name = user_name
 
+    # gemini-2.5-flash 404s on Isaac's new project; chain newest first.
+    MODEL_CHAIN = ["gemini-3.8-flash", "gemini-3.5-flash-lite",
+                   "gemini-3.6-flash"]
+
     def _call(self, parts):
-        response = requests.post(
-            self.URL.format(model=self.model),
-            headers={"x-goog-api-key": self.api_key,
-                     "Content-Type": "application/json"},
-            json={"contents": [{"parts": parts}],
-                  "generationConfig": {"temperature": 0.8}},
-            timeout=45,
-        )
-        response.raise_for_status()
-        data = response.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        models = [self.model] + [m for m in self.MODEL_CHAIN
+                                 if m != self.model]
+        last = None
+        for model in models:
+            response = requests.post(
+                self.URL.format(model=model),
+                headers={"x-goog-api-key": self.api_key,
+                         "Content-Type": "application/json"},
+                json={"contents": [{"parts": parts}],
+                      "generationConfig": {"temperature": 0.8}},
+                timeout=45,
+            )
+            if response.status_code in (400, 403, 404, 410):
+                try:
+                    msg = response.json()["error"]["message"]
+                except Exception:
+                    msg = response.text[:200]
+                last = RuntimeError(
+                    f"Gemini {response.status_code} ({model}): {msg}")
+                continue
+            response.raise_for_status()
+            data = response.json()
+            self.model = model  # stick with the one that works
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        raise last or RuntimeError("Gemini: no model answered")
 
     def think(self, user_text, memory_text, apps, folders,
               skills_text=None):

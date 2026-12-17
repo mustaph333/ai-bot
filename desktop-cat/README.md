@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v2.9.1 — your own free AI agent, like bro
+# Desktop Cat 💙 v2.9.2 — your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,10 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "xs, ...".
 Drag it anywhere. Right-click it for the menu.
 ```
+
+## What's new in v2.9.2 — Gemini model fix
+
+`gemini-2.5-flash` 404s on new projects, so xs now tries `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` and sticks with the one that works. Exact Google error shown if all fail.
 
 ## What's new in v2.9.1 — mic fix for Python 3.15 🎤
 

@@ -10,7 +10,7 @@ GEMINI_API_KEY = ""
 
 # The brain model. Free tier. You can change it later if Google
 # releases a newer free model.
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.8-flash"
 
 # What the cat calls you.
 USER_NAME = "Isaac"

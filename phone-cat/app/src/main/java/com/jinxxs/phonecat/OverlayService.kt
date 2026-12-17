@@ -71,7 +71,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var thinking = false            // waiting on Gemini
     private var screenOn = true
     private var wakeBackoffMs = WAKE_MIN_MS // grows on errors (mode-dependent cap)
-    private var wakePausedUntil = 0L        // e.g. after opening another app
+    private var wakePausedUntil = 0L
+    private var partialWakeHandled = false // one early trigger per wake session        // e.g. after opening another app
     private var lastBatteryGateOk = true    // act only on gate transitions
     // Anti-spam: one speech at a time, identical text deduped 30s,
     // greeting once per service start AND max once per 6h (persisted).
@@ -136,10 +137,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val ACTION_WAKE_CHANGED = "com.jinxxs.phonecat.WAKE_CHANGED"
-        private const val WAKE_MIN_MS = 3000L        // always-listen
-        private const val WAKE_MAX_MS = 30000L
-        private const val LOW_WAKE_MIN_MS = 8000L    // low-battery duty cycle
-        private const val LOW_WAKE_MAX_MS = 90000L
+        private const val WAKE_MIN_MS = 2500L        // always-listen
+        private const val WAKE_MAX_MS = 15000L
+        private const val LOW_WAKE_MIN_MS = 2500L    // responsive (Isaac: tap-only feel = too sparse)
+        private const val LOW_WAKE_MAX_MS = 15000L
         private const val LOW_BATTERY_MIN_PCT = 25   // pause at/below, unplugged
         private const val APP_OPEN_PAUSE_MS = 45000L
         private const val GREETING_GAP_MS = 6 * 60 * 60 * 1000L
@@ -808,8 +809,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     /**
      * Command listen (tap / after wake): partial results on, online OK
      * for accuracy. Low-battery WAKE listen: offline recognizer preferred
-     * (no network wake-ups), partial results off (less CPU) — he only
-     * needs the final "xs …" result. Note: EXTRA_PREFER_OFFLINE is a
+     * (no network wake-ups), partial results ON so "xs" triggers early. Note: EXTRA_PREFER_OFFLINE is a
      * preference; if no offline English model is downloaded Android may
      * still go online or fail, and the backoff covers failures.
      */
@@ -818,7 +818,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
             val lowWake = wake && lowBatteryMode()
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !lowWake)
+            // Partial ON even for wake: catch "xs" early instead of
+            // waiting for the recognizer to finish the whole phrase.
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3) // top-3 alternatives
+            // Longer silence tolerance so he is not cut off mid-thought.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                if (wake) 2000L else 3000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                if (wake) 1500L else 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                if (wake) 4000L else 6000L)
             if (lowWake) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
 
@@ -854,7 +864,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     /**
      * The ONLY way the wake loop restarts. Guards: opt-in pref, screen on,
      * not already listening, not speaking/thinking, not just-opened-an-app.
-     * Minimum gap between mic opens (3s always / 8s low-battery), so no
+     * Minimum gap between mic opens (2.5s both modes), so no
      * beep/indicator spam. Low-battery also requires the battery gate.
      */
     private fun scheduleWake(delayMs: Long = wakeBackoffMs) {
@@ -873,8 +883,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /** Error / no-match: wait current backoff, then double it
-     *  (cap 30s always / 90s low-battery — the duty cycle, so the
-     *  mic dot and any beep risk come back rarely). */
+     *  (cap 15s both modes — responsive, Isaac asked). */
     private fun scheduleWakeAfterFailure() {
         wakeBackoffMs = maxOf(wakeBackoffMs, wakeMinMs())
         scheduleWake(wakeBackoffMs)
@@ -957,6 +966,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         try {
             val r = ensureRecognizer() ?: run { scheduleWakeAfterFailure(); return }
             recognizerBusy = true
+            partialWakeHandled = false
             startListeningQuietly(r, listenIntent(wake = true))
         } catch (_: Exception) {
             recognizerBusy = false
@@ -971,7 +981,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             recognizerBusy = false
             val heard = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()?.trim().orEmpty()
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
             onHeard(heard)
         }
         override fun onError(error: Int) {
@@ -1006,26 +1016,69 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             catView.micLevel = 0f
         }
         override fun onPartialResults(partialResults: Bundle?) {
-            if (!listeningForCommand) return
-            val partial = partialResults
+            val partials = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()?.trim().orEmpty()
-            if (partial.isNotEmpty()) showCaption("“$partial”", 0)
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            if (listeningForCommand) {
+                partials.firstOrNull()?.let { showCaption("“$it”", 0) }
+                return
+            }
+            // Wake: trigger as soon as a partial clearly starts with a
+            // wake variant (exact "xs" alone, or wake + command words).
+            if (partialWakeHandled || speaking || thinking) return
+            val hit = partials.firstOrNull { p ->
+                val (isWake, cmd) = splitWake(p)
+                isWake && (cmd.isEmpty() || cmd.split(" ").size >= 2)
+            } ?: return
+            partialWakeHandled = true
+            suppressNextError = true
+            muteBeepBriefly()
+            try { recognizer?.cancel() } catch (_: Exception) {}
+            recognizerBusy = false
+            onHeard(listOf(hit))
         }
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    private fun onHeard(heard: String) {
-        // Wake loop must never react to his own voice: if he is speaking
-        // or thinking, whatever the mic caught is not a command, and it
-        // must never retrigger the greeting or a repeat reply.
+    /** Wake variants recognizers actually produce for "xs", longest first. */
+    private fun splitWake(text: String): Pair<Boolean, String> {
+        val clean = text.trim().trim('.', ',', '!', '?')
+        val lower = clean.lowercase(Locale.US)
+        val variants = listOf(
+            "yes xs", "hey xs", "ok xs", "okay xs", "x s", "ex es",
+            "excess", "exes", "iks", "xs", "ex"
+        )
+        for (v in variants) {
+            if (lower == v) return true to ""
+            if (lower.startsWith("$v ")) return true to clean.substring(v.length).trim()
+        }
+        return false to clean
+    }
+
+    /** Pick the alternative that best looks like a wake/command. */
+    private fun bestAlternative(alts: List<String>): String {
+        if (alts.size <= 1) return alts.firstOrNull().orEmpty()
+        val keywords = listOf("open", "call", "search", "google", "remember",
+            "anime", "arc", "raiders", "sleep", "notes", "watch", "play",
+            "whatsapp", "youtube", "instagram", "tiktok", "telegram")
+        return alts.maxByOrNull { alt ->
+            val lower = alt.lowercase(Locale.US)
+            var score = 0
+            if (splitWake(alt).first) score += 10
+            score += keywords.count { it in lower } * 4
+            score += minOf(alt.split(" ").size, 8) // fuller phrase beats fragment
+            score
+        }.orEmpty()
+    }
+
+    private fun onHeard(alternatives: List<String>) {
+        val heard = bestAlternative(alternatives)
+        // Wake loop must never react to his own voice.
         if ((speaking || thinking) && !listeningForCommand) {
-            scheduleWake(wakeMinMs())
-            return
+            scheduleWake(wakeMinMs()); return
         }
         if (heard.isNotEmpty() && heard.equals(lastSayText, ignoreCase = true)) {
-            scheduleWake(wakeMinMs())
-            return
+            scheduleWake(wakeMinMs()); return
         }
         if (heard.isEmpty()) {
             if (listeningForCommand) {
@@ -1037,12 +1090,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             scheduleWakeAfterFailure()
             return
         }
-        val lower = heard.lowercase(Locale.US)
-        val wakeWords = listOf("xs", "ex es", "excess", "ex s")
-        val startsWithWake = wakeWords.any { lower == it || lower.startsWith("$it ") }
-        fun stripWake(): String =
-            wakeWords.firstOrNull { lower.startsWith(it) }
-                ?.let { heard.substring(it.length).trim() } ?: heard
+        val (startsWithWake, stripped) = splitWake(heard)
+        fun stripWake(): String = stripped
 
         if (listeningForCommand) {
             listeningForCommand = false

@@ -19,7 +19,7 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   wake loop ignores his own voice.
   - Say **"watch anime"** → browser search for animenana.
   - Say **"ARC Raiders"** → he says honestly it's a PC game and opens its Steam page.
-- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone.
+- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` (2.5-flash 404s on new projects); exact Google error shown if all fail. Wake: wider "xs" variants (ex/exes/iks/yes xs…), top-3 recognition alternatives, longer silence tolerance.
 - Memory: say `remember ...`, he saves it on the phone and uses it in answers. Say `my notes` to hear them.
 - Sleep pose after 5 minutes idle. Wake him with a tap.
 - Listening for "xs" — **low-battery always-listen by default** after
@@ -27,8 +27,8 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   explains it once. Whatever Isaac then picks in settings sticks — the
   default never overrides an explicit choice.
   - **Low-battery always listen** (default): offline recognizer preferred
-    (no internet wake-ups), partial results off, screen-on only, pauses
-    at 25% battery unless charging (resumes by itself), waits 8-90
+    (no internet wake-ups), partial results ON (early "xs" trigger), screen-on only, pauses
+    at 25% battery unless charging (resumes by itself), waits 2.5-15
     seconds between listens after silence/errors, caption/animation only
     once "xs" is heard. Trade-off: "xs" can take a few seconds to catch;
     tap is still instant. For it to really stay offline, download the
@@ -42,7 +42,7 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   starts extend the window). The ringtone stream is never touched, so
   calls still ring. Best-effort: an OEM recognizer beeping on some
   other stream cannot be silenced this way, and Android's green mic
-  dot always shows — but the slow 8-90s low-battery duty cycle makes
+  dot always shows — but the faster 2.5-15s cycle makes
   it come back rarely.
 - Voice: **Kokoro offline (Fenrir) by default** — Isaac's pick #2,
   a natural deep male voice that runs fully on the phone (no
@@ -158,8 +158,8 @@ Stop him anytime: open the app → **Stop floating cat**.
   on: it costs battery and needs the mic permission; tap-to-talk is the cheap
   way. Honest note: there is no free magic wake word like "Hey Google" — that
   uses a special chip normal apps cannot use. Low-battery mode (offline,
-  screen-on only, 25% battery gate, 8-90s duty cycle) is the cheap version,
-  not a zero-cost one, and reaction is slower (8-90s duty cycle).
+  screen-on only, 25% battery gate, 2.5-15s cycle) is the cheap version,
+  not a zero-cost one, and reaction is faster, battery a bit higher.
 - **Mic beep / green dot over and over?** That is Android's privacy indicator —
   it appears (and some phones beep) every time any app opens the microphone.
   Any listen mode must reopen the mic in a loop to hear "xs", so the
@@ -170,7 +170,7 @@ Stop him anytime: open the app → **Stop floating cat**.
   a stream you muted yourself stays muted, overlapping windows extend
   instead of restoring early. Low-battery always-listen is the default
   after this update, with at least 8 seconds between listens backing
-  off to 90s after errors/no-match (always-listen: 3s to 30s), and he
+  off to 15s after errors/no-match (both modes: 2.5s to 15s), and he
   pauses while speaking, thinking, after opening an app, while the
   screen is off, and (low-battery) at 25% battery unplugged. Pick
   tap-only in settings if you want the mic to open only on tap; your

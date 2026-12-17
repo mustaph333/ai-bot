@@ -11,7 +11,8 @@ import java.net.URL
 /** Tiny Gemini REST client (HttpURLConnection, no extra deps).
  *  Call from a background thread only. */
 object GeminiClient {
-    private const val MODEL = "gemini-2.5-flash"
+    // 2.5-flash 404s on Isaac's new project; try newest first.
+    private val MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash")
 
     private val SYSTEM = """
         You are xs, Isaac's blue cat phone pet. Short, warm, direct, verdict first.
@@ -38,40 +39,47 @@ object GeminiClient {
             }))
         }.toString()
 
-        val url = URL(
-            "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent?key=$apiKey"
-        )
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20000
-            readTimeout = 60000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-        }
-        try {
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-            if (code !in 200..299) {
-                return when (code) {
-                    400 -> "Gemini said no (400). Check the key in settings, Isaac."
-                    403 -> "Gemini refused the key (403). Make a new free key and paste it again."
-                    429 -> "Gemini free limit hit for now. Wait a minute and ask again."
-                    else -> "Gemini error $code. Try again in a bit."
-                }
+        var lastError = "Gemini error. Try again in a bit."
+        for (model in MODELS) {
+            val url = URL(
+                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            )
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"; connectTimeout = 20000; readTimeout = 60000
+                doOutput = true; setRequestProperty("Content-Type", "application/json")
             }
-            val json = JSONObject(text)
-            val candidates = json.optJSONArray("candidates")
-            if (candidates == null || candidates.length() == 0) return "No answer came back. Ask me again."
-            val parts = candidates.getJSONObject(0)
-                .optJSONObject("content")?.optJSONArray("parts")
-            if (parts == null || parts.length() == 0) return "Empty answer. Ask me again."
-            return parts.getJSONObject(0).optString("text", "Empty answer.").trim()
-        } catch (e: Exception) {
-            return "No internet or Gemini is down. I am still here, Isaac."
-        } finally {
-            conn.disconnect()
+            try {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.let {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+                }.orEmpty()
+                if (code in 200..299) {
+                    val candidates = JSONObject(text).optJSONArray("candidates")
+                    val parts = candidates?.optJSONObject(0)
+                        ?.optJSONObject("content")?.optJSONArray("parts")
+                    val answer = parts?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
+                    if (answer.isNotEmpty()) return answer
+                    lastError = "Empty answer from $model. Ask me again."
+                    continue
+                }
+                // Surface Google's exact message once (caption), not just code.
+                val msg = try {
+                    JSONObject(text).optJSONObject("error")?.optString("message")
+                } catch (_: Exception) { null }
+                lastError = "Gemini $code ($model): " +
+                    (msg?.takeIf { it.isNotBlank() } ?: "no detail from Google")
+                if (code !in intArrayOf(400, 403, 404, 410)) {
+                    return when (code) {
+                        429 -> "Gemini free limit hit for now. Wait a minute and ask again."
+                        else -> lastError
+                    }
+                } // else fall through to next model
+            } catch (e: Exception) {
+                return "No internet or Gemini is down. I am still here, Isaac."
+            } finally { conn.disconnect() }
         }
+        return lastError
     }
 }
