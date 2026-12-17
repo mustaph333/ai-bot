@@ -38,9 +38,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voiceSpinner: Spinner? = null
     private var voiceTouched = false
     private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
+    private lateinit var edgeTts: EdgeTts
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        edgeTts = EdgeTts(this, Handler(Looper.getMainLooper()))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -159,9 +161,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(label("3) His voice", 16f, Color.WHITE))
         val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val voiceModeOptions = listOf(
+            Prefs.VoiceMode.EDGE to
+                "Edge voice (free) — deep Microsoft neural voice, no key, " +
+                "no quota. Needs internet; falls back to phone voice if offline. " +
+                "Unofficial service, Microsoft may change it.",
             Prefs.VoiceMode.CLOUD to
                 "Cloud voice (Gemini) — deep and natural, like the sample. " +
-                "Uses your free Gemini quota + internet; falls back to phone voice if offline.",
+                "Uses your free Gemini quota + internet; when quota runs out " +
+                "he falls back to the free Edge voice, then phone voice.",
             Prefs.VoiceMode.PHONE to
                 "Phone voice — built into the phone, free and offline, quality depends on the phone."
         )
@@ -174,14 +181,55 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 setOnClickListener {
                     Prefs.setVoiceMode(this@MainActivity, mode)
                     toast(
-                        if (mode == Prefs.VoiceMode.CLOUD)
-                            "Cloud voice on. Tap Test cloud voice to hear him."
-                        else "Phone voice on."
+                        when (mode) {
+                            Prefs.VoiceMode.EDGE ->
+                                "Edge voice on. Tap Test Edge voice to hear him."
+                            Prefs.VoiceMode.CLOUD ->
+                                "Cloud voice on. Tap Test cloud voice to hear him."
+                            Prefs.VoiceMode.PHONE -> "Phone voice on."
+                        }
                     )
                 }
             })
         }
         root.addView(voiceModeGroup)
+
+        root.addView(label("Edge voice (free, no key)", 15f, Color.WHITE))
+        val edgeLabels = listOf(
+            "Christopher — deep male (default)",
+            "Eric — warm male",
+            "Guy — strong male"
+        )
+        val edgeSpinner = Spinner(this)
+        edgeSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, edgeLabels
+        )
+        edgeSpinner.setSelection(
+            EdgeTts.VOICES.indexOf(Prefs.edgeVoiceName(this)).coerceAtLeast(0)
+        )
+        edgeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: AdapterView<*>?, view: View?, position: Int, id: Long
+            ) {
+                EdgeTts.VOICES.getOrNull(position)?.let {
+                    Prefs.setEdgeVoiceName(this@MainActivity, it)
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        root.addView(edgeSpinner)
+        root.addView(button("Test Edge voice") {
+            toast("Asking Edge for his voice…")
+            edgeTts.speak(
+                voiceName = Prefs.edgeVoiceName(this),
+                text = VoiceHelper.SAMPLE,
+                onStart = {},
+                onDone = {},
+                onFallback = { _, why ->
+                    toast("Edge voice failed — $why")
+                }
+            )
+        })
 
         root.addView(label("Cloud voice (Gemini)", 15f, Color.WHITE))
         val cloudLabels = listOf(
@@ -343,6 +391,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         cloudTts.stop()
+        if (::edgeTts.isInitialized) edgeTts.stop()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()

@@ -55,6 +55,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private lateinit var cloudTts: GeminiTts
+    private lateinit var edgeTts: EdgeTts
     private var recognizer: SpeechRecognizer? = null
     private var listeningForCommand = false
     private var destroyed = false
@@ -77,6 +78,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var lastSayText = ""
     private var lastSayAt = 0L
     private var cloudErrorShown = false
+    private var edgeErrorShown = false
     // Recognizer-beep mute: streams WE muted (were unmuted before) and
     // must restore to their exact prior state. Streams Isaac already
     // had muted are never touched, so they stay muted.
@@ -162,6 +164,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         startForeground(1, buildNotification())
         cloudTts = GeminiTts(handler)
+        edgeTts = EdgeTts(this, handler)
         tts = TextToSpeech(this, this)
         showCat()
         greet()
@@ -207,6 +210,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizer = null
         recognizerBusy = false
         if (::cloudTts.isInitialized) cloudTts.stop()
+        if (::edgeTts.isInitialized) edgeTts.stop()
         tts?.stop(); tts?.shutdown()
         super.onDestroy()
     }
@@ -498,6 +502,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun stopSpeaking() {
         speechGen++ // stale TTS/cloud callbacks must not re-queue or unmute wake
         if (::cloudTts.isInitialized) cloudTts.stop()
+        if (::edgeTts.isInitialized) edgeTts.stop()
         tts?.stop()
         speaking = false
     }
@@ -516,43 +521,83 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         speaking = true
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
         val key = Prefs.geminiKey(this)
-        if (Prefs.voiceMode(this) == Prefs.VoiceMode.CLOUD && key.isNotBlank()) {
-            // Deep Gemini cloud voice (Charon default). Falls back to the
-            // phone voice for anything it could not speak, showing the
-            // exact failure reason once. Uses Isaac's free Gemini quota.
-            cloudTts.speak(
-                apiKey = key,
-                voiceName = Prefs.cloudVoiceName(this),
-                text = text,
-                onStart = {
-                    if (gen == speechGen && !listeningForCommand) {
-                        catView.state = CatState.SPEAKING
-                    }
-                },
-                onDone = {
-                    if (gen != speechGen) return@speak // replaced; not ours
-                    speaking = false
-                    if (!listeningForCommand && catView.state == CatState.SPEAKING) {
-                        catView.state = CatState.IDLE
-                    }
-                    scheduleWake(wakeMinMs())
-                },
-                onFallback = { rest, why ->
-                    if (gen != speechGen) return@speak
+        when (Prefs.voiceMode(this)) {
+            Prefs.VoiceMode.CLOUD -> {
+                if (key.isNotBlank()) {
+                    // Deep Gemini cloud voice (Charon default). On failure
+                    // (quota 429, offline, ...) falls through to the free
+                    // Edge voice, then the phone voice — exact reason
+                    // shown once. Uses Isaac's free Gemini quota.
+                    cloudTts.speak(
+                        apiKey = key,
+                        voiceName = Prefs.cloudVoiceName(this),
+                        text = text,
+                        onStart = { onVoiceStarted(gen) },
+                        onDone = { onVoiceDone(gen) },
+                        onFallback = { rest, why ->
+                            if (gen != speechGen) return@speak
+                            if (!cloudErrorShown) {
+                                cloudErrorShown = true
+                                showCaption(
+                                    "Cloud voice failed — $why. Using free Edge voice.",
+                                    8000
+                                )
+                            }
+                            speakWithEdge(rest, gen)
+                        }
+                    )
+                } else {
                     if (!cloudErrorShown) {
                         cloudErrorShown = true
-                        showCaption("Cloud voice failed — $why. Using phone voice.", 8000)
+                        showCaption(
+                            "Cloud voice needs your Gemini key in settings. " +
+                                "Using free Edge voice.",
+                            8000
+                        )
                     }
-                    speakWithPhone(rest, gen)
+                    speakWithEdge(text, gen)
                 }
-            )
-        } else {
-            if (Prefs.voiceMode(this) == Prefs.VoiceMode.CLOUD && !cloudErrorShown) {
-                cloudErrorShown = true
-                showCaption("Cloud voice needs your Gemini key in settings. Using phone voice.", 8000)
             }
-            speakWithPhone(text, gen)
+            Prefs.VoiceMode.EDGE -> speakWithEdge(text, gen)
+            Prefs.VoiceMode.PHONE -> speakWithPhone(text, gen)
         }
+    }
+
+    private fun onVoiceStarted(gen: Int) {
+        if (gen == speechGen && !listeningForCommand) {
+            catView.state = CatState.SPEAKING
+        }
+    }
+
+    private fun onVoiceDone(gen: Int) {
+        if (gen != speechGen) return // replaced; not ours
+        speaking = false
+        if (!listeningForCommand && catView.state == CatState.SPEAKING) {
+            catView.state = CatState.IDLE
+        }
+        scheduleWake(wakeMinMs())
+    }
+
+    /** Free Edge neural voice (Christopher deep male default, no key or
+     *  quota, needs internet). Falls back to the phone voice for
+     *  anything it could not speak, exact reason shown once. */
+    private fun speakWithEdge(text: String, gen: Int) {
+        speaking = true
+        handler.removeCallbacks(wakeRunnable)
+        edgeTts.speak(
+            voiceName = Prefs.edgeVoiceName(this),
+            text = text,
+            onStart = { onVoiceStarted(gen) },
+            onDone = { onVoiceDone(gen) },
+            onFallback = { rest, why ->
+                if (gen != speechGen) return@speak
+                if (!edgeErrorShown) {
+                    edgeErrorShown = true
+                    showCaption("Edge voice failed — $why. Using phone voice.", 8000)
+                }
+                speakWithPhone(rest, gen)
+            }
+        )
     }
 
     private fun speakWithPhone(text: String, gen: Int = speechGen) {

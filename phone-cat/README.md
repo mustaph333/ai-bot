@@ -44,21 +44,33 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   other stream cannot be silenced this way, and Android's green mic
   dot always shows — but the slow 8-90s low-battery duty cycle makes
   it come back rarely.
-- Voice: **cloud voice (Gemini) by default** — deep and natural, close to
-  the Atlas sample Isaac picked. Default voice **Charon** (deep male);
-  **Fenrir** (strong) and **Puck** (lighter) are in **3) His voice** →
-  **Test cloud voice**. It uses Isaac's own free Gemini key/quota and needs
-  internet, and speaks sentence by sentence. Models tried in order:
-  `gemini-3.8-flash-tts` → `gemini-3.8-flash-lite-tts` →
-  `gemini-2.5-flash-preview-tts` (retiring 18 Dec 2026; its HTTP 410 was
-  the silent-fallback bug). If cloud fails he falls back to the phone
-  voice for that reply and shows the **exact reason once** in the caption
+- Voice: **Edge voice (free) by default** for fresh installs — Microsoft
+  neural voice **Christopher** (deep male, close to the Atlas sample),
+  **no key and no quota**, just internet. **Eric** (warm) and **Guy**
+  (strong) are in **3) His voice** → **Test Edge voice**. This is the
+  same unofficial Edge "Read Aloud" service the edge-tts project uses:
+  Microsoft can change or break it at any time (it already moved hosts
+  once, Oct 2026 — xs tries the new host, then the old one, and the
+  Chromium version constant in `EdgeTts.kt` is the one-line fix when it
+  403s everywhere). If Edge fails he falls back to the phone voice and
+  shows the **exact reason once**.
+- **Cloud voice (Gemini)** is still there — deep and natural, default
+  voice **Charon** (deep male); **Fenrir** (strong) and **Puck**
+  (lighter) in **3) His voice** → **Test cloud voice**. It uses Isaac's
+  own free Gemini key/quota and needs internet, sentence by sentence.
+  Models tried in order: `gemini-3.8-flash-tts` →
+  `gemini-3.8-flash-lite-tts` → `gemini-2.5-flash-preview-tts`
+  (retiring 18 Dec 2026; its HTTP 410 was the silent-fallback bug).
+  **Fallback chain: Gemini → Edge → phone voice**, so when the Gemini
+  quota runs out (HTTP 429) he keeps the deep voice via Edge instead of
+  going robotic. The exact failure reason shows once in the caption
   (e.g. `HTTP 401 …` bad key, `HTTP 429 …` quota, `HTTP 410 …` model
-  gone — never the key itself). **Test cloud voice** shows the same
-  exact error in a toast. Playback is streamed (MODE_STREAM, 4x buffer,
-  20 ms chunks) at the sample rate parsed from the reply, with DC-offset
-  removal, a soft limiter and 8 ms fades — fixes the crackling/static
-  ("chach") voice from the old whole-buffer MODE_STATIC playback.
+  gone — never the key itself); the Test buttons show it in a toast.
+  Gemini playback is streamed (MODE_STREAM, 4x buffer, 20 ms chunks) at
+  the sample rate parsed from the reply, with DC-offset removal, a soft
+  limiter and 8 ms fades — fixes the crackling/static ("chach") voice
+  from the old whole-buffer MODE_STATIC playback. Edge MP3 sentences
+  play via MediaPlayer, next sentence prefetched while one plays.
 - Phone voice (fallback / offline option): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
@@ -98,16 +110,20 @@ The APK is built by GitHub Actions, free:
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
 5. Optional: pick how he listens for "xs" — low-battery always listen (default, beep muted), tap only, or always listen. Your pick sticks.
-6. **His voice**: cloud voice (Gemini, Charon) is already on — tap
-   **Test cloud voice** to hear the deep voice. It uses your free Gemini
-   quota and internet, with automatic phone-voice fallback. Prefer free
-   offline? Pick **Phone voice** instead.
+6. **His voice**: Edge voice (free, Christopher) is already on for new
+   installs — tap **Test Edge voice** to hear the deep voice; no key or
+   quota, just internet. Prefer Gemini? Pick **Cloud voice** (uses your
+   free Gemini quota, falls back to Edge when quota runs out). Prefer
+   free offline? Pick **Phone voice** instead.
 7. **Start floating cat** → he appears and greets you. Tap him and talk; long-press him to come back here.
 
 ## If his voice still sounds bad
-First check **3) His voice** is set to **Cloud voice (Gemini)** and tap
-**Test cloud voice** — that is the deep natural voice and needs no phone
-voice data at all (just your saved key + internet). The steps below only
+First check **3) His voice** is set to **Edge voice (free)** and tap
+**Test Edge voice** (or **Cloud voice (Gemini)** + **Test cloud voice**) —
+those are the deep natural voices and need no phone voice data at all
+(Edge: just internet; Gemini: your saved key + internet). If a Test
+button shows an error toast, that exact reason is the problem (quota,
+offline, or Microsoft changed the unofficial Edge service). The steps below only
 improve the fallback **phone voice**, whose quality comes from the phone's
 text-to-speech engine, not the app:
 
@@ -147,12 +163,14 @@ Stop him anytime: open the app → **Stop floating cat**.
   tap-only in settings if you want the mic to open only on tap; your
   explicit pick sticks across updates.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.
-- Without a Gemini key he still greets, opens anime/Steam, and saves notes,
-  but smart chat needs the key. Cloud voice also needs the key + internet
-  and spends a little of the free Gemini quota per reply (one request per
-  sentence); without it he uses the phone voice. Google may change TTS
-  models/limits — the model fallback chain + exact error caption keep
-  him talking and tell you why.
+- Without a Gemini key he still greets, opens anime/Steam, saves notes,
+  and speaks in the free Edge voice; smart chat and Gemini cloud voice
+  need the key. Gemini voice spends a little free quota per reply (one
+  request per sentence) and falls back to Edge, then phone voice, when
+  quota runs out. Edge voice is an **unofficial** Microsoft service (the
+  Edge Read Aloud endpoint, same approach as edge-tts): no key/quota
+  today, but Microsoft may change, throttle or block it — the fallback
+  chain + exact error caption keep him talking and tell you why.
 - Samsung may kill background apps to save battery: if xs disappears, set
   Settings → Apps → xs phone cat → Battery → **Unrestricted**.
 

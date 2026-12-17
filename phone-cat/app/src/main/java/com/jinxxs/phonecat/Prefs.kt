@@ -25,14 +25,25 @@ object Prefs {
     fun setVoiceName(ctx: Context, name: String) =
         prefs(ctx).edit().putString("voice_name", name).apply()
 
-    /** Where his voice comes from: Gemini cloud (deep, natural) or phone TTS. */
-    enum class VoiceMode { CLOUD, PHONE }
+    /** Where his voice comes from: Gemini cloud (deep, natural, but the
+     *  free quota runs out), Edge neural (free, no key/quota), phone TTS.
+     *  Fallback chain: CLOUD -> Edge -> phone; EDGE -> phone. */
+    enum class VoiceMode { CLOUD, EDGE, PHONE }
 
-    /** Default CLOUD — the deep voice Isaac picked; falls back to phone
-     *  voice automatically with no key / offline / quota errors. */
+    /** Default EDGE for fresh installs — free deep voice, no key/quota.
+     *  Existing saved choices stick; CLOUD still falls back through
+     *  Edge before the phone voice, so a 429 quota day no longer means
+     *  the robotic voice. */
     fun voiceMode(ctx: Context): VoiceMode {
-        val saved = prefs(ctx).getString("voice_mode", null) ?: return VoiceMode.CLOUD
-        return try { VoiceMode.valueOf(saved) } catch (_: Exception) { VoiceMode.CLOUD }
+        // One-time: Isaac picked Andrew (Edge) as his voice 2026-12-17.
+        if (!prefs(ctx).getBoolean("andrew_voice_v1", false)) {
+            prefs(ctx).edit().putBoolean("andrew_voice_v1", true)
+                .putString("voice_mode", VoiceMode.EDGE.name)
+                .putString("edge_voice_name", "en-US-AndrewNeural").apply()
+            return VoiceMode.EDGE
+        }
+        val saved = prefs(ctx).getString("voice_mode", null) ?: return VoiceMode.EDGE
+        return try { VoiceMode.valueOf(saved) } catch (_: Exception) { VoiceMode.EDGE }
     }
 
     fun setVoiceMode(ctx: Context, mode: VoiceMode) =
@@ -48,6 +59,18 @@ object Prefs {
         prefs(ctx).edit().putString(
             "cloud_voice_name",
             if (name in GeminiTts.VOICES) name else GeminiTts.DEFAULT_VOICE
+        ).apply()
+
+    /** Edge neural voice: Christopher (deep, default), Eric or Guy. */
+    fun edgeVoiceName(ctx: Context): String {
+        val saved = prefs(ctx).getString("edge_voice_name", EdgeTts.DEFAULT_VOICE)
+        return if (saved in EdgeTts.VOICES) saved!! else EdgeTts.DEFAULT_VOICE
+    }
+
+    fun setEdgeVoiceName(ctx: Context, name: String) =
+        prefs(ctx).edit().putString(
+            "edge_voice_name",
+            if (name in EdgeTts.VOICES) name else EdgeTts.DEFAULT_VOICE
         ).apply()
 
     /** How xs listens for the wake word "xs". */
