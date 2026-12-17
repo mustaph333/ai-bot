@@ -10,9 +10,11 @@
 #  Not installed = wake word quietly off, typing/mic button
 #  still work. Config: WAKE_WORD = "xs", WAKE_ENABLED.
 #
-#  Low CPU: short listen chunks with a pause between them,
-#  and the listener sleeps while game mode is on (no FPS
-#  cost mid-match, no listening over game audio).
+#  Low-resource (default, WAKE_LOW_RESOURCE): longer listen
+#  chunks, longer pauses, exponential backoff when nobody
+#  is talking (pause grows to ~8s), so the mic/CPU/network
+#  wake up far less often. Listener still sleeps while
+#  game mode is on (no FPS cost mid-match).
 #  Privacy: audio only goes to the free Google speech API
 #  in short chunks, same as the mic button. WAKE_ENABLED
 #  = False turns it fully off.
@@ -114,14 +116,24 @@ class WakeListener:
 
     def __init__(self, on_command, on_wake=None, wake_word="xs",
                  enabled=True, listen_fn=None, paused_fn=None,
-                 chunk_pause=0.4, command_timeout=6):
+                 chunk_pause=None, command_timeout=6,
+                 low_resource=True):
         self.on_command = on_command
         self.on_wake = on_wake
         self.wake_word = wake_word or "xs"
         self.enabled = enabled
         self.listen_fn = listen_fn or _listen_chunk
         self.paused_fn = paused_fn or (lambda: False)
-        self.chunk_pause = chunk_pause
+        self.low_resource = bool(low_resource)
+        # Low-resource: 4s chunks + 1.2s pause, backoff to 8s.
+        # Classic: 2s chunks + 0.4s pause, no backoff.
+        self.chunk_timeout = 4 if self.low_resource else 2
+        self.phrase_limit = 5 if self.low_resource else 4
+        self.base_pause = (1.2 if self.low_resource else 0.4)
+        self.chunk_pause = (self.base_pause if chunk_pause is None
+                            else chunk_pause)
+        self.max_pause = 8.0 if self.low_resource else self.chunk_pause
+        self._pause = self.chunk_pause
         self.command_timeout = command_timeout
         self._stop = threading.Event()
         self._thread = None
@@ -185,13 +197,20 @@ class WakeListener:
                 self._stop.wait(0.5)
                 continue
             try:
-                text = self.listen_fn(2, 4)
+                text = self.listen_fn(self.chunk_timeout,
+                                      self.phrase_limit)
             except Exception:
                 text = None
             if text:
+                self._pause = self.chunk_pause  # someone's there
                 try:
                     self.handle_phrase(text)
                 except Exception:
                     pass  # listener must never kill the cat
-            if self.chunk_pause:
-                self._stop.wait(self.chunk_pause)
+            elif self.low_resource:
+                # Silence: back off, mic opens less and less.
+                self._pause = min(self.max_pause,
+                                  max(self.chunk_pause,
+                                      self._pause * 2))
+            if self._pause:
+                self._stop.wait(self._pause)

@@ -885,5 +885,91 @@ class TestCharacters(unittest.TestCase):
                 base, "assets", "pose-idle.png")))
 
 
+class TestSiriVoiceOnly(unittest.TestCase):
+    def _ui(self):
+        ui = object.__new__(cat_ui.CatUI)
+        ui.character = "bluecat"
+        ui.sleeping_fn = None
+        ui.bob = 20
+        ui.blink = 0
+        ui._sleeping = False
+        ui._speaking_until = 0.0
+        ui._thinking = False
+        ui._listening = False
+        ui._mic_level = 0.0
+        ui._mic_level_at = 0.0
+        ui._sprites = {}
+        ui._choices = []
+        ui.note_activity()
+        ui.canvas = FakeCanvas()
+        return ui
+
+    def test_siri_states(self):
+        ui = self._ui()
+        self.assertEqual(ui.siri_state(), "idle")
+        ui.set_listening(True)
+        self.assertEqual(ui.siri_state(), "listening")
+        ui.set_listening(False)
+        ui.set_thinking(True)
+        self.assertEqual(ui.siri_state(), "thinking")
+        ui.set_thinking(False)
+        ui.set_speaking(5)
+        self.assertEqual(ui.siri_state(), "speaking")
+        ui.set_sleeping(True)
+        self.assertEqual(ui.siri_state(), "sleep")
+
+    def test_glow_rings_and_waveform_draw(self):
+        ui = self._ui()
+        ui.set_listening(True)
+        ui.set_mic_level(0.9)
+        ui._draw(0, False)
+        kinds = [n for n, _, _ in ui.canvas.calls]
+        self.assertGreaterEqual(kinds.count("create_oval"), 4)
+        # waveform bars are thick round-capped lines
+        bars = [kw for n, _, kw in ui.canvas.calls
+                if n == "create_line" and kw.get("width") == 5]
+        self.assertEqual(len(bars), 7)
+        ui2 = self._ui()  # thinking shimmer = arcs
+        ui2.set_thinking(True)
+        ui2._draw(0, False)
+        kinds2 = [n for n, _, _ in ui2.canvas.calls]
+        self.assertGreaterEqual(kinds2.count("create_arc"), 6)
+
+    def test_no_visible_buttons_except_yes_no(self):
+        src = open(os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), "cat_ui.py")).read()
+        self.assertEqual(src.count("tk.Button"), 2)  # Yes/No only
+        self.assertIn("Yes, do it", src)
+        self.assertNotIn("🎤", src)
+
+    def test_voice_choices_greeting(self):
+        ui = self._ui()
+        picked = []
+        ui._choices = [("Anime", lambda: picked.append("anime")),
+                       ("ARC Raiders",
+                        lambda: picked.append("arc")),
+                       ("Neither",
+                        lambda: picked.append("neither"))]
+        self.assertFalse(ui.handle_choice_text("open chrome"))
+        self.assertTrue(ui.handle_choice_text("anime please"))
+        self.assertEqual(picked, ["anime"])
+        self.assertEqual(ui._choices, [])
+        ui._choices = [("ARC Raiders",
+                        lambda: picked.append("arc"))]
+        self.assertTrue(ui.handle_choice_text("play the game"))
+        self.assertEqual(picked[-1], "arc")
+
+    def test_wake_low_resource_defaults(self):
+        listener = wake.WakeListener(on_command=lambda c: None)
+        self.assertTrue(listener.low_resource)
+        self.assertEqual(listener.chunk_timeout, 4)
+        self.assertGreaterEqual(listener.chunk_pause, 1.0)
+        self.assertEqual(listener.max_pause, 8.0)
+        fast = wake.WakeListener(on_command=lambda c: None,
+                                 low_resource=False)
+        self.assertEqual(fast.chunk_timeout, 2)
+        self.assertEqual(fast.chunk_pause, 0.4)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

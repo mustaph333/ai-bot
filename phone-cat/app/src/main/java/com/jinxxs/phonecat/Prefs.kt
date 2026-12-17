@@ -18,9 +18,40 @@ object Prefs {
     fun setVoiceName(ctx: Context, name: String) =
         prefs(ctx).edit().putString("voice_name", name).apply()
 
-    fun wakeAlways(ctx: Context): Boolean = prefs(ctx).getBoolean("wake_always", false)
-    fun setWakeAlways(ctx: Context, on: Boolean) =
-        prefs(ctx).edit().putBoolean("wake_always", on).apply()
+    /** How xs listens for the wake word "xs". */
+    enum class ListenMode { TAP_ONLY, LOW_BATTERY, ALWAYS }
+
+    /**
+     * Listen mode. Default TAP_ONLY (zero idle battery).
+     * Migration: older builds had a boolean always-listen toggle
+     * ("wake_always", then "wake_always_v2" after the mic-loop fix forced
+     * it off once). An explicitly enabled old toggle becomes ALWAYS;
+     * anything else becomes TAP_ONLY. Isaac picks LOW_BATTERY himself
+     * in settings.
+     */
+    fun listenMode(ctx: Context): ListenMode {
+        val p = prefs(ctx)
+        p.getString("listen_mode", null)?.let { saved ->
+            return try { ListenMode.valueOf(saved) } catch (_: Exception) { ListenMode.TAP_ONLY }
+        }
+        val migrated = if (p.getBoolean("wake_always_v2", false)) ListenMode.ALWAYS
+                       else ListenMode.TAP_ONLY
+        p.edit()
+            .putString("listen_mode", migrated.name)
+            .putBoolean("wake_migrated_v2", true)
+            .remove("wake_always")
+            .remove("wake_always_v2")
+            .apply()
+        return migrated
+    }
+
+    fun setListenMode(ctx: Context, mode: ListenMode) =
+        prefs(ctx).edit()
+            .putString("listen_mode", mode.name)
+            .putBoolean("wake_migrated_v2", true)
+            .remove("wake_always")
+            .remove("wake_always_v2")
+            .apply()
 
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {

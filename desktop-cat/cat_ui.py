@@ -9,8 +9,13 @@
 #  CHARACTER = "blackhole" = black hole in the universe;
 #  CHARACTER = "cat" = the orange cat. Behaviour identical.
 #  Window is transparent, always on top, and draggable.
-#  Click him (or press Ctrl+Space while he is focused)
-#  to type to him. Replies appear in a speech bubble.
+#  v2.9 Siri-style: NO visible buttons. Click him to talk,
+#  say "xs ..." hands-free, right-click for the menu
+#  (talk/type/start-with-Windows/settings/close).
+#  Smooth glowing blue rings pulse around him: breathing
+#  idle, waveform while listening, pulse while speaking,
+#  shimmer while thinking, dim in sleep. The dry-run
+#  Yes/No safety popup stays - that is not a main button.
 # ============================================================
 
 import math
@@ -20,7 +25,7 @@ import tkinter as tk
 
 # A colour we paint as "invisible" on Windows.
 TRANSPARENT = "#ff00ff"
-CAT_SIZE = 140  # window width/height in pixels
+CAT_SIZE = 180  # window width/height (room for Siri rings)
 SLEEP_AFTER = 300  # seconds idle -> sleep pose (eyes closed)
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "assets")
@@ -57,10 +62,13 @@ class CatUI:
     """Floating cat window + speech bubble + input box."""
 
     def __init__(self, on_message, on_voice=None,
-                 character="bluecat", sleeping_fn=None):
+                 character="bluecat", sleeping_fn=None,
+                 menu_actions=None):
         """
         on_message(text) is called when Isaac sends a message.
-        on_voice() is called when he clicks the mic button.
+        on_voice() is called when he clicks the cat to talk.
+        menu_actions: optional dict for the right-click menu,
+        e.g. {"start_with_windows": fn, "settings": fn}.
         character: "bluecat" (default), "blackhole" or "cat".
         sleeping_fn() -> True forces the sleep pose (game mode).
         Slow work belongs in a thread inside those callbacks.
@@ -69,6 +77,11 @@ class CatUI:
         self.on_voice = on_voice
         self.character = _normalise_character(character)
         self.sleeping_fn = sleeping_fn
+        self.menu_actions = menu_actions or {}
+        self._listening = False     # Siri waveform state
+        self._mic_level = 0.0       # 0..1 RMS if available
+        self._mic_level_at = 0.0
+        self._choices = []          # voice-answerable choices
         self.bob = 0          # animation counter
         self.blink = 0        # blink counter
         self._drag = None     # drag start position
@@ -107,8 +120,8 @@ class CatUI:
         self.canvas.bind("<B1-Motion>", self._dragging)
         self.canvas.bind("<ButtonRelease-1>", self._release)
         self.root.bind("<Control-space>", lambda e: self.open_input())
-        # Right-click closes the cat.
-        self.canvas.bind("<Button-3>", lambda e: self.root.destroy())
+        # Right-click: menu (no visible buttons on the cat).
+        self.canvas.bind("<Button-3>", self._show_menu)
 
         self._animate()
 
@@ -145,7 +158,7 @@ class CatUI:
             path = os.path.join(ASSETS_DIR, f"pose-{pose}.png")
             try:
                 img = Image.open(path).convert("RGBA")
-                img.thumbnail((CAT_SIZE - 4, CAT_SIZE - 4),
+                img.thumbnail((132, 132),
                               Image.LANCZOS)
                 sprites[pose] = ImageTk.PhotoImage(img)
             except Exception:
@@ -164,6 +177,105 @@ class CatUI:
         self._thinking = bool(thinking)
         if thinking:
             self.note_activity()
+
+    def set_listening(self, listening=True):
+        """Siri waveform while the mic is open."""
+        self._listening = bool(listening)
+        if listening:
+            self.note_activity()
+
+    def set_mic_level(self, level):
+        """Mic RMS 0..1 for waveform bars (animated if absent)."""
+        try:
+            self._mic_level = max(0.0, min(1.0, float(level)))
+        except (TypeError, ValueError):
+            self._mic_level = 0.0
+        self._mic_level_at = time.monotonic()
+
+    def siri_state(self, eyes_closed=False):
+        """idle|listening|thinking|speaking|sleep for glow."""
+        if self._mood(eyes_closed) == "sleep":
+            return "sleep"
+        if getattr(self, "_listening", False):
+            return "listening"
+        if getattr(self, "_thinking", False):
+            return "thinking"
+        if time.monotonic() < self._speaking_until:
+            return "speaking"
+        return "idle"
+
+    def _draw_siri_glow(self, bob_y, eyes_closed=False):
+        """Glowing blue rings + waveform, drawn under the cat.
+
+        Tk has no alpha, so 'fading' = ring colours step from
+        bright cyan to deep blue as each ring expands.
+        """
+        c = self.canvas
+        cx, cy = CAT_SIZE // 2, CAT_SIZE // 2 + bob_y
+        state = self.siri_state(eyes_closed)
+        frame = self.bob
+        breathe = 3.0 * math.sin(frame / 9.0)
+        if state == "sleep":
+            r = 54 + breathe * 0.4
+            c.create_oval(cx - r, cy - r, cx + r, cy + r,
+                          outline="#123a6e", width=2)
+            return
+        if state == "idle":
+            r = 58 + breathe
+            c.create_oval(cx - r, cy - r, cx + r, cy + r,
+                          outline="#1463e6", width=2)
+            r2 = r + 9 + breathe
+            c.create_oval(cx - r2, cy - r2, cx + r2, cy + r2,
+                          outline="#0d3aa3", width=1)
+            return
+        # Active states: 3 expanding rings, staggered phases.
+        speed = {"listening": 2.2, "speaking": 1.7,
+                 "thinking": 1.2}[state]
+        palette = ["#bfefff", "#4fc3ff", "#1e90ff", "#1463e6",
+                   "#0d3aa3"]
+        for i in range(3):
+            phase = ((frame * speed + i * 18) % 54) / 54.0
+            r = 50 + phase * 36 + breathe
+            colour = palette[min(len(palette) - 1,
+                                 int(phase * len(palette)))]
+            width = 3 if phase < 0.5 else 2
+            if state == "thinking":
+                # Shimmer: rotating arc segments, not full rings.
+                start = (frame * 7 + i * 120) % 360
+                c.create_arc(cx - r, cy - r, cx + r, cy + r,
+                             start=start, extent=110, style="arc",
+                             outline=colour, width=width)
+                c.create_arc(cx - r, cy - r, cx + r, cy + r,
+                             start=start + 180, extent=70,
+                             style="arc", outline=colour,
+                             width=width)
+            else:
+                c.create_oval(cx - r, cy - r, cx + r, cy + r,
+                              outline=colour, width=width)
+        # Bright rim hugging the cat.
+        rim = 50 + breathe + (4 * math.sin(frame / 3.0)
+                              if state == "speaking" else 0)
+        c.create_oval(cx - rim, cy - rim, cx + rim, cy + rim,
+                      outline="#7fd4ff", width=2)
+        if state == "listening":
+            self._draw_waveform(cx, CAT_SIZE - 18)
+
+    def _draw_waveform(self, cx, base_y):
+        """7 bars: real mic RMS if fresh, else animated."""
+        fresh = (time.monotonic()
+                 - getattr(self, "_mic_level_at", 0) < 0.6)
+        level = self._mic_level if fresh else None
+        for i in range(7):
+            if level is not None:
+                h = 4 + 26 * level * (0.55 + 0.45 * math.sin(
+                    self.bob / 2.5 + i * 1.1) ** 2)
+            else:
+                h = 7 + 13 * abs(math.sin(self.bob / 3.2 + i * 0.9))
+            x = cx + (i - 3) * 11
+            colour = "#bfefff" if h > 18 else "#4fc3ff"
+            self.canvas.create_line(
+                x, base_y - h / 2, x, base_y + h / 2,
+                fill=colour, width=5, capstyle="round")
 
     def _current_pose(self, eyes_closed=False):
         """Sprite pose for this frame."""
@@ -203,6 +315,7 @@ class CatUI:
             pose = self._current_pose(eyes_closed)
             image = sprites.get(pose) or sprites["idle"]
             self.canvas.delete("all")
+            self._draw_siri_glow(bob_y, eyes_closed)
             self.canvas.create_image(
                 CAT_SIZE // 2, CAT_SIZE // 2 + bob_y, image=image)
             if pose == "sleep":
@@ -220,6 +333,7 @@ class CatUI:
             self._draw_cat(bob_y, mood, _ORANGE_CAT)
         else:  # bluecat, the default
             self._draw_cat(bob_y, mood, _BLUE_CAT)
+        self._draw_siri_glow(bob_y, eyes_closed)
 
     def _draw_blackhole(self, bob_y, mood):
         c = self.canvas
@@ -436,7 +550,7 @@ class CatUI:
         self.blink += 1
         eyes_closed = (self.blink % 60) >= 57  # brief blink
         self._draw(bob_y, eyes_closed)
-        self.root.after(90, self._animate)
+        self.root.after(50, self._animate)  # smooth Siri pulse
 
     # ---------- dragging / clicking ----------
 
@@ -459,8 +573,45 @@ class CatUI:
 
     def _release(self, event):
         if not self._moved:
-            self.open_input()  # it was a click, not a drag
+            self.talk()  # click = talk (voice only, no buttons)
         self._drag = None
+
+    def talk(self):
+        """Click-to-talk; typing only if no voice handler."""
+        self.note_activity()
+        if self.on_voice:
+            self.set_listening(True)
+            self.show_reply("Listening... talk.", seconds=15)
+            self.on_voice()
+        else:
+            self.open_input()
+
+    def _show_menu(self, event):
+        """Right-click menu: the only controls, hidden till asked."""
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Talk to xs", command=self.talk)
+        menu.add_command(label="Type instead...",
+                         command=self.open_input)
+        menu.add_separator()
+        actions = self.menu_actions or {}
+        if actions.get("start_with_windows"):
+            menu.add_command(
+                label="Start with Windows",
+                command=actions["start_with_windows"])
+        if actions.get("stop_starting_with_windows"):
+            menu.add_command(
+                label="Stop starting with Windows",
+                command=actions["stop_starting_with_windows"])
+        if actions.get("settings"):
+            menu.add_command(label="Settings (config.py)",
+                             command=actions["settings"])
+        menu.add_separator()
+        menu.add_command(label="Close xs",
+                         command=self.root.destroy)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     # ---------- speech bubble ----------
 
@@ -500,59 +651,47 @@ class CatUI:
         self._bubble_job = self.root.after(
             seconds * 1000, bubble.destroy)
 
-    # ---------- bubble with quick buttons (greeting) ----------
+    # ---------- voice choices (greeting, no buttons) ----------
 
     def show_choices(self, text, choices, seconds=90):
-        """Bubble + buttons. choices = [(label, callback), ...].
+        """Bubble only; Isaac answers by voice (or wake word).
 
-        Thread-safe. Picking a button closes the bubble and
-        runs its callback; ignoring it lets it fade away.
-        Wave pose: this is the startup greeting.
+        choices = [(label, callback), ...]. handle_choice_text
+        matches a spoken/typed answer to a label. Wave pose:
+        this is the startup greeting.
         """
+        self._choices = list(choices)
         self.set_pose("wave", seconds=12)
         self.set_speaking(9)
-        self.root.after(0, lambda: self._show_choices(
-            text, choices, seconds))
+        hint = "Say: " + " / ".join(
+            label for label, _ in self._choices)
+        self.root.after(0, lambda: self._show_reply(
+            text + "\n" + hint, seconds))
 
-    def _show_choices(self, text, choices, seconds):
-        if getattr(self, "_bubble", None):
-            try:
-                self._bubble.destroy()
-            except tk.TclError:
-                pass
-        if self._bubble_job:
-            self.root.after_cancel(self._bubble_job)
+    def handle_choice_text(self, text):
+        """Match 'anime'/'arc raiders'/'neither' to a choice.
 
-        bubble = tk.Toplevel(self.root)
-        bubble.overrideredirect(True)
-        bubble.attributes("-topmost", True)
-        frame = tk.Frame(bubble, bg="white", relief="solid",
-                         borderwidth=1)
-        frame.pack()
-        tk.Label(frame, text=text, wraplength=280, justify="left",
-                 bg="white", fg="#222222", font=("Segoe UI", 11),
-                 padx=12, pady=8).pack()
-        row = tk.Frame(frame, bg="white")
-        row.pack(pady=(0, 8))
-
-        def pick(callback):
-            bubble.destroy()
-            if getattr(self, "_bubble", None) is bubble:
-                self._bubble = None
-            if callback:
-                callback()
-
-        for label, callback in choices:
-            tk.Button(row, text=label, font=("Segoe UI", 10),
-                      command=lambda cb=callback: pick(cb)).pack(
-                          side="left", padx=4)
-        bubble.update_idletasks()
-        x = self.root.winfo_x() + CAT_SIZE // 2 - bubble.winfo_width() // 2
-        y = self.root.winfo_y() - bubble.winfo_height() - 8
-        bubble.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        self._bubble = bubble
-        self._bubble_job = self.root.after(
-            seconds * 1000, bubble.destroy)
+        Returns True if a pending choice ran. Clears choices
+        either way once matched; unmatched text falls through
+        to normal conversation.
+        """
+        if not getattr(self, "_choices", None):
+            return False
+        low = " " + (text or "").lower().strip(" .,!?") + " "
+        aliases = {"arc raiders": ("arc", "raiders", "game",
+                                   "play"),
+                   "anime": ("anime", "watch"),
+                   "neither": ("neither", "no", "nothing",
+                               "later")}
+        for label, callback in self._choices:
+            keys = aliases.get(label.lower(), (label.lower(),))
+            if any(f" {k} " in low or low.strip() == k
+                   for k in keys):
+                self._choices = []
+                if callback:
+                    callback()
+                return True
+        return False
 
     # ---------- typing to the cat ----------
 
@@ -567,14 +706,6 @@ class CatUI:
         win.attributes("-topmost", True)
         entry = tk.Entry(win, width=42, font=("Segoe UI", 11))
         entry.pack(side="left", ipady=6, padx=4, pady=4)
-        if self.on_voice:
-            def talk():
-                win.destroy()
-                self._input = None
-                self.show_reply("Listening... talk.", seconds=15)
-                self.on_voice()
-            tk.Button(win, text="🎤", font=("Segoe UI", 11),
-                      command=talk).pack(side="left", padx=2)
         x = self.root.winfo_x() - 60
         y = self.root.winfo_y() + CAT_SIZE + 6
         win.geometry(f"+{max(x, 0)}+{y}")

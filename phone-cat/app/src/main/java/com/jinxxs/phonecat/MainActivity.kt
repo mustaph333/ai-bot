@@ -17,7 +17,8 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -52,8 +53,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         root.addView(label("xs — your blue cat", 26f, Color.WHITE))
         root.addView(label(
-            "Floating cat on your phone. Tap him to chat, drag him anywhere.\n" +
-            "Say \"xs\" with the mic button, or turn on always-listen below.",
+            "Floating cat on your phone, voice only, no buttons.\n" +
+            "Tap him and talk, tap again to stop, drag to move, long-press for settings.",
             15f, Color.rgb(190, 215, 255)
         ))
 
@@ -92,13 +93,61 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             })
         }
 
-        val wakeBox = CheckBox(this).apply {
-            text = "Always listen for \"xs\" (uses more battery — honest warning)"
-            setTextColor(Color.rgb(190, 215, 255))
-            isChecked = Prefs.wakeAlways(this@MainActivity)
-            setOnCheckedChangeListener { _, on -> Prefs.setWakeAlways(this@MainActivity, on) }
+        root.addView(label("How he listens for \"xs\"", 16f, Color.WHITE))
+        val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val modeOptions = listOf(
+            Prefs.ListenMode.TAP_ONLY to
+                "Tap only (recommended — zero idle battery)",
+            Prefs.ListenMode.LOW_BATTERY to
+                "Low-battery always listen for \"xs\" (offline, screen on only, " +
+                "pauses at 25% battery unless charging)",
+            Prefs.ListenMode.ALWAYS to
+                "Always listen for \"xs\" (fastest reaction, most battery)"
+        )
+        val currentMode = Prefs.listenMode(this)
+        for ((mode, text) in modeOptions) {
+            modeGroup.addView(RadioButton(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = mode == currentMode
+                setOnClickListener {
+                    Prefs.setListenMode(this@MainActivity, mode)
+                    // Tell the running cat (if any) to apply the new mode.
+                    sendBroadcast(
+                        Intent(OverlayService.ACTION_WAKE_CHANGED).setPackage(packageName)
+                    )
+                    toast(
+                        when (mode) {
+                            Prefs.ListenMode.TAP_ONLY ->
+                                "Tap-only. Tap him to talk."
+                            Prefs.ListenMode.LOW_BATTERY ->
+                                "Low-battery listen on. Say \"xs\" while the screen is on."
+                            Prefs.ListenMode.ALWAYS ->
+                                "Always-listen on. Tap-to-talk still works."
+                        }
+                    )
+                }
+            })
         }
-        root.addView(wakeBox)
+        root.addView(modeGroup)
+        root.addView(label(
+            "Honest battery note: there is no free magic wake word like " +
+            "\"Hey Google\" — that uses a special chip normal apps cannot. " +
+            "Low-battery mode is the cheap version: offline recognizer (no " +
+            "internet wake-ups; download the English offline voice data in " +
+            "Google Speech Services for it to really stay offline), screen-on " +
+            "only, pauses at 25% battery unless charging, and waits 5-60 " +
+            "seconds between listens after silence/errors — so \"xs\" can " +
+            "take a few seconds to catch, and tapping him is still instant. " +
+            "Why the mic beep / green dot? That is Android's privacy " +
+            "indicator: every time any app opens the microphone, Android " +
+            "shows it (and some phones beep). Any always-listen mode must " +
+            "reopen the mic in a loop to hear \"xs\", so you will see it " +
+            "come back, just much less often in low-battery mode. In both " +
+            "listen modes he pauses while he talks/thinks, after opening " +
+            "an app, and while the screen is off.",
+            13f, Color.GRAY
+        ))
 
         root.addView(label("3) His voice (best English voice picked for you)", 16f, Color.WHITE))
         root.addView(label(
@@ -163,7 +212,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 toast("Allow floating first (step 2).")
             } else {
                 startForegroundService(Intent(this, OverlayService::class.java))
-                toast("xs is out. Tap him to chat.")
+                toast("xs is out. Tap him and talk.")
                 moveTaskToBack(true)
             }
         })
@@ -173,7 +222,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
 
         root.addView(label(
-            "Notes he remembers: type \"remember: ...\" in chat.\n" +
+            "Notes he remembers: say \"remember ...\" to him.\n" +
             "He never asks for passwords, keys in chat, cards or seed words.",
             13f, Color.GRAY
         ))

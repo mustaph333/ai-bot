@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v2.8.1 — your own free AI agent, like bro
+# Desktop Cat 💙 v2.9.0 — your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -6,9 +6,31 @@ your Yes → act → report → remember.** Short, warm, direct,
 a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 
 ```
-Click the cat → type (or 🎤 talk) → it answers in a bubble.
-Drag it anywhere. Right-click it to close.
+No buttons. Click the cat → talk. Or just say "xs, ...".
+Drag it anywhere. Right-click it for the menu.
 ```
+
+## What's new in v2.9 — Siri-style, voice only ✨
+
+Same as phone xs now: **no visible buttons**. Click the
+cat to talk, or say **"xs, ..."** hands-free. The greeting
+asks anime / ARC Raiders / neither and you **answer by
+voice**. Right-click him for the hidden menu: Talk, Type
+instead, Start with Windows, Settings (config.py), Close.
+
+**Smooth Siri animation:** glowing blue rings pulse around
+the blue cat — gentle breathing idle, expanding rings +
+waveform bars while listening, brighter pulse while
+speaking, rotating shimmer while thinking, dim ring in
+sleep. Animation runs at a smooth ~20fps.
+
+**Low-resource always-listen:** wake word now uses longer
+chunks, longer pauses and backoff while nobody talks
+(`WAKE_LOW_RESOURCE = True` default), so it costs far
+less mic/CPU/network. Still pauses in game mode.
+
+The dry-run **Yes/No safety popup stays** — that's not a
+main button, that's your call before he acts.
 
 ## What's new in v2.8 — exactly the blue cat sheet 💙
 
@@ -216,7 +238,7 @@ backup of every replaced file, then bubbles
 ```
 pip install pyautogui                    :: click / type / keys (after your Yes)
 pip install pyttsx3                      :: offline voice fallback (no internet)
-pip install SpeechRecognition pyaudio    :: talk to the cat with the 🎤 button
+pip install SpeechRecognition pyaudio    :: talk to the cat / wake word "xs"
 ```
 
 ### Voice (nice + free, on by default)
@@ -277,7 +299,7 @@ optional libraries never crash it — that feature just says so.
 | File | What it is |
 |---|---|
 | `main.py` | Start: `python main.py` — wires it all, dry-run gate |
-| `cat_ui.py` | Floating black hole (or cat) + bubble + plan popup (tkinter) |
+| `cat_ui.py` | Floating blue cat + Siri rings + bubble + plan popup (tkinter) |
 | `brain.py` | Gemini brain + bro personality + vision prompts |
 | `actions.py` | Safe hands, risk classification, dry-run plans |
 | `memory.py` | Learning: facts/preferences/notes/commands/reminders |
@@ -285,8 +307,8 @@ optional libraries never crash it — that feature just says so.
 | `router.py` | Instant local commands, no brain needed |
 | `voice.py` | Ears (SpeechRecognition, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
 | `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
-| `startup.py` | Welcome greeting buttons + start-with-Windows |
-| `tests.py` | `python tests.py` — 65 checks, no GUI/Gemini needed |
+| `startup.py` | Welcome greeting (voice answer) + start-with-Windows |
+| `tests.py` | `python tests.py` — 77 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
 
@@ -297,7 +319,8 @@ optional libraries never crash it — that feature just says so.
 - Free Gemini has daily limits; if it stops answering, wait
   or make a second key. Later: Groq (fast) or local Ollama
   on your RTX 2060 — the brain is swappable.
-- Ctrl+Space works only while the cat is focused; clicking
-  always works. No wake word yet.
+- Ctrl+Space (type) works only while the cat is focused;
+  clicking to talk always works. Wake word needs the mic
+  install above.
 - MCP server mode (Claude/Codex driving the cat) is the
   next step, after dry-run + vision prove themselves.

@@ -79,15 +79,16 @@ WATCH_REMINDERS = True
 # Startup greeting: True = when the cat starts it says
 # "Welcome back, Isaac. How is your day? Want to watch
 # anime, or play ARC Raiders?" (bubble + voice) with
-# Anime / ARC Raiders / Neither buttons. False = quiet.
+# Answer by voice: "anime" / "ARC Raiders" / "neither"
+# (no buttons since v2.9). False = quiet.
 GREETING = True
 
-# Your anime site name. The Anime button searches the web
+# Your anime site name. Saying "anime" searches the web
 # for this name - the cat never invents a URL.
 ANIME_SITE = "animenana"
 
 # Optional: paste the real site address here (copy it from
-# your browser) and the Anime button opens it directly.
+# your browser) and saying "anime" opens it directly.
 # "" = search for ANIME_SITE instead.
 ANIME_SITE_URL = ""
 
@@ -104,6 +105,12 @@ START_WITH_WINDOWS = False
 # The listener pauses itself while game mode is on.
 WAKE_ENABLED = True
 WAKE_WORD = "xs"
+
+# Low-resource wake (v2.9): longer listen chunks + pauses
+# and backoff while nobody talks, so always-listening
+# costs far less mic/CPU/network. Still pauses in game
+# mode. False = classic fast 2s chunks.
+WAKE_LOW_RESOURCE = True
 
 # Game mode: True = cat detects ARC Raiders running and
 # goes silent + light: reminders/tips/greeting are held
@@ -127,3 +134,11 @@ BRIEFING = True
 # "blackhole" = black hole in the universe.
 # "cat" = orange cat. Behaviour is identical for all three.
 CHARACTER = "bluecat"
+
+# --- v2.9 settings ---
+# Siri-style, voice only: no visible buttons. Click the
+# cat to talk, say "xs ..." hands-free, right-click for
+# the menu (talk / type / start with Windows / settings /
+# close). Glowing blue rings pulse around him (waveform
+# listening, pulse speaking, shimmer thinking, dim sleep).
+# The dry-run Yes/No safety popup always stays.

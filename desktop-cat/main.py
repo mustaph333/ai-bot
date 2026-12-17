@@ -55,6 +55,7 @@ ANIME_SITE_URL = getattr(config, "ANIME_SITE_URL", "")
 START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", False)
 WAKE_WORD = getattr(config, "WAKE_WORD", "xs") or "xs"
 WAKE_ENABLED = getattr(config, "WAKE_ENABLED", True)
+WAKE_LOW_RESOURCE = getattr(config, "WAKE_LOW_RESOURCE", True)
 GAME_MODE = getattr(config, "GAME_MODE", True)
 BRIEFING = getattr(config, "BRIEFING", True)
 CHARACTER = getattr(config, "CHARACTER", "bluecat") or "bluecat"
@@ -74,7 +75,13 @@ class DesktopCat:
             character=CHARACTER,
             # Sleep pose while game mode holds him silent.
             sleeping_fn=lambda: bool(
-                getattr(getattr(self, "game", None), "active", False)))
+                getattr(getattr(self, "game", None), "active", False)),
+            menu_actions={
+                "start_with_windows": lambda: self._menu_startup(True),
+                "stop_starting_with_windows":
+                    lambda: self._menu_startup(False),
+                "settings": self._open_settings,
+            })
         self.callbacks = {
             "set_reminder": self.schedule_reminder,
             "list_reminders": self.memory.upcoming_reminders,
@@ -89,11 +96,42 @@ class DesktopCat:
             enabled=GAME_MODE, on_exit=self._game_exited)
         self.wake_listener = wake.WakeListener(
             on_command=self.handle_message,
-            on_wake=lambda: self.ui.show_reply(
-                "Yes, Isaac?", seconds=5),
+            on_wake=self._woke,
             wake_word=WAKE_WORD, enabled=WAKE_ENABLED,
+            low_resource=WAKE_LOW_RESOURCE,
             paused_fn=lambda: self.game.active)
         self._restore_reminders()
+
+    # ---------- right-click menu / wake state ----------
+
+    def _woke(self):
+        self.ui.set_listening(True)
+        self.ui.show_reply("Yes, Isaac?", seconds=5)
+
+    def _menu_startup(self, install):
+        fn = (startup.install_startup if install
+              else startup.remove_startup)
+        _ok, msg = fn()
+        self._say(msg)
+
+    def _open_settings(self):
+        import subprocess
+        import sys
+        here = os.path.dirname(os.path.abspath(__file__))
+        target = os.path.join(here, "config.py")
+        if not os.path.exists(target):
+            target = os.path.join(here, "config.example.py")
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(target)  # noqa: S606 - his own config
+            else:
+                subprocess.Popen(["xdg-open", target])
+            self.ui.show_reply(
+                "Settings open. Edit, save, restart me.",
+                seconds=10)
+        except Exception:
+            self.ui.show_reply(
+                f"Settings file: {target}", seconds=15)
 
     # ---------- clipboard (via tkinter, thread-safe enough) ----------
 
@@ -199,18 +237,26 @@ class DesktopCat:
 
     def handle_voice(self):
         def listen_and_think():
-            text = voice.listen()
+            try:
+                text = voice.listen()
+            finally:
+                self.ui.set_listening(False)
             if text:
                 self.ui.show_reply(f"You said: {text}", seconds=6)
                 self._think_wrapped(text)
             else:
                 self.ui.show_reply(
                     "Heard nothing. Mic on? SpeechRecognition + "
-                    "pyaudio installed? Typing still works.")
+                    "pyaudio installed? Right-click me to type.")
         threading.Thread(target=listen_and_think, daemon=True).start()
 
     def _think(self, text):
+        self.ui.set_listening(False)
         self.memory.add_history("Isaac", text)
+        # Greeting answer by voice ("anime"/"ARC Raiders"/
+        # "neither") - no buttons since v2.9.
+        if self.ui.handle_choice_text(text):
+            return
 
         # 1) Learned command? Instant, still through the plan gate.
         learned = self.memory.find_command(text)
@@ -368,7 +414,9 @@ class DesktopCat:
     # ---------- startup greeting (v2.4) ----------
 
     def _greet(self):
-        """Bubble + voice, exactly Isaac's words, 3 buttons.
+        """Bubble + voice, exactly Isaac's words, no buttons.
+        Isaac answers by voice; choices stay pending for the
+        wake word too.
         Once per session: an auto-update restart inherits the
         env flag and stays quiet."""
         if startup.already_greeted():
@@ -385,6 +433,20 @@ class DesktopCat:
         ])
         voice.speak(startup.GREETING_TEXT, enabled=VOICE_OUT,
                     voice_name=VOICE_NAME)
+        # Listen once for the spoken answer (if mic exists).
+        if voice.voice_input_available():
+            threading.Timer(4.5, self._listen_greeting_answer).start()
+
+    def _listen_greeting_answer(self):
+        if not self.ui._choices or self.game.active:
+            return
+        self.ui.set_listening(True)
+        try:
+            text = voice.listen(timeout=8, phrase_limit=6)
+        finally:
+            self.ui.set_listening(False)
+        if text and not self.ui.handle_choice_text(text):
+            self._think_wrapped(text)
 
     def _greeting_anime(self):
         target = ANIME_SITE_URL.strip() or f"search: {ANIME_SITE}"
