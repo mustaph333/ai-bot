@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="xs_accessibility_description">Lets xs tap, type, scroll and read the screen when you ask by voice — for example "open WhatsApp", "tap Chats", "send WhatsApp to a friend saying hello". He always asks before sending, deleting, paying or installing, and never reads or types passwords. Screen text stays on this phone.</string>
+    <string name="xs_accessibility_description">Lets xs tap, type, scroll and read the screen when you ask by voice — for example "open WhatsApp", "tap Chats", "send WhatsApp to a friend saying hello". He always asks before sending, deleting, paying or installing, and never reads or types passwords. "Read screen" stays on this phone; only when you say "explain this screen" does he send masked screen text (and a screenshot on Android 11+) to Gemini, never with a password field showing.</string>
     <string name="xs_accessibility_label">xs phone control</string>
+    <string name="xs_notification_label">xs messages</string>
 </resources>

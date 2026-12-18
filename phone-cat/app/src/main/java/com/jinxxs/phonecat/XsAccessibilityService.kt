@@ -4,11 +4,14 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
+import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Locale
 
@@ -22,7 +25,11 @@ import java.util.Locale
  * Privacy rules, enforced here:
  *  - Screen text is read on the phone only. Nothing in this file
  *    sends screen content anywhere; "read screen" is answered
- *    locally by OverlayService, never via Gemini by default.
+ *    locally by OverlayService. The one exception is his own
+ *    "explain this screen" eyes command: OverlayService then
+ *    sends masked text (and, Android 11+, an in-memory
+ *    screenshot) to Gemini — never when a password field is
+ *    on screen, and settings can switch it off.
  *  - Password fields are never read and never typed into.
  *  - Dangerous taps (send/delete/pay/install…) are confirmed by
  *    OverlayService before this service is asked to tap.
@@ -235,6 +242,60 @@ class XsAccessibilityService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
             .build()
         return dispatchGesture(gesture, null, null)
+    }
+
+    /** True when any visible password field is on screen.
+     *  Screen vision refuses screenshots then — dots or a
+     *  shown password must never reach Gemini. */
+    fun hasPasswordField(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, nodes)
+        return nodes.any { it.isPassword && it.isVisibleToUser }
+    }
+
+    /**
+     * Screenshot for "explain this screen" eyes. Android 11+
+     * (API 30) accessibility takeScreenshot only — Isaac's S9
+     * on Android 10 gets null and OverlayService falls back to
+     * masked screen text. The bitmap lives in memory only,
+     * never written to a file. Callback on a background thread.
+     */
+    fun takeScreenshotBitmap(onDone: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            onDone(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                { runnable -> Thread(runnable).start() },
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        var bitmap: Bitmap? = null
+                        try {
+                            val buffer = result.hardwareBuffer
+                            val wrapped = Bitmap.wrapHardwareBuffer(
+                                buffer, result.colorSpace
+                            )
+                            bitmap = wrapped?.copy(
+                                Bitmap.Config.ARGB_8888, false
+                            )
+                            buffer.close()
+                        } catch (_: Exception) {
+                            bitmap = null
+                        }
+                        onDone(bitmap)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onDone(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            onDone(null)
+        }
     }
 
     fun pressBack(): Boolean =

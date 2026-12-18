@@ -13,6 +13,32 @@
          settings ("Alarms and reminders"); without it reminders
          still fire, possibly minutes late in deep sleep. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Jarvis location reminders: coarse area only, home
+         transition check on the phone, never uploaded. Isaac
+         grants it in settings; without it xs says so honestly. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Jarvis call helper: answer/reject a ringing call by
+         voice. Isaac grants it in settings; caller names come
+         from the call notification he already enabled. -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- Jarvis wave 2: screen-time report + anti-scroll nudge.
+         Special access Isaac grants in Android settings
+         ("Usage access"); without it xs says so honestly. -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions"
+        xmlns:tools="http://schemas.android.com/tools" />
+    <!-- Jarvis wave 2: brightness by voice. Special access
+         Isaac grants in settings ("Modify system settings"). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Jarvis wave 2: flashlight by voice. -->
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <!-- Find-my-phone ring vibrates too. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Eyes use the SYSTEM camera app (Isaac taps the shutter),
+         so no CAMERA permission is requested. -->
+    <uses-feature android:name="android.hardware.camera"
+        android:required="false" />
 
     <!-- Package visibility (Android 11+): let xs see launcher apps so
          "open <app>" can find them by name, plus dialer/browser/search. -->
@@ -30,6 +56,10 @@
         <intent>
             <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
         </intent>
+        <!-- System camera capture for eyes ("what is this"). -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -40,8 +70,12 @@
         </intent>
     </queries>
 
+    <!-- Cleartext is only for the PC link: desktop xs listens
+         on Isaac's own home network (http://192.168.x.x). All
+         internet feeds and Gemini stay https. -->
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:icon="@drawable/pose_idle"
         android:label="xs phone cat"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -80,6 +114,39 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/xs_accessibility_service" />
         </service>
+
+        <!-- Notification awareness: Isaac turns on notification
+             access once; xs announces new WhatsApp/Instagram
+             (toggle: Messenger/Telegram) messages and asks
+             reply/open/ignore. Text stays on the phone, codes
+             are masked, replies need his spoken yes. -->
+        <service
+            android:name=".XsNotificationListener"
+            android:exported="true"
+            android:label="@string/xs_notification_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Eyes camera capture: translucent, opens the system
+             camera, sends the photo once to Gemini vision,
+             deletes the temp file, answers through the cat. -->
+        <activity
+            android:name=".CaptureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Lets the system camera write the eyes photo into
+             app-private cache only (cacheDir/eyes/photo-*.jpg). -->
+        <provider
+            android:name=".EyesFileProvider"
+            android:authorities="com.jinxxs.phonecat.eyes"
+            android:exported="true"
+            android:grantUriPermissions="true" />
 
         <!-- Timers/reminders fire here: notification + voice. -->
         <receiver

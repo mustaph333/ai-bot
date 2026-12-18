@@ -88,12 +88,13 @@ object PhoneControl {
                 }
             }
 
-        // Read screen.
+        // Read screen (local only). "read this" / "what do you
+        // see" are camera eyes and "what is on my screen" is
+        // screen vision — both live in Eyes.parse, checked first.
         if (t in setOf(
                 "read screen", "read the screen", "what is on screen",
-                "whats on screen", "what's on screen", "read this",
-                "read this screen", "what do you see",
-                "what is on my screen", "read my screen"
+                "whats on screen", "what's on screen",
+                "read this screen", "read my screen"
             ) || t.startsWith("read the screen")
         ) return Command.ReadScreen
 

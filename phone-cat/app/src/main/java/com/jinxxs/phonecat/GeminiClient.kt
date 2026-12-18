@@ -41,7 +41,9 @@ object GeminiClient {
         question to check instead of guessing. If he gave a command
         you cannot do, say so plainly and name what you CAN do
         (open apps, call dialer, search, weather, timer, reminder,
-        battery, time, notes) — never pretend, never chat around it.
+        battery, time, notes, look with the camera, read or
+        translate a photo, explain the screen) — never pretend,
+        never chat around it.
         Use the recent conversation only to resolve follow-ups
         ("and tomorrow?", "what about him?").
         Spoken replies: English only (his voice has no Arabic).
@@ -169,6 +171,27 @@ object GeminiClient {
         return answer ?: error ?: "Gemini error. Try again in a bit."
     }
 
+
+    /**
+     * Eyes: ask Gemini about an image (camera photo or screen
+     * screenshot, base64 JPEG) or, with [imageBase64] null,
+     * about masked screen text carried in [prompt]. Same model
+     * chain + exact Google errors as chat. Background thread
+     * only. The image is sent once to Google with Isaac's key
+     * and never stored by xs.
+     */
+    fun vision(
+        apiKey: String, prompt: String, imageBase64: String?
+    ): String {
+        if (apiKey.isBlank()) {
+            return "I need your free Gemini key first, Isaac. " +
+                "Open the xs app and paste it in settings, " +
+                "then my eyes work."
+        }
+        val (answer, error) = generate(apiKey, prompt, imageBase64)
+        return answer ?: error ?: "Gemini error. Try again in a bit."
+    }
+
     /**
      * Learning pass after an exchange: pull durable facts,
      * preferences, routines and corrections about Isaac.
@@ -226,10 +249,20 @@ object GeminiClient {
 
     /** One generateContent call across the model chain.
      *  Returns (answer, null) or (null, spoken error). */
-    private fun generate(apiKey: String, prompt: String): Pair<String?, String?> {
+    private fun generate(
+        apiKey: String, prompt: String, imageBase64: String? = null
+    ): Pair<String?, String?> {
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (!imageBase64.isNullOrBlank()) {
+            parts.put(JSONObject().put(
+                "inline_data", JSONObject()
+                    .put("mime_type", "image/jpeg")
+                    .put("data", imageBase64)
+            ))
+        }
         val body = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                put("parts", parts)
             }))
         }.toString()
 

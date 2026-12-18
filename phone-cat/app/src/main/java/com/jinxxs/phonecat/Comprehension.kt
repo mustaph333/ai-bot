@@ -30,7 +30,7 @@ object Comprehension {
         STOP, OPEN_APP, CALL, SEARCH, WEATHER, TIMER, REMINDER,
         ALARM, BATTERY, TIME, DATE, MEMORY, NOTES, SLEEP,
         GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT,
-        PHONE_CONTROL
+        PHONE_CONTROL, NOTIFICATION, EYES, JARVIS, JARVIS2
     }
 
     /** What to do with a heard phrase. */
@@ -77,6 +77,9 @@ object Comprehension {
         "remainder" to "reminder", "reminders" to "reminders",
         "time her" to "timer", "timers" to "timers",
         "whether" to "weather", "wether" to "weather",
+        "pomo doro" to "pomodoro", "flash light" to "flashlight",
+        "s o s" to "sos", "mug rib" to "maghrib",
+        "prayer thyme" to "prayer time",
         "batterie" to "battery", "batery" to "battery",
         "open up" to "open", "opened" to "open",
         "wake me up at" to "wake me at",
@@ -85,7 +88,18 @@ object Comprehension {
         "remember that" to "remember",
         "search for" to "search", "google for" to "search",
         "call me" to "call", // "call me X" mishear of "call X" is rare; keep? no-op guard below
-        "my notes" to "my notes", "my note" to "my notes"
+        "my notes" to "my notes", "my note" to "my notes",
+        // eyes
+        "what do u see" to "what do you see",
+        "look at dis" to "look at this",
+        "reed this" to "read this",
+        "explain dis screen" to "explain this screen",
+        // jarvis
+        "breifing" to "briefing", "morning breifing" to "morning briefing",
+        "madrid" to "madrid", "real madrid score" to "madrid score",
+        "german drill" to "german drill", "jerman" to "german",
+        "subscribtions" to "subscriptions",
+        "video ideea" to "video idea"
     ).filter { it.first != it.second && it.first != "call me" }
 
     private fun loadLearned(ctx: Context): JSONObject {
@@ -146,7 +160,8 @@ object Comprehension {
         "google", "set", "remind", "timer", "alarm", "play",
         "watch", "remember", "forget", "cancel", "sleep",
         "wake", "show", "find", "send", "message", "text",
-        "tap", "click", "press", "type", "write", "scroll", "swipe"
+        "tap", "click", "press", "type", "write", "scroll", "swipe",
+        "look", "read", "translate"
     )
     private val GREETINGS = setOf(
         "hi", "hello", "hey", "salam", "salaam", "good morning",
@@ -165,8 +180,42 @@ object Comprehension {
         if (t in setOf("stop", "stop talking", "be quiet", "quiet",
                 "shut up", "stop it", "enough", "cancel that")
         ) return Intent.STOP
+        // Jarvis pack: briefing/routines, translate/German,
+        // money guard, call helper, location, video, PC link,
+        // news/football. Before greetings so "good night" is
+        // the routine, and before eyes/brain so none of these
+        // commands become chat. Parser excludes questions and
+        // "translate this" (camera eyes).
+        // Jarvis wave 2: prayer/focus/money diary/shopping/
+        // cooking/health/mood/tutor/journal/people/system/
+        // find-phone/SOS/outfit. Before wave 1 so "stop
+        // interview" / "next step" land here, never chat.
+        if (Jarvis2.parse(t) != null) return Intent.JARVIS2
+        if (Jarvis.parse(t) != null) return Intent.JARVIS
         if (t in GREETINGS) return Intent.GREETING
         if (t == "sleep" || t == "go to sleep") return Intent.SLEEP
+
+        // Notification answers. In notification context (xs just
+        // asked "Reply, open, or ignore?") short answers count;
+        // "reply …" / "ignore" / "snooze" count anywhere so the
+        // phrase is never answered as random chat.
+        if (lastTopic == "notification" && t in setOf(
+                "reply", "open", "open it", "ignore", "snooze",
+                "later", "dismiss", "yes open", "open chat",
+                "open the chat", "read it", "show me"
+            )
+        ) return Intent.NOTIFICATION
+        if (Regex("""^reply\b.*""").matches(t) ||
+            t in setOf("ignore it", "ignore that", "snooze it",
+                "snooze notifications", "mute notifications")
+        ) return Intent.NOTIFICATION
+
+        // Eyes: camera ("what is this", "look at this", "read
+        // this", "translate this") + screen vision ("explain
+        // this screen"). Before phone control so "read this"
+        // is the camera, and before questions so "what is
+        // this" is not chat. "read screen" stays local control.
+        if (Eyes.parse(t) != null) return Intent.EYES
 
         // Phone control (accessibility): tap/type/scroll/back/
         // home/recents/read screen/open-then-tap/WhatsApp send.

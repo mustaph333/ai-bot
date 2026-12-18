@@ -44,9 +44,10 @@ long-press for settings.
   Recent conversation is kept for follow-ups ("and tomorrow?",
   "what about him?"). **Honest limit: he is Gemini + memory/skills,
   not literally bro** — no access to bro's chats, accounts, files or
-  tools, and no system-wide phone control like real Siri (he cannot
-  read your messages, change system settings, or control other apps
-  beyond opening them).
+  tools. Phone control + message alerts (below) work only if you
+  switch those Android permissions on, and only on your voice
+  commands / new-message announcements — still not system-wide
+  Siri control.
 - **Free-talk human mode (default for chat/questions):** talk to
   him like a person — natural replies of 2-5 sentences with light
   humour and emotion, opinions said plainly, small talk, stories
@@ -76,6 +77,26 @@ long-press for settings.
   200"), unit conversion ("10 kilometers in miles", "30 celsius in
   fahrenheit"). **"stop" interrupts him mid-speech.**
 
+- **Eyes — camera + screen vision (Jarvis):** say **"what is
+  this"**, **"look at this"** (add "and tell me the price" for a
+  specific question), **"read this"** (OCR — reads the text in
+  the photo out loud) or **"translate this"** / "translate this
+  to french" and the **system camera** opens — you frame and tap
+  the shutter (no camera permission for xs), Gemini vision (your
+  key, same model chain) looks and he answers out loud. The
+  photo lives in app-private cache only, is sent once, then
+  **deleted** — never gallery, never learned. Say **"explain
+  this screen"** / "what is on my screen" and he explains the
+  current screen: masked accessibility text plus, on **Android
+  11+**, an in-memory screenshot (never a file). Isaac's S9 on
+  Android 10 has no accessibility screenshot, so there it is
+  **text-only** and he says so when unclear. Password fields are
+  never read, and if one is on screen **no screenshot is taken
+  at all**; codes/keys/long numbers are masked before anything
+  is sent, and the prompt forbids repeating a visible secret.
+  "Read screen" is unchanged: local only, nothing sent. Settings
+  → **Eyes** has camera/screen/screenshot toggles (all on by
+  default, command-only) and **Test eyes — take a photo**.
 - **Comprehension (no random replies):** every heard phrase goes
   through an intent router before the brain — open app, call,
   search, weather, timer, reminder, alarm, battery, time, date,
@@ -216,9 +237,45 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `scroll down` / `scroll up` | Scrolls the screen. |
 | `back` / `home` / `recent apps` | Phone navigation buttons by voice. |
 | `read screen` | Reads visible screen text out loud, **locally** — screen text stays on the phone and is not sent to Gemini. Password fields are never read. |
+| `what is this` / `look at this` | **Eyes:** opens the system camera; you take the photo, Gemini vision (your key) describes it out loud, temp photo deleted. `look at this and tell me the price` answers your exact question. |
+| `read this` | **Eyes OCR:** camera photo, reads the text in it out loud. Codes/cards/passwords in the photo are never spoken. |
+| `translate this` / `translate this to french` | **Eyes:** camera photo, translates the text and speaks it (English by default). |
+| `explain this screen` / `what is on my screen` | **Screen eyes** (needs phone control on): explains the current screen from masked text + in-memory screenshot on Android 11+ (S9/Android 10: text-only). No screenshot when a password field is showing; codes/long numbers masked before sending. |
 | `open WhatsApp and tap Chats` | Opens the app, waits, then taps. |
 | `send WhatsApp to <name> saying <message>` | Opens WhatsApp, finds the chat (list or search), types the message, then **asks your yes before sending**. Any failed step stops honestly — nothing is sent blind. `stop`/`no` cancels. |
 | `turn on phone control` | Opens Android Accessibility settings with the steps. |
+| *(new message arrives)* | **Message alerts** (turn on once, below): he announces "New WhatsApp from …: … What do you want to do? Reply, open, or ignore?" Instagram reels too ("New Instagram reel from … Open it, or ignore?"). Answer `reply` then your words, or `reply <words>` — he asks your yes before sending (inline notification reply first, phone-control typing as fallback). `open` opens that chat/post, `ignore` drops it, `snooze` quiets alerts 30 minutes. Quiet while he is speaking, on a call, or screen off; duplicates and summaries are not announced. |
+| `briefing` / `i am awake` | **Jarvis briefing:** date/time, Tangier weather, today's reminders, anime drop today, battery, tracked subscriptions, German phrase of the day, top headline. First unlock of the morning says it once a day by itself. |
+| `good night` / `good night wake me at 7 am` | **Routine:** tomorrow's reminders, asks alarm time (or uses the one you said, clock app — you tap save), then sleeps listening until morning. Tap wakes him. |
+| `game mode on` / `game mode off` | **Routine:** quiet while you play — no message announcements held back until you switch it off. Commands still work. |
+| `translate hello to french` | **Translation:** speaks only the translation (French/German/Arabic/English/Spanish/Darija…). `translate mode german` = everything you say comes back in German until `stop translating`. Needs Gemini key. |
+| `german phrase` / `german drill` | **German tutor:** B1 phrase of the day with meaning; drill says it and waits for you to repeat, then scores the attempt (recognizer hears English, so be forgiving — caption shows exact spelling). |
+| `should I buy shoes for 300 dirham` | **Money guard:** honest buy/wait/skip verdict for Morocco prices, checks tracked subscriptions, warns about delivery/subscription traps. Never tells you to pay blindly. |
+| `add subscription netflix 45 dirham` | Tracks a subscription on the phone. `my subscriptions` lists them, `remove subscription netflix` drops one. He names them in the briefing and before buy advice. |
+| `price check headphones` | Opens a Morocco price search (Avito/Jumia first). |
+| *(phone rings)* | **Call helper:** announces "Call from X — answer, or reject?" (needs message alerts on for the caller name + **Allow answering calls** in settings). Say `answer` / `reject`. Missed calls are announced; `call back` asks your yes, then opens the dialer — he never places the call himself. |
+| `remind me when I get home to <thing>` | **Location reminder** (coarse area only, checked on the phone, never uploaded): needs **Allow location** in settings + say `set home here` once at home. `remind me when I leave home to ...` works too. Without permission/home he says so honestly instead of pretending. |
+| `video hook for <topic>` | **Video helper (JINX XS):** triple-hook opening in Modern Standard Arabic. Also `video idea for ...`, `title for ...`, `keywords for ...` — answers are saved to notes. Needs Gemini key. |
+| `pc open chrome` | **PC link:** sends the command to desktop xs on your home Wi-Fi (`POST http://<pc-ip>:8765/command`). Type the PC address in settings → Jarvis. If the PC does not answer, the command **queues on the phone** and sends next time — he never fakes it. `pc queue` lists waiting commands. |
+| `news` / `anime news` / `madrid score` | Free headlines (BBC world RSS / Anime News Network RSS) and Real Madrid last result + next match (TheSportsDB free API). If a feed is down he says so; football falls back to web search — never an invented score. |
+| `prayer times` / `next prayer` / `when is maghrib` | **Prayer (wave 2):** Tangier times from the free Aladhan API (Morocco method), cached for the day. He announces at prayer time when the screen is on (switch in settings). Offline with no cache he says so. |
+| `focus` / `focus 45 minutes` | **Focus Pomodoro:** timer with spoken finish + break nudge. `focus status`, `stop focus`. Anti-scroll: 30+ minutes in Instagram/TikTok/YouTube/etc (15 during focus) earns one nudge per hour — needs usage access. |
+| `screen time` | Today's app usage + top apps (needs **Allow usage access** in settings → Jarvis wave 2; without it he guides you instead of inventing numbers). |
+| `I spent 50 dirham on food` | **Money diary:** logs it on the phone. `money diary` = weekly total + recent entries, `undo spending` removes the last one. |
+| `add milk to shopping list` | **Shopping list:** `shopping list` reads it, `remove milk from shopping list`, `clear shopping list` (asks your yes). |
+| `cook chicken tagine` / `next step` | **Cooking helper:** one step at a time, hands-free, Morocco ingredients. `stop cooking` ends. Needs Gemini key. |
+| `health reminders on` | Water every 2 hours + posture every hour, daytime, screen on only (off by default). `I drank water` resets the water timer. |
+| `workout` / `workout legs` | **Workout coach:** no-equipment plans — arms, legs, core, cardio, stretch. |
+| `mood check` / `I feel tired` | **Mood log:** he asks, you answer, he saves it locally with a kind word. `my mood` = this week. |
+| `quiz me` / `django quiz` | **Code tutor:** one Python/Django question, you answer by voice, he marks it and teaches the answer. `teach me django models` explains simply. |
+| `interview practice` | **Mock interview** for Europe developer jobs: feedback + next question each answer, until `stop interview`. Needs Gemini key. |
+| `journal today was good` | **Journal:** saved on the phone by day. `my journal` reads today, `journal summary` = warm weekly summary (Gemini). |
+| `Ahmed birthday is 12 march` | **People memory:** `birthdays` lists them, `gift idea for Ahmed is a book` saves, `gift ideas for Ahmed` suggests 3 cheap Morocco-findable ideas. |
+| `flashlight on` / `brightness up` / `next song` | **System control:** torch, screen brightness (needs **Allow brightness control** once), music play/pause/next/previous + volume via media keys. |
+| `find my phone` | Rings loud on the alarm stream + vibrates for 60 seconds max. `stop ringing` / `found it` stops and restores volume. |
+| `sos` | **Emergency:** asks your yes, then opens the dialer with your saved SOS number (settings → Jarvis wave 2) — you tap call; he never auto-calls. Morocco: 19 police, 15 ambulance. |
+| `what should I wear` | **Outfit weather:** Tangier temperature/rain/wind turned into jacket-or-t-shirt advice. |
+| `suggestion` | One proactive idea from reminders/shopping/birthdays/spending/mood/German. He also offers one by himself each morning and evening (switch in settings). |
 | `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
 | `command mode` | Back to command-first behaviour. |
 | `stop` | Cuts him off mid-speech; also cancels phone-control confirmations/flows. |
@@ -243,7 +300,11 @@ The APK is built by GitHub Actions, free:
    The key stays in the app's private storage on your phone. Never send it in chat.
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
-4b. **Phone control** (optional, for tap/type inside apps): tap **Turn on phone control** → find **xs phone control** in the Accessibility list (under Installed apps/services) → tap it → switch on → **Allow** → come back; status should say **ON**. This is a powerful Android permission — it can see screen text and tap/type — so xs only acts on your voice commands, captions every action, asks your yes before send/delete/pay/install, refuses passwords, and keeps screen text on the phone (not sent to Gemini). Turn it off anytime in the same Accessibility list.
+4b. **Phone control** (optional, for tap/type inside apps): tap **Turn on phone control** → find **xs phone control** in the Accessibility list (under Installed apps/services) → tap it → switch on → **Allow** → come back; status should say **ON**. This is a powerful Android permission — it can see screen text and tap/type — so xs only acts on your voice commands, captions every action, asks your yes before send/delete/pay/install, refuses passwords, and keeps `read screen` on the phone (only "explain this screen" sends masked text to Gemini — see Eyes). Turn it off anytime in the same Accessibility list.
+4c. **Message alerts** (optional, for WhatsApp/Instagram announcements): tap **Turn on message alerts** → find **xs messages** in the notification-access list → switch on → **Allow** → come back; status should say **ON**. WhatsApp + Instagram are announced by default; tick Messenger/Telegram in settings if you want those too, or untick **Say it out loud** for caption-only. Notification access is a powerful permission — Android lets xs see notification text — so he only watches those apps, keeps text on the phone (never sent to Gemini, never learned), masks OTP/password codes so he never speaks one, and asks your yes before any reply sends. Turn it off anytime in the same notification-access list.
+4d. **Eyes** (optional, on by default): nothing to allow for the camera — he opens the system camera app and you tap the shutter; he just needs your Gemini key (step 1). Screen eyes need **phone control** (4b) on. Settings → **Eyes** → untick camera/screen/screenshot to switch any eye off, or tap **Test eyes — take a photo** to try it. Photos are deleted after looking; screen screenshots (Android 11+) stay in memory only and are never taken over a password field.
+4e. **Jarvis pack** (on by default, each part has a switch in settings → **Jarvis**): briefing/routines, translation + German tutor, money guard, call helper, location reminders, video helper, PC link, news/football. Two parts need a tap: **Allow location** (coarse only, for home reminders — then say `set home here` at home) and **Allow answering calls by voice** (for `answer`/`reject`; caller names come from message alerts, 4c). For the PC link, type your PC's home-Wi-Fi address (PC: `ipconfig`, the 192.168.x.x one) and tap **Save PC address**; desktop xs must run a small listener on port 8765 that accepts `POST /command` with JSON `{"command":"open chrome"}` and answers 200 — until that listener exists on the PC, `pc ...` commands queue honestly on the phone.
+4f. **Jarvis wave 2** (each part has a switch in settings → **Jarvis wave 2**): prayer times, focus/anti-scroll/screen-time, money diary, shopping list, cooking, health reminders (off by default), workout, mood, code tutor + interview, journal, people memory, system control, proactive suggestions. Two optional taps: **Allow usage access** (screen time + anti-scroll; Android lists it under Special access — only app-usage totals are read, on the phone) and **Allow brightness control** (modify system settings). Save an **SOS number** if you want `sos` to prefill the dialer after your yes. Diary/journal/mood/people data never leaves the phone except the journal text you ask him to summarise and cooking/interview/tutor prompts to Gemini with your key.
 5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or
@@ -276,17 +337,52 @@ Stop him anytime: open the app → **Stop floating cat**.
 
 ## Honest limits
 - Debug APK (not Play Store signed) — fine for your own phone.
+- **Jarvis limits, honestly:** translation/video/money advice need
+  your Gemini key and quota. The German drill scores what an
+  English recognizer heard, so it is practice, not an exam.
+  Call answer/reject needs the Android permission and some
+  phones still block it — he says so and you tap instead.
+  Location reminders use coarse area (about 250 m) checked
+  about once a minute while he runs; no GPS tracking, nothing
+  leaves the phone. The PC link only works on the same Wi-Fi
+  with the desktop listener running; otherwise commands queue.
+  News/football are free public feeds — if they are down or
+  stale, he says so instead of inventing.
+- **Jarvis wave 2 limits, honestly:** prayer times come from
+  the free Aladhan API (Morocco calculation) and are cached
+  for the day — check against your mosque if minutes matter;
+  the prayer announce only fires while xs runs with the
+  screen on. Screen time / anti-scroll need Android usage
+  access and are approximate. Brightness needs the
+  modify-system-settings switch. Cooking/interview/tutor/
+  journal-summary/gift ideas use your Gemini key and quota;
+  quiz, workout, diary, shopping, mood and people memory
+  are local. Health reminders are nudges, not medical advice.
+  SOS never auto-calls — dialer opens after your yes, you
+  tap call. Find-my-phone rings only while xs is running.
+
 - **Not real Siri, not literally bro.** The brain is Gemini (your free
   key/quota) + learned memory + a bro-style prompt. No access to
   bro's chats/accounts/files. Phone control (Accessibility, only if
   you switch it on) lets him tap/type/scroll/read the screen on your
   voice command — powerful permission, so: every action captioned,
   your spoken yes required before send/delete/pay/buy/install,
-  passwords never read or typed, screen text answered locally and
-  **not sent to Gemini by default**, `stop` cancels flows. He still
+  passwords never read or typed, `read screen` answered locally
+  and **not sent to Gemini**; only his own "explain this
+  screen" eyes command sends masked screen text (Android 11+:
+  in-memory screenshot, never over a password field), and only
+  his camera commands send a photo, deleted right after.
+  `stop` cancels flows. He still
   cannot do everything: some apps hide their buttons from
   accessibility, banking/password screens stay yours, and a failed
-  WhatsApp step stops instead of guessing. Learning
+  WhatsApp step stops instead of guessing. Message alerts
+  (notification access, only if you switch it on) announce new
+  WhatsApp/Instagram (toggle: Messenger/Telegram) messages and ask
+  reply/open/ignore — text stays on the phone, codes are masked
+  and never spoken, replies need your spoken yes, and he stays
+  quiet while speaking, on a call, or screen off. If an app hides
+  message text in its notifications ("New message"), that is all
+  he can announce. Learning
   extraction can occasionally save something wrong — "forget that"
   and settings → Clear learned memory are the fix. Each brain chat
   plus learning pass spends a little free Gemini quota; local

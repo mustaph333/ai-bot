@@ -215,6 +215,198 @@ object Prefs {
     fun setLastLowBatteryWarn(ctx: Context, value: String) =
         prefs(ctx).edit().putString("low_battery_warn", value).apply()
 
+    // ---- notification awareness (WhatsApp/Instagram/…) ----
+    // Isaac turns on notification access once in Android
+    // settings; these toggles pick which apps xs announces.
+    // WhatsApp + Instagram on by default (what he asked for),
+    // Messenger + Telegram off until he ticks them. Voice
+    // announcements can be switched to caption-only. Snooze is
+    // set by voice ("snooze") for 30 minutes.
+    fun notifVoiceOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_voice_on", true)
+    fun setNotifVoiceOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("notif_voice_on", on).apply()
+    fun notifWhatsApp(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_whatsapp", true)
+    fun setNotifWhatsApp(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("notif_whatsapp", on).apply()
+    fun notifInstagram(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_instagram", true)
+    fun setNotifInstagram(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("notif_instagram", on).apply()
+    fun notifMessenger(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_messenger", false)
+    fun setNotifMessenger(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("notif_messenger", on).apply()
+    fun notifTelegram(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_telegram", false)
+    fun setNotifTelegram(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("notif_telegram", on).apply()
+    fun notifSnoozeUntil(ctx: Context): Long =
+        prefs(ctx).getLong("notif_snooze_until", 0L)
+    fun setNotifSnoozeUntil(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("notif_snooze_until", at).apply()
+
+    // ---- eyes (camera + screen vision; on by default, ----
+    // command-only: camera opens only when Isaac asks, the
+    // photo is deleted after looking, screen text is masked
+    // before Gemini sees it, screenshots are memory-only and
+    // Android 11+; a password field on screen blocks them).
+    fun eyesCameraOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("eyes_camera_on", true)
+    fun setEyesCameraOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("eyes_camera_on", on).apply()
+    fun eyesScreenOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("eyes_screen_on", true)
+    fun setEyesScreenOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("eyes_screen_on", on).apply()
+    fun eyesScreenshotOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("eyes_screenshot_on", true)
+    fun setEyesScreenshotOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("eyes_screenshot_on", on).apply()
+
+    // ---- Jarvis pack (briefing/routines, translate/German,
+    // money guard, call helper, location, video, PC link,
+    // news/football). Each feature has its own toggle, all on
+    // by default; location + call also need Android permissions
+    // Isaac grants in settings. PC IP is typed by Isaac only.
+    fun jarvisBriefing(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_briefing", true)
+    fun setJarvisBriefing(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_briefing", on).apply()
+    fun jarvisRoutines(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_routines", true)
+    fun setJarvisRoutines(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_routines", on).apply()
+    fun jarvisTranslate(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_translate", true)
+    fun setJarvisTranslate(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_translate", on).apply()
+    fun jarvisGerman(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_german", true)
+    fun setJarvisGerman(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_german", on).apply()
+    fun jarvisMoney(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_money", true)
+    fun setJarvisMoney(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_money", on).apply()
+    fun jarvisCall(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_call", true)
+    fun setJarvisCall(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_call", on).apply()
+    fun jarvisLocation(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_location", true)
+    fun setJarvisLocation(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_location", on).apply()
+    fun jarvisVideo(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_video", true)
+    fun setJarvisVideo(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_video", on).apply()
+    fun jarvisPc(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_pc", true)
+    fun setJarvisPc(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_pc", on).apply()
+    fun jarvisNews(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis_news", true)
+    fun setJarvisNews(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis_news", on).apply()
+    fun pcIp(ctx: Context): String =
+        prefs(ctx).getString("pc_ip", "") ?: ""
+    fun setPcIp(ctx: Context, ip: String) =
+        prefs(ctx).edit().putString("pc_ip", ip.trim()).apply()
+    fun pcPort(ctx: Context): Int =
+        prefs(ctx).getInt("pc_port", 8765)
+    fun setPcPort(ctx: Context, port: Int) =
+        prefs(ctx).edit().putInt("pc_port", port).apply()
+    /** Home for location reminders; stored as floats, coarse. */
+    fun homeLat(ctx: Context): Float =
+        prefs(ctx).getFloat("home_lat", 0f)
+    fun homeLon(ctx: Context): Float =
+        prefs(ctx).getFloat("home_lon", 0f)
+    fun hasHome(ctx: Context): Boolean =
+        prefs(ctx).contains("home_lat")
+    fun setHome(ctx: Context, lat: Double, lon: Double) =
+        prefs(ctx).edit()
+            .putFloat("home_lat", lat.toFloat())
+            .putFloat("home_lon", lon.toFloat()).apply()
+    fun gameModeQuiet(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("game_mode_quiet", false)
+    fun setGameModeQuiet(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("game_mode_quiet", on).apply()
+
+    // ---- Jarvis wave 2 (prayer, focus, money diary, shopping,
+    // cooking, health, workout, mood, tutor, journal, people,
+    // system, proactive). Own toggle each; health reminders
+    // default OFF (they speak on a timer), the rest on.
+    // Prayer reminder announces at prayer time when screen on.
+    fun jarvis2Prayer(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_prayer", true)
+    fun setJarvis2Prayer(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_prayer", on).apply()
+    fun jarvis2PrayerReminder(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_prayer_reminder", true)
+    fun setJarvis2PrayerReminder(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("jarvis2_prayer_reminder", on).apply()
+    fun jarvis2Focus(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_focus", true)
+    fun setJarvis2Focus(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_focus", on).apply()
+    fun jarvis2MoneyDiary(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_money_diary", true)
+    fun setJarvis2MoneyDiary(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("jarvis2_money_diary", on).apply()
+    fun jarvis2Shopping(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_shopping", true)
+    fun setJarvis2Shopping(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_shopping", on).apply()
+    fun jarvis2Cooking(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_cooking", true)
+    fun setJarvis2Cooking(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_cooking", on).apply()
+    fun jarvis2Health(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_health", false)
+    fun setJarvis2Health(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_health", on).apply()
+    fun jarvis2Workout(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_workout", true)
+    fun setJarvis2Workout(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_workout", on).apply()
+    fun jarvis2Mood(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_mood", true)
+    fun setJarvis2Mood(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_mood", on).apply()
+    fun jarvis2Tutor(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_tutor", true)
+    fun setJarvis2Tutor(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_tutor", on).apply()
+    fun jarvis2Journal(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_journal", true)
+    fun setJarvis2Journal(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_journal", on).apply()
+    fun jarvis2People(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_people", true)
+    fun setJarvis2People(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_people", on).apply()
+    fun jarvis2System(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_system", true)
+    fun setJarvis2System(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("jarvis2_system", on).apply()
+    fun jarvis2Proactive(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("jarvis2_proactive", true)
+    fun setJarvis2Proactive(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("jarvis2_proactive", on).apply()
+    /** SOS contact number, typed by Isaac in settings only.
+     *  SOS opens the dialer prefilled after his spoken yes;
+     *  xs never auto-calls. */
+    fun sosNumber(ctx: Context): String =
+        prefs(ctx).getString("sos_number", "") ?: ""
+    fun setSosNumber(ctx: Context, number: String) =
+        prefs(ctx).edit()
+            .putString("sos_number", number.trim()).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

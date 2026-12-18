@@ -40,6 +40,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voiceTouched = false
     private var wakeStatus: TextView? = null
     private var controlStatus: TextView? = null
+    private var notifStatus: TextView? = null
+    private var eyesStatus: TextView? = null
+    private var jarvisStatus: TextView? = null
+    private var jarvis2Status: TextView? = null
     private var voiceStatus: TextView? = null
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
@@ -116,8 +120,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "\"back\", \"read screen\", \"send WhatsApp to a friend " +
             "saying hello\". He always asks your yes before " +
             "sending, deleting, paying or installing, and never " +
-            "reads or types passwords. Screen text stays on this " +
-            "phone — it is not sent to Gemini.",
+            "reads or types passwords. \"Read screen\" stays on " +
+            "this phone; only \"explain this screen\" (Eyes, " +
+            "below) sends masked text to Gemini.",
             13f, Color.rgb(190, 215, 255)
         ))
         val controlStatusView = label("", 13f, Color.rgb(190, 215, 255))
@@ -142,6 +147,398 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "above should say ON.",
             13f, Color.GRAY
         ))
+
+        root.addView(label(
+            "Messages — he tells you and asks what to do",
+            16f, Color.WHITE))
+        root.addView(label(
+            "Turn on notification access once and xs announces " +
+            "new messages: \"New WhatsApp from … What do you " +
+            "want to do? Reply, open, or ignore?\" Say \"reply\" " +
+            "then your words (he asks your yes before sending), " +
+            "\"open\", \"ignore\", or \"snooze\" for 30 quiet " +
+            "minutes. Instagram reels too: \"New Instagram reel " +
+            "from … Open it, or ignore?\" Message text stays on " +
+            "this phone — never sent to Gemini, never learned. " +
+            "OTP/password codes are masked, never spoken. He " +
+            "stays quiet while speaking, on a call, or screen off.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val notifStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        notifStatus = notifStatusView
+        root.addView(notifStatusView)
+        root.addView(button("Turn on message alerts") {
+            if (XsNotificationListener.isEnabled(this)) {
+                toast("Message alerts already on. He will announce " +
+                    "new WhatsApp/Instagram messages.")
+            } else {
+                toast("Find \"xs messages\", switch it on, tap Allow.")
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                    toast("Open Settings, search notification access, " +
+                        "find xs messages.")
+                }
+            }
+        })
+        root.addView(label(
+            "Steps: tap the button → find \"xs messages\" → " +
+            "switch on → Allow. Then come back here; the status " +
+            "above should say ON. Pick which apps he announces:",
+            13f, Color.GRAY
+        ))
+        fun notifCheck(
+            text: String, checked: Boolean, save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on -> save(on) }
+            })
+        }
+        notifCheck("WhatsApp messages", Prefs.notifWhatsApp(this)) {
+            Prefs.setNotifWhatsApp(this, it)
+        }
+        notifCheck("Instagram messages and reels",
+            Prefs.notifInstagram(this)) {
+            Prefs.setNotifInstagram(this, it)
+        }
+        notifCheck("Messenger messages", Prefs.notifMessenger(this)) {
+            Prefs.setNotifMessenger(this, it)
+        }
+        notifCheck("Telegram messages", Prefs.notifTelegram(this)) {
+            Prefs.setNotifTelegram(this, it)
+        }
+        notifCheck(
+            "Say it out loud (off = caption only)",
+            Prefs.notifVoiceOn(this)
+        ) { Prefs.setNotifVoiceOn(this, it) }
+
+
+        root.addView(label(
+            "Eyes — camera + screen vision",
+            16f, Color.WHITE))
+        root.addView(label(
+            "Say \"what is this\", \"look at this\", \"read this\" " +
+            "or \"translate this\" and the camera opens — you " +
+            "take the photo, xs looks with Gemini (your key) " +
+            "and answers out loud. The photo is deleted right " +
+            "after; it never goes to your gallery and is never " +
+            "learned. Say \"explain this screen\" and he " +
+            "explains the current screen from masked screen " +
+            "text" +
+            (if (Build.VERSION.SDK_INT >= 30)
+                " plus a screenshot kept in memory only"
+            else
+                " (this Android version has no accessibility " +
+                "screenshot, so text only)") +
+            ". Password fields are never read, and if one is " +
+            "on screen he takes no screenshot. Codes and long " +
+            "numbers are hidden before anything is sent.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val eyesStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        eyesStatus = eyesStatusView
+        root.addView(eyesStatusView)
+        fun eyesCheck(
+            text: String, checked: Boolean, save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on ->
+                    save(on)
+                    refreshEyesStatus()
+        refreshJarvisStatus()
+                }
+            })
+        }
+        eyesCheck("Camera eyes — what is this / read / translate",
+            Prefs.eyesCameraOn(this)) {
+            Prefs.setEyesCameraOn(this, it)
+        }
+        eyesCheck("Screen eyes — explain this screen",
+            Prefs.eyesScreenOn(this)) {
+            Prefs.setEyesScreenOn(this, it)
+        }
+        eyesCheck("Screenshot with screen eyes (Android 11+)",
+            Prefs.eyesScreenshotOn(this)) {
+            Prefs.setEyesScreenshotOn(this, it)
+        }
+        root.addView(button("Test eyes — take a photo") {
+            when {
+                !Prefs.eyesCameraOn(this) ->
+                    toast("Camera eyes are off — tick them above first.")
+                Prefs.geminiKey(this).isBlank() ->
+                    toast("Save your Gemini key first (step 1), " +
+                        "then test eyes.")
+                else -> startActivity(
+                    Intent(this, CaptureActivity::class.java)
+                        .putExtra(
+                            CaptureActivity.EXTRA_MODE,
+                            Eyes.Mode.DESCRIBE.name)
+                )
+            }
+        })
+
+
+        root.addView(label(
+            "Jarvis — briefing, translate, money, calls, PC",
+            16f, Color.WHITE))
+        root.addView(label(
+            "Say \"briefing\", \"good night\", \"game mode on\", " +
+            "\"translate hello to french\", \"translate mode " +
+            "german\", \"german drill\", \"should I buy shoes " +
+            "for 300 dirham\", \"my subscriptions\", \"price " +
+            "check headphones\", \"answer\" / \"reject\" when " +
+            "the phone rings, \"call back\", \"remind me when " +
+            "I get home to ...\", \"video hook for ...\", " +
+            "\"pc open chrome\", \"news\", \"madrid score\" or " +
+            "\"anime news\". Each part has its own switch.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val jarvisStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        jarvisStatus = jarvisStatusView
+        root.addView(jarvisStatusView)
+        fun jarvisCheck(
+            text: String, checked: Boolean, save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on ->
+                    save(on)
+                    refreshJarvisStatus()
+                }
+            })
+        }
+        jarvisCheck("Morning briefing (first unlock + \"briefing\")",
+            Prefs.jarvisBriefing(this)) {
+            Prefs.setJarvisBriefing(this, it)
+        }
+        jarvisCheck("Routines — good night / game mode / wake up",
+            Prefs.jarvisRoutines(this)) {
+            Prefs.setJarvisRoutines(this, it)
+        }
+        jarvisCheck("Live translation + translate mode",
+            Prefs.jarvisTranslate(this)) {
+            Prefs.setJarvisTranslate(this, it)
+        }
+        jarvisCheck("German tutor — daily phrase + drill",
+            Prefs.jarvisGerman(this)) {
+            Prefs.setJarvisGerman(this, it)
+        }
+        jarvisCheck("Money guard — buy advice, subscriptions",
+            Prefs.jarvisMoney(this)) {
+            Prefs.setJarvisMoney(this, it)
+        }
+        jarvisCheck("Call helper — announce, answer, reject",
+            Prefs.jarvisCall(this)) {
+            Prefs.setJarvisCall(this, it)
+        }
+        jarvisCheck("Location reminders — home / leave home",
+            Prefs.jarvisLocation(this)) {
+            Prefs.setJarvisLocation(this, it)
+        }
+        jarvisCheck("Video helper — JINX XS hooks and titles",
+            Prefs.jarvisVideo(this)) {
+            Prefs.setJarvisVideo(this, it)
+        }
+        jarvisCheck("PC link — send commands to desktop xs",
+            Prefs.jarvisPc(this)) {
+            Prefs.setJarvisPc(this, it)
+        }
+        jarvisCheck("News, Real Madrid, anime news",
+            Prefs.jarvisNews(this)) {
+            Prefs.setJarvisNews(this, it)
+        }
+        root.addView(button(
+            "Allow location (coarse, home reminders)") {
+            requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+                41)
+        })
+        root.addView(button(
+            "Allow answering calls by voice") {
+            requestPermissions(
+                arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), 42)
+        })
+        root.addView(label(
+            "Your PC address on home Wi-Fi (for \"pc ...\" " +
+            "commands). Example 192.168.1.10 — find it on the " +
+            "PC with ipconfig. Desktop xs must run its " +
+            "listener on port 8765; until then commands queue " +
+            "on the phone, nothing is faked.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val pcIpInput = EditText(this).apply {
+            hint = "192.168.1.10"
+            setText(Prefs.pcIp(this@MainActivity))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(140, 160, 200))
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        root.addView(pcIpInput)
+        root.addView(button("Save PC address") {
+            Prefs.setPcIp(this, pcIpInput.text.toString())
+            toast(
+                if (Prefs.pcIp(this).isBlank()) {
+                    "PC address cleared — commands will queue."
+                } else {
+                    "PC address saved: ${Prefs.pcIp(this)}"
+                }
+            )
+            refreshJarvisStatus()
+        })
+
+
+        root.addView(label(
+            "Jarvis wave 2 — prayer, focus, diary, system",
+            16f, Color.WHITE))
+        root.addView(label(
+            "Say \"prayer times\", \"next prayer\", \"focus\", " +
+            "\"screen time\", \"I spent 50 dirham on food\", " +
+            "\"add milk to shopping list\", \"cook chicken " +
+            "tagine\" then \"next step\", \"workout legs\", " +
+            "\"mood check\", \"quiz me\", \"interview practice\", " +
+            "\"journal today was good\", \"journal summary\", " +
+            "\"Ahmed birthday is 12 march\", \"flashlight on\", " +
+            "\"brightness up\", \"next song\", \"find my phone\", " +
+            "\"what should I wear\" or \"suggestion\". " +
+            "Everything is stored on this phone only. " +
+            "Screen time needs usage access, brightness " +
+            "needs system-settings access — buttons below. " +
+            "SOS only opens the dialer after your spoken yes; " +
+            "he never auto-calls.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val jarvis2StatusView = label("", 13f, Color.rgb(190, 215, 255))
+        jarvis2Status = jarvis2StatusView
+        root.addView(jarvis2StatusView)
+        fun jarvis2Check(
+            text: String, checked: Boolean, save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on ->
+                    save(on)
+                    refreshJarvis2Status()
+                }
+            })
+        }
+        jarvis2Check("Prayer times Tangier (Aladhan, cached daily)",
+            Prefs.jarvis2Prayer(this)) {
+            Prefs.setJarvis2Prayer(this, it)
+        }
+        jarvis2Check("Announce at prayer time (screen on)",
+            Prefs.jarvis2PrayerReminder(this)) {
+            Prefs.setJarvis2PrayerReminder(this, it)
+        }
+        jarvis2Check("Focus Pomodoro + anti-scroll + screen time",
+            Prefs.jarvis2Focus(this)) {
+            Prefs.setJarvis2Focus(this, it)
+        }
+        jarvis2Check("Money diary — spent log + weekly total",
+            Prefs.jarvis2MoneyDiary(this)) {
+            Prefs.setJarvis2MoneyDiary(this, it)
+        }
+        jarvis2Check("Shopping list",
+            Prefs.jarvis2Shopping(this)) {
+            Prefs.setJarvis2Shopping(this, it)
+        }
+        jarvis2Check("Cooking helper — step by step",
+            Prefs.jarvis2Cooking(this)) {
+            Prefs.setJarvis2Cooking(this, it)
+        }
+        jarvis2Check(
+            "Health reminders — water 2h, posture 1h (daytime)",
+            Prefs.jarvis2Health(this)) {
+            Prefs.setJarvis2Health(this, it)
+        }
+        jarvis2Check("Workout coach",
+            Prefs.jarvis2Workout(this)) {
+            Prefs.setJarvis2Workout(this, it)
+        }
+        jarvis2Check("Mood check + log",
+            Prefs.jarvis2Mood(this)) {
+            Prefs.setJarvis2Mood(this, it)
+        }
+        jarvis2Check("Code tutor quiz + interview practice",
+            Prefs.jarvis2Tutor(this)) {
+            Prefs.setJarvis2Tutor(this, it)
+        }
+        jarvis2Check("Journal + weekly summary",
+            Prefs.jarvis2Journal(this)) {
+            Prefs.setJarvis2Journal(this, it)
+        }
+        jarvis2Check("People memory — birthdays + gift ideas",
+            Prefs.jarvis2People(this)) {
+            Prefs.setJarvis2People(this, it)
+        }
+        jarvis2Check(
+            "System — flashlight, brightness, music, volume",
+            Prefs.jarvis2System(this)) {
+            Prefs.setJarvis2System(this, it)
+        }
+        jarvis2Check(
+            "Proactive suggestion — one morning, one evening",
+            Prefs.jarvis2Proactive(this)) {
+            Prefs.setJarvis2Proactive(this, it)
+        }
+        root.addView(button(
+            "Allow usage access (screen time + anti-scroll)") {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } catch (_: Exception) {
+                toast("Open Settings > Apps > Special access > " +
+                    "Usage access, switch on xs phone cat.")
+            }
+        })
+        root.addView(button(
+            "Allow brightness control (modify system settings)") {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                toast("Open Settings > Apps > Special access > " +
+                    "Modify system settings, switch on xs.")
+            }
+        })
+        root.addView(label(
+            "SOS number (trusted person). Saying \"sos\" asks " +
+            "your yes, then opens the dialer with this number " +
+            "ready — you tap call. Morocco emergency: " +
+            "19 police, 15 ambulance.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val sosInput = EditText(this).apply {
+            hint = "06xxxxxxxx"
+            setText(Prefs.sosNumber(this@MainActivity))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(140, 160, 200))
+            inputType = InputType.TYPE_CLASS_PHONE
+        }
+        root.addView(sosInput)
+        root.addView(button("Save SOS number") {
+            Prefs.setSosNumber(this, sosInput.text.toString())
+            toast(
+                if (Prefs.sosNumber(this).isBlank()) {
+                    "SOS number cleared."
+                } else {
+                    "SOS number saved."
+                }
+            )
+            refreshJarvis2Status()
+        })
 
         root.addView(label("How he listens", 16f, Color.WHITE))
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
@@ -654,9 +1051,34 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         refreshControlStatus()
+        refreshNotifStatus()
+        refreshEyesStatus()
         refreshWakeStatus()
         refreshVoiceStatus()
         refreshMemoryStatus()
+        refreshJarvisStatus()
+        refreshJarvis2Status()
+    }
+
+    private fun refreshJarvis2Status() {
+        val view = jarvis2Status ?: return
+        val (spent, _) = Jarvis2.moneyWeek(this)
+        view.text = "Wave 2: prayer " +
+            (if (Prefs.jarvis2Prayer(this)) "on" else "off") +
+            ", usage access " +
+            (if (Jarvis2.hasUsageAccess(this)) "granted"
+             else "needed for screen time") +
+            ", brightness " +
+            (if (Jarvis2.canWriteSettings(this)) "allowed"
+             else "permission needed") +
+            ", health reminders " +
+            (if (Prefs.jarvis2Health(this)) "on" else "off") +
+            ", shopping ${Jarvis2.shopping(this).size} items" +
+            ", spent this week " +
+            "${LocalAbilities.formatNumber(spent)} dirham" +
+            ", SOS " +
+            (if (Prefs.sosNumber(this).isBlank()) "no number"
+             else "saved") + "."
     }
 
     private fun refreshControlStatus() {
@@ -669,6 +1091,73 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "Phone control: OFF. He can open apps, but cannot " +
                 "tap or type inside them yet."
         }
+    }
+
+    private fun refreshNotifStatus() {
+        val view = notifStatus ?: return
+        val snoozeLeft = Prefs.notifSnoozeUntil(this) -
+            System.currentTimeMillis()
+        view.text = when {
+            !XsNotificationListener.isEnabled(this) ->
+                "Message alerts: OFF. He cannot see WhatsApp/" +
+                    "Instagram notifications yet."
+            snoozeLeft > 0 ->
+                "Message alerts: ON, snoozed " +
+                    "${(snoozeLeft / 60000).coerceAtLeast(1)} more min."
+            else ->
+                "Message alerts: ON. New messages get announced " +
+                    "with reply / open / ignore."
+        }
+    }
+
+    private fun refreshEyesStatus() {
+        val view = eyesStatus ?: return
+        val camera = Prefs.eyesCameraOn(this)
+        val screen = Prefs.eyesScreenOn(this)
+        view.text = when {
+            !camera && !screen ->
+                "Eyes: OFF. He cannot look at photos or screens."
+            Prefs.geminiKey(this).isBlank() ->
+                "Eyes: need your Gemini key (step 1) to look."
+            else ->
+                "Eyes: ON" +
+                    (if (camera) " camera" else "") +
+                    (if (screen) " + screen" else "") +
+                    ". Say \"what is this\" or " +
+                    "\"explain this screen\"." +
+                    (if (screen &&
+                        !XsAccessibilityService.isEnabled(this)
+                    ) " Screen eyes also need phone control ON."
+                    else "")
+        }
+    }
+
+    private fun refreshJarvisStatus() {
+        val view = jarvisStatus ?: return
+        val locOk = checkSelfPermission(
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val callOk = checkSelfPermission(
+            Manifest.permission.ANSWER_PHONE_CALLS
+        ) == PackageManager.PERMISSION_GRANTED
+        val subs = Jarvis.subscriptions(this).size
+        val queued = Jarvis.pcQueue(this).size
+        view.text = "Jarvis: briefing " +
+            (if (Prefs.jarvisBriefing(this)) "on" else "off") +
+            ", money guard " +
+            (if (Prefs.jarvisMoney(this)) "on" else "off") +
+            " ($subs subscriptions tracked), calls " +
+            (if (callOk) "can answer" else "permission needed") +
+            ", location " +
+            (if (locOk) {
+                if (Prefs.hasHome(this)) "home saved"
+                else "allowed, say \"set home here\" at home"
+            } else "permission needed") +
+            ", PC " +
+            (if (Prefs.pcIp(this).isBlank()) {
+                "no address yet"
+            } else Prefs.pcIp(this)) +
+            (if (queued > 0) ", $queued queued" else "") + "."
     }
 
     private fun refreshMemoryStatus() {

@@ -4,16 +4,26 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.Manifest
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.telecom.TelecomManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
@@ -144,6 +154,41 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // still work inside chat focus — routing order is unchanged.
     private var chatFocus = false
     private var fillerIndex = 0
+    // Notification awareness: the message xs just announced and
+    // is waiting on ("Reply, open, or ignore?"), plus a small
+    // queue held while speaking / on a call / screen off.
+    // Notification text is local only — never sent to Gemini,
+    // never learned into memory; codes arrive already masked.
+    private var pendingNotif: NotificationHub.Event? = null
+    private var pendingNotifAt = 0L
+    private var awaitingReplyText = false
+    private val notifQueue = mutableListOf<NotificationHub.Event>()
+    private var lastNotifAnnouncedHash = 0
+    private var lastNotifAnnouncedAt = 0L
+    // Jarvis pack state: translate conversation mode, German
+    // drill waiting for his repeat, ringing/missed caller,
+    // good-night alarm question, location transition tracking.
+    private var translateModeLang: String? = null
+    private var pendingGerman: Pair<String, String>? = null
+    private var pendingGermanAt = 0L
+    private var pendingCaller = ""
+    private var pendingCallerAt = 0L
+    private var lastMissedCaller = ""
+    private var awaitingGoodNightAlarm = false
+    private var lastLocCheckAt = 0L
+    private var wasHome: Boolean? = null
+    // Jarvis wave 2 state: cooking step flow, quiz waiting for
+    // an answer, interview mode, find-my-phone ring, watchdog
+    // throttles (prayer/health/proactive/scroll checks).
+    private var cookingDish = ""
+    private var cookingStep = 0
+    private var pendingQuiz: Jarvis2.QuizItem? = null
+    private var pendingQuizAt = 0L
+    private var interviewMode = false
+    private var findRing: Ringtone? = null
+    private var findRingPrevVolume = -1
+    private var lastJarvis2CheckAt = 0L
+    private var lastUsageCheckAt = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -162,6 +207,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     screenOn = true
                     wakeBackoffMs = WAKE_RESTART_MS
                     resumeListeningNow(showCaption = true)
+                    handler.postDelayed({ tryAnnounceQueuedNotif() }, 1500)
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     // First unlock of the morning: weather + reminders.
@@ -171,6 +217,27 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         resumeListeningNow(showCaption = true)
                     } else {
                         refreshListeningVisual()
+                    }
+                }
+                ACTION_EYES_RESULT -> {
+                    // Camera eyes answer from CaptureActivity:
+                    // speak it, remember the exchange, listen on.
+                    thinking = false
+                    val text = intent.getStringExtra(EXTRA_EYES_TEXT)
+                        .orEmpty()
+                    val speak = intent.getBooleanExtra(
+                        EXTRA_EYES_SPEAK, true)
+                    if (text.isNotBlank()) {
+                        lastTopic = "eyes"
+                        if (speak) {
+                            setPose(R.drawable.pose_happy)
+                            say(text)
+                            recordHistory(lastCommandText, text)
+                        } else {
+                            showCaption(text, 5000)
+                            scheduleWake(WAKE_RESTART_MS)
+                        }
+                        backToIdle(9000)
                     }
                 }
                 ACTION_WAKE_CHANGED -> {
@@ -232,6 +299,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // Timer/reminder fired: say this text out loud.
         const val ACTION_SPEAK = "com.jinxxs.phonecat.SPEAK"
         const val EXTRA_SPEAK_TEXT = "speak_text"
+        // Camera eyes result from CaptureActivity.
+        const val ACTION_EYES_RESULT = "com.jinxxs.phonecat.EYES_RESULT"
+        const val EXTRA_EYES_TEXT = "eyes_text"
+        const val EXTRA_EYES_SPEAK = "eyes_speak"
+        /** True while the floating cat service is alive, so
+         *  CaptureActivity knows whether to broadcast the eyes
+         *  answer or start the cat with the speak action. */
+        @Volatile var isRunning = false
         // Restart the mic 800ms after a session ends/errors. The old
         // 2.5s minimum + backoff doubling on every silent cycle (up to
         // 15s) meant "xs" usually landed in a dead gap.
@@ -260,6 +335,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "normal mode", "stop free talk", "end free talk"
         )
         private const val FILLER_DELAY_MS = 2200L
+        // Notification answer window + queue freshness.
+        private const val NOTIF_ANSWER_MS = 90000L
+        private const val NOTIF_QUEUE_MS = 5 * 60 * 1000L
+        private const val NOTIF_SNOOZE_MS = 30 * 60 * 1000L
     }
 
     private val hideCaptionRunnable = Runnable { hideCaption() }
@@ -272,6 +351,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         startForeground(1, buildNotification())
         cloudTts = GeminiTts(handler)
@@ -289,6 +369,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(ACTION_WAKE_CHANGED)
+            addAction(ACTION_EYES_RESULT)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
@@ -301,6 +382,23 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // Start now if the screen is on, then let the 5s watchdog
         // guarantee the loop can never idle-stop while it stays on.
         handler.postDelayed(listeningWatchdogRunnable, WATCHDOG_MS)
+        // Notification awareness: listener hands new WhatsApp/
+        // Instagram (toggle: Messenger/Telegram) messages here.
+        NotificationHub.listener = { event ->
+            handler.post { onNotificationEvent(event) }
+        }
+        // Jarvis call helper: ringing / missed caller announce.
+        NotificationHub.callListener = { event ->
+            handler.post { onCallEvent(event) }
+        }
+        handler.postDelayed({
+            if (!destroyed) NotificationHub.drainCall()
+                ?.let { onCallEvent(it) }
+        }, 4000)
+        handler.postDelayed({
+            if (!destroyed) NotificationHub.drain()
+                .forEach { onNotificationEvent(it) }
+        }, 4000)
         resumeListeningNow()
         if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
             // Visible proof listening is armed after (re)start/update.
@@ -375,6 +473,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         destroyed = true
+        isRunning = false
+        NotificationHub.listener = null
+        NotificationHub.callListener = null
+        stopFindRing() // never leave the find-my-phone ring on
         handler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         try { wm.removeView(catView) } catch (_: Exception) {}
@@ -633,6 +735,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Prefs.setLastGreetingAt(this, System.currentTimeMillis())
         Thread {
             val weather = LocalAbilities.weather(tomorrow = false)
+            val headline = if (Prefs.jarvisBriefing(this) &&
+                Prefs.jarvisNews(this)
+            ) Jarvis.newsHeadlines().firstOrNull() else null
             handler.post {
                 if (destroyed) return@post
                 val parts = mutableListOf("Good morning, my bro Isaac.")
@@ -652,6 +757,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 LearnedMemory.usualAppNow(this)?.let { app ->
                     parts.add("You usually open $app around now — say the word.")
+                }
+                if (Prefs.jarvisBriefing(this)) {
+                    LocalAbilities.batteryPercent(this)?.let { pct ->
+                        parts.add("Battery $pct percent.")
+                    }
+                    if (Prefs.jarvisGerman(this)) {
+                        val (de, en) = Jarvis.germanToday()
+                        parts.add("German phrase: $de It means: $en")
+                    }
+                    headline?.let { parts.add("Top headline: $it") }
                 }
                 setPose(R.drawable.pose_wave)
                 say(parts.joinToString(" "))
@@ -751,6 +866,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             controlFlowGen++
             pendingConfirmAction = null
             pendingConfirmLabel = ""
+            clearPendingNotif()
             stopSpeaking()
             setPose(R.drawable.pose_idle)
             showCaption("Stopped. Listening…", 2500)
@@ -780,6 +896,134 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             showCaption("Command mode — open, tap, timer, weather…", 6000)
             recordHistory(text, "Command mode.")
             backToIdle(6000)
+            return
+        }
+
+        // ---- Jarvis context answers ----
+        // German drill: his next phrase is the repeat attempt,
+        // unless it is clearly another command.
+        if (pendingGerman != null &&
+            SystemClock.elapsedRealtime() - pendingGermanAt < 90_000 &&
+            Jarvis.parse(lower) == null && Eyes.parse(lower) == null &&
+            AppCommands.parseOpenCommand(lower) == null
+        ) {
+            val (de, en) = pendingGerman!!
+            pendingGerman = null
+            val score = Jarvis.germanScore(de, lower)
+            setPose(R.drawable.pose_happy)
+            say(
+                when {
+                    score >= 0.7 -> "Very good, Isaac! That was " +
+                        "close. $de — $en"
+                    score >= 0.4 -> "Good try. Listen again: $de " +
+                        "It means: $en Say german drill to retry."
+                    else -> "Not quite — the recognizer hears " +
+                        "English, so it is hard. The phrase: $de " +
+                        "It means: $en"
+                }
+            )
+            showCaption("German: $de\n$en", 9000)
+            backToIdle(9000)
+            return
+        }
+        // Good-night alarm answer: "7 am" / "no".
+        if (awaitingGoodNightAlarm) {
+            awaitingGoodNightAlarm = false
+            if (lower !in setOf("no", "no alarm", "skip")) {
+                LocalAbilities.parseClockTime(lower)?.let { (h, m) ->
+                    openAlarmClock(h, m)
+                    finishGoodNight(
+                        "Alarm set for " +
+                            "%d:%02d".format(h, m) + " in the clock app.")
+                    return
+                }
+            }
+            finishGoodNight("No alarm. Sleep well, my bro Isaac.")
+            return
+        }
+        // Translate conversation mode: everything he says is
+        // translated, except exit phrases and clear commands.
+        translateModeLang?.let { lang ->
+            if (lower in setOf(
+                    "stop translating", "command mode",
+                    "stop translate mode"
+                )
+            ) {
+                translateModeLang = null
+                say("Translate mode off, Isaac.")
+                backToIdle(5000)
+                return
+            }
+            if (Jarvis.parse(lower) == null &&
+                AppCommands.parseOpenCommand(lower) == null &&
+                !lower.startsWith("open ")
+            ) {
+                askJarvisBrain(
+                    Jarvis.translatePrompt(text, lang), "translate")
+                return
+            }
+        }
+
+        // ---- Jarvis wave 2 context answers ----
+        // Quiz: his next phrase is the answer attempt, unless
+        // it is clearly another command.
+        if (pendingQuiz != null &&
+            SystemClock.elapsedRealtime() - pendingQuizAt < 120_000 &&
+            Jarvis2.parse(lower) == null &&
+            Jarvis.parse(lower) == null &&
+            AppCommands.parseOpenCommand(lower) == null
+        ) {
+            val item = pendingQuiz!!
+            pendingQuiz = null
+            val right = Jarvis2.quizScore(item, lower)
+            setPose(R.drawable.pose_happy)
+            say(
+                (if (right) {
+                    "Correct, my bro Isaac! "
+                } else {
+                    "Good try. "
+                }) + item.answer +
+                    " Say quiz me for another."
+            )
+            showCaption(item.question + "\n" + item.answer, 10000)
+            recordHistory(text, item.answer)
+            backToIdle(10000)
+            return
+        }
+        // Interview mode: answers go to the interviewer brain
+        // until "stop interview"; clear commands still win.
+        if (interviewMode &&
+            Jarvis2.parse(lower) !is Jarvis2.Command.InterviewStop &&
+            Jarvis.parse(lower) == null &&
+            AppCommands.parseOpenCommand(lower) == null &&
+            Eyes.parse(lower) == null
+        ) {
+            askJarvisBrain(
+                Jarvis2.interviewPrompt(text, first = false),
+                "interview")
+            return
+        }
+
+        // ---- Jarvis wave 2 commands ----
+        Jarvis2.parse(lower)?.let { command ->
+            lastCommandText = text
+            if (handleJarvis2(command, text)) return
+        }
+
+        // ---- Jarvis pack commands ----
+        Jarvis.parse(lower)?.let { command ->
+            lastCommandText = text
+            if (handleJarvis(command, text)) return
+        }
+
+        // ---- eyes: camera + screen vision ----
+        // "what is this / look at this / read this / translate
+        // this" open the camera; "explain this screen" looks
+        // at the screen. Before phone control and the brain,
+        // so they are never answered as chat.
+        Eyes.parse(lower)?.let { command ->
+            lastCommandText = text
+            handleEyes(command)
             return
         }
 
@@ -1170,6 +1414,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // ---- comprehension gate: greeting local, commands never
         // answered with chat, only true questions/chat reach brain
         when (Comprehension.classify(lower, lastTopic)) {
+            Comprehension.Intent.NOTIFICATION -> {
+                // Answer with no message waiting (or it expired).
+                if (!handleNotificationAnswer(text)) {
+                    setPose(R.drawable.pose_think)
+                    say("No new message waiting, Isaac. When one " +
+                        "comes I will tell you and ask: reply, " +
+                        "open, or ignore.")
+                    backToIdle(7000)
+                }
+                return
+            }
             Comprehension.Intent.GREETING -> {
                 if (chatFocus) {
                     // In free talk a greeting is conversation, not
@@ -1270,6 +1525,153 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * Screen text stays on the phone — read-screen is answered
      * locally here, never sent to Gemini.
      */
+
+    // ---------- eyes (camera + screen vision) ----------
+    /**
+     * Jarvis eyes, command-only. Camera: CaptureActivity opens
+     * the system camera, Isaac takes the photo, Gemini vision
+     * answers, the temp photo is deleted. Screen: masked
+     * accessibility text (+ in-memory screenshot on Android
+     * 11+, never with a password field on screen; the S9 on
+     * Android 10 is text-only) explained by Gemini. Settings
+     * toggles can switch each eye off. Nothing here is learned
+     * into memory.
+     */
+    private fun handleEyes(command: Eyes.Command) {
+        when (command) {
+            is Eyes.Command.Camera -> {
+                if (!Prefs.eyesCameraOn(this)) {
+                    say("Camera eyes are off, Isaac. Long-press me " +
+                        "and switch them on in settings if you " +
+                        "want me to look.")
+                    backToIdle(7000)
+                    return
+                }
+                if (Prefs.geminiKey(this).isBlank()) {
+                    say("I need your free Gemini key first, Isaac. " +
+                        "Open the xs app, paste it in settings, " +
+                        "then say: what is this.")
+                    backToIdle(7000)
+                    return
+                }
+                cancelWakeSession()
+                handler.removeCallbacks(wakeRunnable)
+                thinking = true
+                thinkingSince = SystemClock.elapsedRealtime()
+                setPose(R.drawable.pose_think)
+                catView.state = CatState.THINKING
+                showCaption(
+                    "Opening camera — take the photo, Isaac. " +
+                        "It is deleted right after I look.", 8000)
+                say("Opening camera, Isaac. Take the photo.")
+                try {
+                    startActivity(
+                        Intent(this, CaptureActivity::class.java)
+                            .putExtra(
+                                CaptureActivity.EXTRA_MODE,
+                                command.mode.name)
+                            .putExtra(
+                                CaptureActivity.EXTRA_TEXT,
+                                command.extra)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (_: Exception) {
+                    thinking = false
+                    say("I cannot open the camera, Isaac. " +
+                        "Try again in a bit.")
+                    backToIdle(6000)
+                }
+            }
+            Eyes.Command.Screen -> explainScreen()
+        }
+    }
+
+    private fun explainScreen() {
+        if (!Prefs.eyesScreenOn(this)) {
+            say("Screen eyes are off, Isaac. Long-press me and " +
+                "switch them on in settings if you want me to " +
+                "explain screens. Read screen still works locally.")
+            backToIdle(8000)
+            return
+        }
+        val key = Prefs.geminiKey(this)
+        if (key.isBlank()) {
+            say("I need your free Gemini key first, Isaac. " +
+                "Open the xs app, paste it in settings, then " +
+                "say: explain this screen.")
+            backToIdle(7000)
+            return
+        }
+        val control = XsAccessibilityService.instance
+        if (control == null || !XsAccessibilityService.isEnabled(this)) {
+            setPose(R.drawable.pose_think)
+            say("Phone control is off, Isaac, so I cannot see " +
+                "the screen. Long-press me, tap Turn on phone " +
+                "control, switch on xs phone control. Then say: " +
+                "explain this screen.")
+            showCaption(
+                "Screen eyes need phone control → settings → " +
+                    "Turn on phone control.", 9000)
+            backToIdle(9000)
+            return
+        }
+        // Masked on the phone before anything is sent; password
+        // fields are never read, and one on screen blocks the
+        // screenshot entirely.
+        val texts = Eyes.safeScreenTexts(control.readScreenTexts(60))
+        val passwordOnScreen = control.hasPasswordField()
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        showCaption("Looking at your screen…", 8000)
+        val wantScreenshot = Prefs.eyesScreenshotOn(this) &&
+            !passwordOnScreen &&
+            android.os.Build.VERSION.SDK_INT >= 30
+        val finish: (android.graphics.Bitmap?) -> Unit = { bitmap ->
+            Thread {
+                val image = bitmap?.let {
+                    try {
+                        Eyes.encodeBitmap(it, 1080)
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        it.recycle()
+                    }
+                }
+                val answer = if (texts.isEmpty() && image == null) {
+                    "I cannot read this screen, Isaac — no text " +
+                        "found. Try read screen, or point the " +
+                        "camera at it and say: read this."
+                } else {
+                    GeminiClient.vision(
+                        key,
+                        Eyes.screenPrompt(texts, image != null),
+                        image
+                    )
+                }
+                handler.post {
+                    thinking = false
+                    if (destroyed) return@post
+                    lastTopic = "eyes"
+                    setPose(R.drawable.pose_happy)
+                    say(answer)
+                    recordHistory(lastCommandText, answer)
+                    backToIdle(10000)
+                }
+            }.start()
+        }
+        if (wantScreenshot) {
+            control.takeScreenshotBitmap { bitmap ->
+                // Callback is on a background thread; the
+                // vision call in finish() is threaded too.
+                finish(bitmap)
+            }
+        } else {
+            finish(null)
+        }
+    }
+
     private fun handlePhoneControl(command: PhoneControl.Command) {
         if (command is PhoneControl.Command.TurnOnControl) {
             openAccessibilitySettings()
@@ -1577,6 +1979,1769 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         backToIdle(9000)
     }
 
+    // ---------- notification awareness ----------
+    /**
+     * New WhatsApp/Instagram (toggle: Messenger/Telegram)
+     * message. Announce now, or queue while speaking, thinking,
+     * on a call, screen off, or tap-paused — never talk over a
+     * call, never read messages aloud to a dark pocket.
+     * Text arrives code-masked and stays on the phone.
+     */
+    private fun onNotificationEvent(event: NotificationHub.Event) {
+        if (destroyed) return
+        if (Prefs.notifSnoozeUntil(this) > System.currentTimeMillis()) return
+        val hash = "${event.packageName}|${event.sender}|${event.text}".hashCode()
+        val now = SystemClock.elapsedRealtime()
+        if (hash == lastNotifAnnouncedHash &&
+            now - lastNotifAnnouncedAt < 2 * 60 * 1000L
+        ) return // dedupe (listener dedupes too)
+        if (notifQueue.any {
+                it.packageName == event.packageName &&
+                    it.sender == event.sender && it.text == event.text
+            }
+        ) return
+        notifQueue.add(event)
+        while (notifQueue.size > 5) notifQueue.removeAt(0)
+        tryAnnounceQueuedNotif()
+    }
+
+    private fun inCallNow(): Boolean {
+        if (NotificationHub.callUntilMs > System.currentTimeMillis()) return true
+        return try {
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            am.mode == AudioManager.MODE_IN_CALL ||
+                am.mode == AudioManager.MODE_RINGTONE
+        } catch (_: Exception) { false }
+    }
+
+    /** Announce the oldest held notification if the moment is
+     *  right. Returns true when one was announced. */
+    private fun tryAnnounceQueuedNotif(): Boolean {
+        if (destroyed || notifQueue.isEmpty()) return false
+        val nowMs = System.currentTimeMillis()
+        notifQueue.removeAll { nowMs - it.postedAt > NOTIF_QUEUE_MS }
+        if (notifQueue.isEmpty()) return false
+        if (Prefs.gameModeQuiet(this)) return false
+        if (speaking || thinking || !screenOn || inCallNow() ||
+            manualListeningPaused || pendingConfirmAction != null ||
+            pendingClarifyCandidate.isNotEmpty()
+        ) return false
+        val event = notifQueue.removeAt(0)
+        announceNotification(event)
+        return true
+    }
+
+    private fun announceNotification(event: NotificationHub.Event) {
+        pendingNotif = event
+        pendingNotifAt = SystemClock.elapsedRealtime()
+        awaitingReplyText = false
+        lastTopic = "notification"
+        lastNotifAnnouncedHash =
+            "${event.packageName}|${event.sender}|${event.text}".hashCode()
+        lastNotifAnnouncedAt = SystemClock.elapsedRealtime()
+        setPose(R.drawable.pose_wave)
+        val spokenText = event.text.take(180)
+        val question = when {
+            event.isReel ->
+                "New ${event.appLabel} reel from ${event.sender}. " +
+                    "What do you want to do, Isaac? Open it, or ignore?"
+            event.hasReply ->
+                "New ${event.appLabel} from ${event.sender}: " +
+                    "$spokenText. What do you want to do, Isaac? " +
+                    "Reply, open, or ignore?"
+            else ->
+                "New ${event.appLabel} from ${event.sender}: " +
+                    "$spokenText. What do you want to do, Isaac? " +
+                    "Open, or ignore?"
+        }
+        val caption = "📩 ${event.appLabel} · ${event.sender}: " +
+            "${event.text}\nReply / open / ignore?"
+        if (Prefs.notifVoiceOn(this)) {
+            say(question)
+            showCaption(caption, 12000)
+        } else {
+            // Caption-only mode: no voice, still answerable.
+            showCaption(caption, 12000)
+            refreshListeningVisual()
+            scheduleWake(WAKE_RESTART_MS)
+        }
+        // Tap-only mode: open one explicit listen for the answer
+        // after the question finishes speaking.
+        if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+            handler.postDelayed({
+                if (pendingNotif != null && !destroyed) startCommandListen()
+            }, 6000)
+        }
+        backToIdle(12000)
+    }
+
+    private fun clearPendingNotif() {
+        pendingNotif = null
+        awaitingReplyText = false
+        if (lastTopic == "notification") lastTopic = ""
+    }
+
+    private fun pendingNotifFresh(): NotificationHub.Event? {
+        val event = pendingNotif ?: return null
+        if (SystemClock.elapsedRealtime() - pendingNotifAt > NOTIF_ANSWER_MS) {
+            clearPendingNotif()
+            return null
+        }
+        return event
+    }
+
+    /**
+     * Isaac's answer to "Reply, open, or ignore?". Returns true
+     * when the phrase was consumed as a notification answer.
+     * Reply text always goes through the spoken-yes confirm
+     * before anything sends.
+     */
+    private fun handleNotificationAnswer(rawHeard: String): Boolean {
+        val event = pendingNotifFresh() ?: return false
+        val (_, stripped) = splitWake(rawHeard)
+        val text = Comprehension.normalize(this, stripped)
+        if (text.isBlank()) return false
+        lastHeardText = rawHeard.trim()
+        lastHeardAt = SystemClock.elapsedRealtime()
+
+        // He already said "reply"; this phrase IS the message.
+        if (awaitingReplyText) {
+            awaitingReplyText = false
+            val message = stripped.trim()
+            if (message.isBlank()) return true
+            confirmNotificationReply(event, message)
+            return true
+        }
+
+        when {
+            text in setOf(
+                "ignore", "ignore it", "ignore that", "later",
+                "dismiss", "not now", "leave it", "no"
+            ) -> {
+                clearPendingNotif()
+                setPose(R.drawable.pose_idle)
+                say("Ignored, Isaac.")
+                showCaption(
+                    "Heard: “$rawHeard” → ignored ${event.appLabel} " +
+                        "from ${event.sender}.", 5000)
+                scheduleWake(WAKE_RESTART_MS)
+                return true
+            }
+            text in setOf(
+                "snooze", "snooze it", "snooze notifications",
+                "mute notifications", "quiet"
+            ) -> {
+                clearPendingNotif()
+                notifQueue.clear()
+                Prefs.setNotifSnoozeUntil(
+                    this, System.currentTimeMillis() + NOTIF_SNOOZE_MS)
+                setPose(R.drawable.pose_sleep)
+                say("Notifications snoozed for 30 minutes, Isaac.")
+                showCaption(
+                    "Heard: “$rawHeard” → notifications snoozed 30 min.",
+                    6000)
+                scheduleWake(WAKE_RESTART_MS)
+                return true
+            }
+            text in setOf(
+                "open", "open it", "open chat", "open the chat",
+                "show me", "read it", "yes", "yes open", "open app"
+            ) || text == "open ${event.appLabel.lowercase(Locale.US)}" -> {
+                clearPendingNotif()
+                markAppOpened()
+                val opened = NotificationHub.open(event) ||
+                    AppCommands.openApp(this, event.appLabel) != null
+                setPose(R.drawable.pose_happy)
+                say(
+                    if (opened) "Opening ${event.appLabel}, Isaac."
+                    else "I could not open ${event.appLabel}, Isaac.")
+                showCaption(
+                    "Heard: “$rawHeard” → opening ${event.appLabel} " +
+                        "(${event.sender}).", 6000)
+                scheduleWake(WAKE_RESTART_MS)
+                return true
+            }
+            text == "reply" || text == "reply to it" ||
+                text == "answer" || text == "answer it" -> {
+                awaitingReplyText = true
+                pendingNotifAt = SystemClock.elapsedRealtime()
+                setPose(R.drawable.pose_idle)
+                say("What should I say to ${event.sender}, Isaac?")
+                showCaption(
+                    "Reply to ${event.sender}: say your message.", 10000)
+                handler.postDelayed({
+                    if (awaitingReplyText && !destroyed) startCommandListen()
+                }, 2600)
+                return true
+            }
+        }
+        // "reply <words>" / "say <words>" / "tell him <words>".
+        val replyMatch = Regex(
+            """^(?:reply(?: with)?|say|tell (?:him|her|them))\s+(.+)$"""
+        ).find(text)
+        if (replyMatch != null) {
+            val message = replyMatch.groupValues[1].trim()
+            if (message.isNotBlank()) {
+                confirmNotificationReply(event, message)
+                return true
+            }
+        }
+        // Not an answer: let normal routing have the phrase.
+        // The pending notification stays until its window ends.
+        return false
+    }
+
+    /** Confirm, then send: inline RemoteInput reply first,
+     *  accessibility flow as fallback. Never sends blind. */
+    private fun confirmNotificationReply(
+        event: NotificationHub.Event, message: String
+    ) {
+        if (LearnedMemory.looksSecret(message)) {
+            clearPendingNotif()
+            setPose(R.drawable.pose_angry)
+            say("That looks like a secret, Isaac. I never send " +
+                "passwords or codes. Type that yourself.")
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        pendingNotifAt = SystemClock.elapsedRealtime()
+        askConfirm(
+            "reply to ${event.sender} on ${event.appLabel}: \"$message\""
+        ) {
+            clearPendingNotif()
+            if (NotificationHub.sendReply(event, message)) {
+                setPose(R.drawable.pose_happy)
+                captionAction(
+                    "Replied to ${event.sender} on ${event.appLabel}.")
+                say("Replied to ${event.sender}, Isaac.")
+                backToIdle(6000)
+                scheduleWake(WAKE_RESTART_MS)
+                return@askConfirm
+            }
+            // No inline reply on this notification: fall back to
+            // opening the app and typing (phone control), which
+            // asks again before its own send tap.
+            when (event.appLabel) {
+                "WhatsApp" -> whatsAppSendFlow(event.sender, message)
+                else -> {
+                    val opened = NotificationHub.open(event) ||
+                        AppCommands.openApp(this, event.appLabel) != null
+                    if (!opened) {
+                        say("I could not open ${event.appLabel} to " +
+                            "reply, Isaac. Nothing sent.")
+                        backToIdle(7000)
+                        return@askConfirm
+                    }
+                    markAppOpened()
+                    captionAction(
+                        "Opening ${event.appLabel} to reply to " +
+                            "${event.sender}…")
+                    say("Opening ${event.appLabel}.")
+                    val gen = ++controlFlowGen
+                    handler.postDelayed({
+                        if (destroyed || gen != controlFlowGen) {
+                            return@postDelayed
+                        }
+                        val control = XsAccessibilityService.instance
+                        if (control == null ||
+                            control.typeText(message) != "ok"
+                        ) {
+                            say("I opened ${event.appLabel} but could " +
+                                "not type the reply, Isaac. " +
+                                "Nothing sent.")
+                            captionAction("Reply typing failed.")
+                            backToIdle(8000)
+                            return@postDelayed
+                        }
+                        captionAction(
+                            "Typed reply to ${event.sender} — " +
+                                "waiting your yes.")
+                        askConfirm("send this reply") {
+                            val c = XsAccessibilityService.instance
+                            val tapped =
+                                c?.clickDescription("send") == true ||
+                                    c?.clickText("send") != null
+                            captionAction(
+                                if (tapped) "Reply sent."
+                                else "Send button not found — not sent.")
+                            say(
+                                if (tapped) "Reply sent, Isaac."
+                                else "I could not find the send button, " +
+                                    "Isaac. The reply is typed, tap " +
+                                    "send yourself.")
+                            backToIdle(7000)
+                        }
+                    }, 2000)
+                }
+            }
+        }
+    }
+
+
+    // ---------- Jarvis pack ----------
+    /** Raw-prompt brain call (translate/money/video): strict
+     *  prompt, spoken answer, optional note save. */
+    private fun askJarvisBrain(
+        prompt: String, topic: String, saveNotePrefix: String = ""
+    ) {
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(wakeRunnable)
+        val key = Prefs.geminiKey(this)
+        Thread {
+            val answer = GeminiClient.vision(key, prompt, null)
+            handler.post {
+                thinking = false
+                if (destroyed) return@post
+                lastTopic = topic
+                setPose(R.drawable.pose_happy)
+                say(answer)
+                showCaption(answer.take(400), 12000)
+                recordHistory(lastCommandText, answer)
+                if (saveNotePrefix.isNotBlank()) {
+                    Prefs.addNote(
+                        this, saveNotePrefix + answer.take(300))
+                }
+                backToIdle(10000)
+            }
+        }.start()
+    }
+
+    private fun jarvisOff(what: String): Boolean {
+        setPose(R.drawable.pose_think)
+        say("$what is off in settings, Isaac. Long-press me " +
+            "and tick it under Jarvis.")
+        backToIdle(7000)
+        return true
+    }
+
+    /** Returns true when the command was handled here. */
+    private fun handleJarvis(
+        command: Jarvis.Command, text: String
+    ): Boolean {
+        when (command) {
+            is Jarvis.Command.Briefing -> {
+                if (!Prefs.jarvisBriefing(this)) {
+                    return jarvisOff("Briefing")
+                }
+                speakBriefing()
+            }
+            is Jarvis.Command.WakeRoutine -> {
+                if (!Prefs.jarvisRoutines(this)) {
+                    return jarvisOff("Routines")
+                }
+                speakBriefing()
+            }
+            is Jarvis.Command.GoodNight -> {
+                if (!Prefs.jarvisRoutines(this)) {
+                    return jarvisOff("Routines")
+                }
+                val time = if (command.alarmText.isNotBlank()) {
+                    LocalAbilities.parseClockTime(command.alarmText)
+                } else null
+                if (time != null) {
+                    openAlarmClock(time.first, time.second)
+                    finishGoodNight(
+                        "Alarm " + "%d:%02d".format(
+                            time.first, time.second) +
+                            " in the clock app, tap save.")
+                } else {
+                    awaitingGoodNightAlarm = true
+                    setPose(R.drawable.pose_sleep)
+                    val tomorrow = Reminders.todayTexts(this)
+                    say(
+                        "Good night, my bro Isaac." +
+                            if (tomorrow.isNotEmpty()) {
+                                " Tomorrow: " +
+                                    tomorrow.take(3)
+                                        .joinToString(", ") + "."
+                            } else ""
+                    )
+                    handler.postDelayed({
+                        if (!destroyed && awaitingGoodNightAlarm) {
+                            say("Alarm for what time? Say 7 am, " +
+                                "or no.")
+                            showCaption(
+                                "Good night — alarm time? " +
+                                    "Say 7 am or no.", 10000)
+                        }
+                    }, 3500)
+                    backToIdle(12000)
+                }
+            }
+            is Jarvis.Command.GameMode -> {
+                if (!Prefs.jarvisRoutines(this)) {
+                    return jarvisOff("Routines")
+                }
+                Prefs.setGameModeQuiet(this, command.on)
+                setPose(R.drawable.pose_happy)
+                say(
+                    if (command.on) {
+                        "Game mode on. I stay quiet — no message " +
+                            "announcements until you say game mode off."
+                    } else {
+                        "Game mode off. Announcements are back."
+                    }
+                )
+                if (!command.on) tryAnnounceQueuedNotif()
+                backToIdle(7000)
+            }
+            is Jarvis.Command.Translate -> {
+                if (!Prefs.jarvisTranslate(this)) {
+                    return jarvisOff("Translation")
+                }
+                askJarvisBrain(
+                    Jarvis.translatePrompt(
+                        command.text, command.lang), "translate")
+            }
+            is Jarvis.Command.TranslateMode -> {
+                if (!Prefs.jarvisTranslate(this)) {
+                    return jarvisOff("Translation")
+                }
+                translateModeLang = command.lang
+                setPose(R.drawable.pose_happy)
+                say(
+                    if (command.lang == null) {
+                        "Translate mode off."
+                    } else {
+                        "Translate mode on. Say anything and I " +
+                            "say it in ${command.lang}. Say stop " +
+                            "translating to finish."
+                    }
+                )
+                backToIdle(7000)
+            }
+            is Jarvis.Command.GermanPhrase -> {
+                if (!Prefs.jarvisGerman(this)) {
+                    return jarvisOff("German tutor")
+                }
+                val (de, en) = Jarvis.germanToday()
+                setPose(R.drawable.pose_happy)
+                say("German phrase of the day: $de It means: $en")
+                showCaption("German: $de\n$en", 10000)
+                recordHistory(text, "$de — $en")
+                backToIdle(10000)
+            }
+            is Jarvis.Command.GermanDrill -> {
+                if (!Prefs.jarvisGerman(this)) {
+                    return jarvisOff("German tutor")
+                }
+                val phrase = Jarvis.germanToday()
+                pendingGerman = phrase
+                pendingGermanAt = SystemClock.elapsedRealtime()
+                setPose(R.drawable.pose_happy)
+                say(
+                    "German drill. Repeat after me: ${phrase.first} " +
+                        "It means: ${phrase.second} Now you say it."
+                )
+                showCaption(
+                    "Repeat: ${phrase.first}\n${phrase.second}",
+                    12000)
+                backToIdle(12000)
+            }
+            is Jarvis.Command.MoneyBuy -> {
+                if (!Prefs.jarvisMoney(this)) {
+                    return jarvisOff("Money guard")
+                }
+                askJarvisBrain(
+                    Jarvis.moneyPrompt(
+                        command.item, command.price,
+                        Jarvis.subscriptionsText(this)),
+                    "money")
+            }
+            is Jarvis.Command.SubsList -> {
+                if (!Prefs.jarvisMoney(this)) {
+                    return jarvisOff("Money guard")
+                }
+                val subs = Jarvis.subscriptionsText(this)
+                answerLocal(
+                    if (subs.isBlank()) {
+                        "No subscriptions tracked yet, Isaac. " +
+                            "Say: add subscription, the name, " +
+                            "and the price."
+                    } else {
+                        "Your subscriptions: $subs. Watch the " +
+                            "card before any top-up."
+                    }, "money")
+            }
+            is Jarvis.Command.SubAdd -> {
+                if (!Prefs.jarvisMoney(this)) {
+                    return jarvisOff("Money guard")
+                }
+                Jarvis.addSubscription(
+                    this, command.name, command.price)
+                answerLocal(
+                    "Tracked: ${command.name}" +
+                        (if (command.price.isNotBlank()) {
+                            " ${command.price} dirham"
+                        } else "") +
+                        ". I will name it before you top up.",
+                    "money")
+            }
+            is Jarvis.Command.SubRemove -> {
+                if (!Prefs.jarvisMoney(this)) {
+                    return jarvisOff("Money guard")
+                }
+                val removed = Jarvis.removeSubscription(
+                    this, command.name)
+                answerLocal(
+                    if (removed) {
+                        "Removed ${command.name} from tracking."
+                    } else {
+                        "I do not track ${command.name}, Isaac."
+                    }, "money")
+            }
+            is Jarvis.Command.PriceCheck -> {
+                if (!Prefs.jarvisMoney(this)) {
+                    return jarvisOff("Money guard")
+                }
+                markAppOpened()
+                setPose(R.drawable.pose_happy)
+                say(
+                    "Checking ${command.item} prices in Morocco " +
+                        "— Avito and Jumia first, Isaac.")
+                AppCommands.webSearch(
+                    this, "${command.item} prix maroc avito jumia")
+                backToIdle(6000)
+            }
+            is Jarvis.Command.CallAnswer -> answerCall()
+            is Jarvis.Command.CallReject -> rejectCall()
+            is Jarvis.Command.CallBack -> callBack()
+            is Jarvis.Command.LocRemind -> {
+                if (!Prefs.jarvisLocation(this)) {
+                    return jarvisOff("Location reminders")
+                }
+                when {
+                    !Prefs.hasHome(this) -> answerLocal(
+                        "Set home first, Isaac: at home say " +
+                            "\"set home here\", and allow location " +
+                            "in settings. Until then I cannot " +
+                            "watch where you are.", "location")
+                    !hasLocationPermission() -> answerLocal(
+                        "Location permission is off, Isaac. " +
+                            "Allow it in xs settings, then ask " +
+                            "again. I only check coarse area, " +
+                            "never track you on a map.", "location")
+                    else -> {
+                        Jarvis.addLocReminder(
+                            this, command.whenHome, command.what)
+                        answerLocal(
+                            "Done. When you " +
+                                (if (command.whenHome) {
+                                    "get home"
+                                } else "leave home") +
+                                " I remind you: ${command.what}.",
+                            "location")
+                    }
+                }
+            }
+            is Jarvis.Command.SetHome -> {
+                if (!Prefs.jarvisLocation(this)) {
+                    return jarvisOff("Location reminders")
+                }
+                val loc = lastKnownLocation()
+                if (loc == null) {
+                    answerLocal(
+                        "I cannot see location yet, Isaac. Allow " +
+                            "location in xs settings, turn GPS " +
+                            "on, then say set home here again.",
+                        "location")
+                } else {
+                    Prefs.setHome(this, loc.latitude, loc.longitude)
+                    wasHome = true
+                    answerLocal(
+                        "Home saved, Isaac. Coarse area only — " +
+                            "say: remind me when I get home to, " +
+                            "then the thing.", "location")
+                }
+            }
+            is Jarvis.Command.LocList -> {
+                val list = Jarvis.locReminders(this)
+                answerLocal(
+                    if (list.isEmpty()) {
+                        "No location reminders, Isaac."
+                    } else {
+                        "Location reminders: " + list.joinToString(
+                            "; ") {
+                            (if (it.whenHome) "at home: "
+                             else "leaving home: ") + it.what
+                        } + "."
+                    }, "location")
+            }
+            is Jarvis.Command.Video -> {
+                if (!Prefs.jarvisVideo(this)) {
+                    return jarvisOff("Video helper")
+                }
+                askJarvisBrain(
+                    Jarvis.videoPrompt(command.kind, command.topic),
+                    "video",
+                    saveNotePrefix = "Video ${command.kind}" +
+                        (if (command.topic.isNotBlank()) {
+                            " (${command.topic})"
+                        } else "") + ": ")
+            }
+            is Jarvis.Command.PcSend -> pcSend(command.command)
+            is Jarvis.Command.PcQueue -> {
+                val queue = Jarvis.pcQueue(this)
+                answerLocal(
+                    if (queue.isEmpty()) {
+                        "Nothing queued for your PC, Isaac."
+                    } else {
+                        "${queue.size} queued for your PC: " +
+                            queue.joinToString("; ") + ". They " +
+                            "send when the PC listener answers."
+                    }, "pc")
+            }
+            is Jarvis.Command.News -> {
+                if (!Prefs.jarvisNews(this)) {
+                    return jarvisOff("News")
+                }
+                fetchAndSpeak("news") {
+                    val heads = Jarvis.newsHeadlines()
+                    if (heads.isEmpty()) {
+                        "I cannot reach the news feed, Isaac."
+                    } else {
+                        "Headlines: " + heads.joinToString(
+                            ". Next: ") + "."
+                    }
+                }
+            }
+            is Jarvis.Command.AnimeNews -> {
+                if (!Prefs.jarvisNews(this)) {
+                    return jarvisOff("News")
+                }
+                fetchAndSpeak("anime") {
+                    val heads = Jarvis.animeHeadlines()
+                    if (heads.isEmpty()) {
+                        "I cannot reach anime news, Isaac."
+                    } else {
+                        "Anime news: " + heads.joinToString(
+                            ". Next: ") + "."
+                    }
+                }
+            }
+            is Jarvis.Command.Football -> {
+                if (!Prefs.jarvisNews(this)) {
+                    return jarvisOff("News and football")
+                }
+                setPose(R.drawable.pose_think)
+                catView.state = CatState.THINKING
+                thinking = true
+                thinkingSince = SystemClock.elapsedRealtime()
+                Thread {
+                    val line = Jarvis.madridLine()
+                    handler.post {
+                        thinking = false
+                        if (destroyed) return@post
+                        if (line != null) {
+                            answerLocal("Real Madrid. $line", "football")
+                        } else {
+                            markAppOpened()
+                            setPose(R.drawable.pose_happy)
+                            say("Score feed is down, Isaac — " +
+                                "opening the search instead.")
+                            AppCommands.webSearch(
+                                this, "Real Madrid score")
+                            backToIdle(6000)
+                        }
+                    }
+                }.start()
+            }
+        }
+        return true
+    }
+
+    private fun fetchAndSpeak(topic: String, fetch: () -> String) {
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        Thread {
+            val answer = fetch()
+            handler.post {
+                thinking = false
+                if (!destroyed) answerLocal(answer, topic)
+            }
+        }.start()
+    }
+
+    // ---------- Jarvis wave 2 ----------
+    private fun jarvis2Off(what: String): Boolean {
+        setPose(R.drawable.pose_think)
+        say("$what is off in settings, Isaac. Long-press me " +
+            "and tick it under Jarvis wave 2.")
+        backToIdle(7000)
+        return true
+    }
+
+    private fun jarvis2Say(line: String, topic: String, text: String) {
+        lastTopic = topic
+        setPose(R.drawable.pose_happy)
+        say(line)
+        showCaption(line.take(400), 10000)
+        recordHistory(text, line)
+        backToIdle(9000)
+    }
+
+    /** Prayer/outfit need network: fetch off-thread, then speak. */
+    private fun jarvis2Fetch(
+        topic: String, text: String, fetch: () -> String?
+    ) {
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(wakeRunnable)
+        Thread {
+            val line = try { fetch() } catch (_: Exception) { null }
+            handler.post {
+                thinking = false
+                if (destroyed) return@post
+                jarvis2Say(
+                    line ?: "I could not reach the internet " +
+                        "for that, Isaac. Check connection " +
+                        "and try again.",
+                    topic, text)
+            }
+        }.start()
+    }
+
+    /** Returns true when the command was handled here. */
+    private fun handleJarvis2(
+        command: Jarvis2.Command, text: String
+    ): Boolean {
+        when (command) {
+            is Jarvis2.Command.PrayerTimes -> {
+                if (!Prefs.jarvis2Prayer(this)) {
+                    return jarvis2Off("Prayer times")
+                }
+                jarvis2Fetch("prayer", text) {
+                    Jarvis2.prayerTimes(this)?.let {
+                        Jarvis2.prayerTimesLine(it) + " " +
+                            Jarvis2.nextPrayerLine(it)
+                    }
+                }
+            }
+            is Jarvis2.Command.NextPrayer -> {
+                if (!Prefs.jarvis2Prayer(this)) {
+                    return jarvis2Off("Prayer times")
+                }
+                jarvis2Fetch("prayer", text) {
+                    Jarvis2.prayerTimes(this)?.let {
+                        Jarvis2.nextPrayerLine(it)
+                    }
+                }
+            }
+            is Jarvis2.Command.PrayerWhen -> {
+                if (!Prefs.jarvis2Prayer(this)) {
+                    return jarvis2Off("Prayer times")
+                }
+                val name = when (command.name) {
+                    "dohr" -> "Dhuhr"
+                    "icha" -> "Isha"
+                    else -> command.name.replaceFirstChar {
+                        it.uppercase(Locale.US)
+                    }
+                }
+                jarvis2Fetch("prayer", text) {
+                    Jarvis2.prayerTimes(this)?.get(name)?.let {
+                        "$name is at $it today in Tangier."
+                    }
+                }
+            }
+            is Jarvis2.Command.FocusStart -> {
+                if (!Prefs.jarvis2Focus(this)) {
+                    return jarvis2Off("Focus")
+                }
+                Jarvis2.setFocusEndsAt(
+                    this, System.currentTimeMillis() +
+                        command.minutes * 60_000L)
+                Jarvis2.setFocusAnnounced(this, false)
+                jarvis2Say(
+                    "Focus started, Isaac — " +
+                        "${command.minutes} minutes. I will " +
+                        "tell you when it ends. Phone down, " +
+                        "you got this.",
+                    "focus", text)
+            }
+            is Jarvis2.Command.FocusStop -> {
+                Jarvis2.setFocusEndsAt(this, 0L)
+                Jarvis2.setFocusAnnounced(this, true)
+                jarvis2Say("Focus stopped, Isaac.", "focus", text)
+            }
+            is Jarvis2.Command.FocusStatus -> {
+                val ends = Jarvis2.focusEndsAt(this)
+                val left = (ends - System.currentTimeMillis()) /
+                    60000
+                jarvis2Say(
+                    if (ends > 0 && left >= 0) {
+                        "Focus: $left minutes left, Isaac."
+                    } else {
+                        "No focus session running. Say focus " +
+                            "to start 25 minutes."
+                    },
+                    "focus", text)
+            }
+            is Jarvis2.Command.ScreenTime -> {
+                if (!Prefs.jarvis2Focus(this)) {
+                    return jarvis2Off("Focus and screen time")
+                }
+                val line = Jarvis2.screenTimeLine(this)
+                jarvis2Say(
+                    line ?: "Screen time needs one permission, " +
+                        "Isaac: long-press me, Jarvis wave 2, " +
+                        "tap \"Allow usage access\", find xs " +
+                        "and switch it on.",
+                    "screen-time", text)
+            }
+            is Jarvis2.Command.Spent -> {
+                if (!Prefs.jarvis2MoneyDiary(this)) {
+                    return jarvis2Off("Money diary")
+                }
+                Jarvis2.addExpense(
+                    this, command.amount, command.what)
+                val (total, _) = Jarvis2.moneyWeek(this)
+                jarvis2Say(
+                    "Logged: " +
+                        "${LocalAbilities.formatNumber(command.amount)} " +
+                        "dirham on ${command.what}. This week: " +
+                        "${LocalAbilities.formatNumber(total)} dirham.",
+                    "money-diary", text)
+            }
+            is Jarvis2.Command.MoneyWeek -> {
+                if (!Prefs.jarvis2MoneyDiary(this)) {
+                    return jarvis2Off("Money diary")
+                }
+                val (total, lines) = Jarvis2.moneyWeek(this)
+                jarvis2Say(
+                    if (lines.isEmpty()) {
+                        "Money diary is empty this week, Isaac. " +
+                            "Say: I spent 50 dirham on food."
+                    } else {
+                        "This week you spent " +
+                            "${LocalAbilities.formatNumber(total)} " +
+                            "dirham. Recent: " +
+                            lines.joinToString(", ") + "."
+                    },
+                    "money-diary", text)
+            }
+            is Jarvis2.Command.MoneyUndo -> {
+                val undone = Jarvis2.undoExpense(this)
+                jarvis2Say(
+                    if (undone != null) {
+                        "Removed last expense: $undone."
+                    } else {
+                        "No expense to undo, Isaac."
+                    },
+                    "money-diary", text)
+            }
+            is Jarvis2.Command.ShopAdd -> {
+                if (!Prefs.jarvis2Shopping(this)) {
+                    return jarvis2Off("Shopping list")
+                }
+                val added = Jarvis2.shopAdd(this, command.item)
+                jarvis2Say(
+                    if (added) {
+                        "Added ${command.item} to your " +
+                            "shopping list."
+                    } else {
+                        "${command.item} is already on the list."
+                    },
+                    "shopping", text)
+            }
+            is Jarvis2.Command.ShopRemove -> {
+                val removed = Jarvis2.shopRemove(this, command.item)
+                jarvis2Say(
+                    if (removed) {
+                        "Removed ${command.item} from the list."
+                    } else {
+                        "I did not find ${command.item} on " +
+                            "the shopping list."
+                    },
+                    "shopping", text)
+            }
+            is Jarvis2.Command.ShopList -> {
+                if (!Prefs.jarvis2Shopping(this)) {
+                    return jarvis2Off("Shopping list")
+                }
+                val items = Jarvis2.shopping(this)
+                jarvis2Say(
+                    if (items.isEmpty()) {
+                        "Shopping list is empty. Say: add milk " +
+                            "to shopping list."
+                    } else {
+                        "Shopping list: " +
+                            items.joinToString(", ") + "."
+                    },
+                    "shopping", text)
+            }
+            is Jarvis2.Command.ShopClear -> {
+                askConfirm("clear your shopping list") {
+                    Jarvis2.shopClear(this)
+                    jarvis2Say(
+                        "Shopping list cleared, Isaac.",
+                        "shopping", text)
+                }
+            }
+            is Jarvis2.Command.Cook -> {
+                if (!Prefs.jarvis2Cooking(this)) {
+                    return jarvis2Off("Cooking helper")
+                }
+                cookingDish = command.dish
+                cookingStep = 1
+                askJarvisBrain(
+                    Jarvis2.cookPrompt(command.dish, 1),
+                    "cooking")
+            }
+            is Jarvis2.Command.CookNext -> {
+                if (cookingDish.isBlank()) {
+                    jarvis2Say(
+                        "No cooking in progress, Isaac. Say: " +
+                            "cook chicken tagine.",
+                        "cooking", text)
+                } else {
+                    cookingStep++
+                    askJarvisBrain(
+                        Jarvis2.cookPrompt(
+                            cookingDish, cookingStep),
+                        "cooking")
+                }
+            }
+            is Jarvis2.Command.CookStop -> {
+                cookingDish = ""
+                cookingStep = 0
+                jarvis2Say(
+                    "Cooking helper stopped. Enjoy, Isaac.",
+                    "cooking", text)
+            }
+            is Jarvis2.Command.HealthToggle -> {
+                Prefs.setJarvis2Health(this, command.on)
+                if (command.on) {
+                    Jarvis2.setLastWaterAt(
+                        this, System.currentTimeMillis())
+                    Jarvis2.setLastPostureAt(
+                        this, System.currentTimeMillis())
+                }
+                jarvis2Say(
+                    if (command.on) {
+                        "Health reminders on: water every " +
+                            "2 hours, posture every hour, " +
+                            "daytime only, screen on."
+                    } else {
+                        "Health reminders off, Isaac."
+                    },
+                    "health", text)
+            }
+            is Jarvis2.Command.WaterNow -> {
+                Jarvis2.setLastWaterAt(
+                    this, System.currentTimeMillis())
+                jarvis2Say(
+                    "Good, water logged. Next reminder in " +
+                        "about 2 hours if health reminders are on.",
+                    "health", text)
+            }
+            is Jarvis2.Command.Workout -> {
+                if (!Prefs.jarvis2Workout(this)) {
+                    return jarvis2Off("Workout coach")
+                }
+                jarvis2Say(
+                    Jarvis2.workoutLine(command.kind),
+                    "workout", text)
+            }
+            is Jarvis2.Command.MoodLog -> {
+                if (!Prefs.jarvis2Mood(this)) {
+                    return jarvis2Off("Mood log")
+                }
+                Jarvis2.moodAdd(this, command.mood)
+                val support = when {
+                    listOf("tired", "sad", "bad", "stressed",
+                        "angry", "sick").any {
+                        it in command.mood
+                    } -> " Rest a bit, drink water — " +
+                        "tomorrow is a new day, my bro."
+                    listOf("happy", "good", "great", "fine",
+                        "motivated").any {
+                        it in command.mood
+                    } -> " Love to hear it, keep going."
+                    else -> ""
+                }
+                jarvis2Say(
+                    "Mood logged: ${command.mood}.$support",
+                    "mood", text)
+            }
+            is Jarvis2.Command.MoodCheck -> {
+                if (!Prefs.jarvis2Mood(this)) {
+                    return jarvis2Off("Mood log")
+                }
+                jarvis2Say(
+                    "How are you feeling, Isaac? Say: " +
+                        "I feel happy, tired, stressed — " +
+                        "whatever is true.",
+                    "mood", text)
+            }
+            is Jarvis2.Command.MoodWeek -> {
+                val moods = Jarvis2.moodWeek(this)
+                jarvis2Say(
+                    if (moods.isEmpty()) {
+                        "No mood logged this week. Say mood " +
+                            "check to start."
+                    } else {
+                        "Your moods this week: " +
+                            moods.joinToString(", ") + "."
+                    },
+                    "mood", text)
+            }
+            is Jarvis2.Command.Quiz -> {
+                if (!Prefs.jarvis2Tutor(this)) {
+                    return jarvis2Off("Code tutor")
+                }
+                val item = Jarvis2.quizItem(command.topic)
+                pendingQuiz = item
+                pendingQuizAt = SystemClock.elapsedRealtime()
+                lastTopic = "quiz"
+                setPose(R.drawable.pose_happy)
+                say("Quiz time, Isaac. ${item.question}")
+                showCaption(item.question, 12000)
+                recordHistory(text, item.question)
+                backToIdle(12000)
+            }
+            is Jarvis2.Command.Teach -> {
+                if (!Prefs.jarvis2Tutor(this)) {
+                    return jarvis2Off("Code tutor")
+                }
+                askJarvisBrain(
+                    Jarvis2.teachPrompt(command.topic), "tutor")
+            }
+            is Jarvis2.Command.InterviewStart -> {
+                if (!Prefs.jarvis2Tutor(this)) {
+                    return jarvis2Off("Code tutor")
+                }
+                interviewMode = true
+                askJarvisBrain(
+                    Jarvis2.interviewPrompt("", first = true),
+                    "interview")
+            }
+            is Jarvis2.Command.InterviewStop -> {
+                interviewMode = false
+                jarvis2Say(
+                    "Interview practice done, Isaac. You are " +
+                        "getting ready for Europe, one answer " +
+                        "at a time.",
+                    "interview", text)
+            }
+            is Jarvis2.Command.JournalAdd -> {
+                if (!Prefs.jarvis2Journal(this)) {
+                    return jarvis2Off("Journal")
+                }
+                Jarvis2.journalAdd(this, command.text)
+                jarvis2Say(
+                    "Saved to your journal, Isaac.",
+                    "journal", text)
+            }
+            is Jarvis2.Command.JournalToday -> {
+                val entries = Jarvis2.journalToday(this)
+                jarvis2Say(
+                    if (entries.isEmpty()) {
+                        "No journal today yet. Say journal, " +
+                            "then one sentence about your day."
+                    } else {
+                        "Today you wrote: " +
+                            entries.joinToString(". ") + "."
+                    },
+                    "journal", text)
+            }
+            is Jarvis2.Command.JournalSummary -> {
+                if (!Prefs.jarvis2Journal(this)) {
+                    return jarvis2Off("Journal")
+                }
+                val week = Jarvis2.journalWeekText(this)
+                if (week.isBlank()) {
+                    jarvis2Say(
+                        "Journal is empty this week, Isaac. " +
+                            "Say journal, then a sentence " +
+                            "about your day, a few days in a row.",
+                        "journal", text)
+                } else {
+                    askJarvisBrain(
+                        Jarvis2.journalSummaryPrompt(week),
+                        "journal")
+                }
+            }
+            is Jarvis2.Command.BirthdaySet -> {
+                if (!Prefs.jarvis2People(this)) {
+                    return jarvis2Off("People memory")
+                }
+                Jarvis2.birthdaySet(
+                    this, command.name, command.date)
+                jarvis2Say(
+                    "Saved: ${command.name} birthday on " +
+                        "${command.date}.",
+                    "people", text)
+            }
+            is Jarvis2.Command.Birthdays -> {
+                val days = Jarvis2.birthdaysText(this)
+                jarvis2Say(
+                    if (days.isBlank()) {
+                        "No birthdays saved. Say: Ahmed " +
+                            "birthday is 12 march."
+                    } else {
+                        "Birthdays: $days."
+                    },
+                    "people", text)
+            }
+            is Jarvis2.Command.GiftSet -> {
+                if (!Prefs.jarvis2People(this)) {
+                    return jarvis2Off("People memory")
+                }
+                Jarvis2.giftSet(this, command.name, command.idea)
+                jarvis2Say(
+                    "Gift idea saved for ${command.name}: " +
+                        "${command.idea}.",
+                    "people", text)
+            }
+            is Jarvis2.Command.GiftAsk -> {
+                if (!Prefs.jarvis2People(this)) {
+                    return jarvis2Off("People memory")
+                }
+                val person = Jarvis2.person(this, command.name)
+                val known = person?.let {
+                    listOf(
+                        it.optString("birthday")
+                            .takeIf { b -> b.isNotBlank() }
+                            ?.let { b -> "birthday $b" },
+                        it.optString("gift")
+                            .takeIf { g -> g.isNotBlank() }
+                            ?.let { g -> "saved gift idea: $g" }
+                    ).filterNotNull().joinToString(", ")
+                } ?: ""
+                askJarvisBrain(
+                    Jarvis2.giftPrompt(command.name, known),
+                    "people")
+            }
+            is Jarvis2.Command.Flashlight -> {
+                if (!Prefs.jarvis2System(this)) {
+                    return jarvis2Off("System control")
+                }
+                jarvis2Say(
+                    Jarvis2.setFlashlight(this, command.on),
+                    "system", text)
+            }
+            is Jarvis2.Command.Brightness -> {
+                if (!Prefs.jarvis2System(this)) {
+                    return jarvis2Off("System control")
+                }
+                jarvis2Say(
+                    Jarvis2.setBrightness(this, command.level),
+                    "system", text)
+            }
+            is Jarvis2.Command.Music -> {
+                if (!Prefs.jarvis2System(this)) {
+                    return jarvis2Off("System control")
+                }
+                jarvis2Say(
+                    Jarvis2.musicKey(this, command.action),
+                    "system", text)
+            }
+            is Jarvis2.Command.Volume -> {
+                if (!Prefs.jarvis2System(this)) {
+                    return jarvis2Off("System control")
+                }
+                jarvis2Say(
+                    Jarvis2.volumeKey(this, command.up),
+                    "system", text)
+            }
+            is Jarvis2.Command.FindPhone -> {
+                startFindRing()
+                jarvis2Say(
+                    "Ringing loud, Isaac! Say stop ringing " +
+                        "or tap me when you find it.",
+                    "find-phone", text)
+            }
+            is Jarvis2.Command.StopRinging -> {
+                stopFindRing()
+                jarvis2Say(
+                    "Ring stopped. Found it, Isaac.",
+                    "find-phone", text)
+            }
+            is Jarvis2.Command.Sos -> {
+                val number = Prefs.sosNumber(this)
+                if (number.isBlank()) {
+                    jarvis2Say(
+                        "No SOS number saved, Isaac. " +
+                            "Long-press me, Jarvis wave 2, " +
+                            "save a trusted number. In real " +
+                            "danger call 19 for police or " +
+                            "15 for ambulance in Morocco.",
+                        "sos", text)
+                } else {
+                    askConfirm(
+                        "open the dialer with your SOS " +
+                            "number $number"
+                    ) {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Intent.ACTION_DIAL,
+                                    Uri.parse("tel:$number")
+                                ).addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK))
+                            jarvis2Say(
+                                "Dialer open with $number, " +
+                                    "Isaac. Tap call. Stay safe.",
+                                "sos", text)
+                        } catch (_: Exception) {
+                            jarvis2Say(
+                                "I could not open the dialer, " +
+                                    "Isaac. Call $number " +
+                                    "yourself, or 19 for police.",
+                                "sos", text)
+                        }
+                    }
+                }
+            }
+            is Jarvis2.Command.Outfit -> {
+                jarvis2Fetch("outfit", text) {
+                    Jarvis2.outfitLine()
+                }
+            }
+            is Jarvis2.Command.Suggestion -> {
+                if (!Prefs.jarvis2Proactive(this)) {
+                    return jarvis2Off("Proactive suggestions")
+                }
+                jarvis2Say(
+                    Jarvis2.suggestionLine(
+                        this, LocalAbilities.hourNow() >= 17),
+                    "suggestion", text)
+            }
+        }
+        return true
+    }
+
+    // ---- find-my-phone ring (loud, alarm stream) ----
+    private fun startFindRing() {
+        stopFindRing()
+        try {
+            val am = getSystemService(AUDIO_SERVICE)
+                as AudioManager
+            findRingPrevVolume = am.getStreamVolume(
+                AudioManager.STREAM_ALARM)
+            am.setStreamVolume(
+                AudioManager.STREAM_ALARM,
+                am.getStreamMaxVolume(AudioManager.STREAM_ALARM),
+                0)
+            val uri = RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(
+                    RingtoneManager.TYPE_RINGTONE)
+            findRing = RingtoneManager.getRingtone(this, uri)
+            findRing?.audioAttributes =
+                android.media.AudioAttributes.Builder()
+                    .setUsage(
+                        android.media.AudioAttributes
+                            .USAGE_ALARM)
+                    .build()
+            findRing?.play()
+            val vibrator = getSystemService(VIBRATOR_SERVICE)
+                as? Vibrator
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator?.vibrate(
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0, 400, 200, 400), 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator?.vibrate(longArrayOf(0, 400, 200, 400), 0)
+            }
+            // Auto-stop after 60 seconds so it never rings
+            // forever in a pocket.
+            handler.postDelayed({ stopFindRing() }, 60_000)
+        } catch (_: Exception) {
+            findRing = null
+        }
+    }
+
+    private fun stopFindRing() {
+        try { findRing?.stop() } catch (_: Exception) {}
+        findRing = null
+        try {
+            (getSystemService(VIBRATOR_SERVICE) as? Vibrator)
+                ?.cancel()
+        } catch (_: Exception) {}
+        if (findRingPrevVolume >= 0) {
+            try {
+                (getSystemService(AUDIO_SERVICE) as AudioManager)
+                    .setStreamVolume(
+                        AudioManager.STREAM_ALARM,
+                        findRingPrevVolume, 0)
+            } catch (_: Exception) {}
+            findRingPrevVolume = -1
+        }
+    }
+
+    /**
+     * Wave-2 watchdog work, throttled: prayer-time announce,
+     * focus end, health reminders, anti-scroll nudge,
+     * proactive morning/evening suggestion. Only speaks when
+     * the screen is on, he is not speaking/thinking, not in
+     * game-mode quiet, and not tap-paused. Each fires once
+     * per its window (persisted keys), never spams.
+     */
+    private fun jarvis2Watchdog() {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastJarvis2CheckAt < 30_000) return
+        lastJarvis2CheckAt = nowMs
+        if (!screenOn || speaking || thinking ||
+            manualListeningPaused || Prefs.gameModeQuiet(this)
+        ) return
+        val hour = LocalAbilities.hourNow()
+        val today = LocalAbilities.todayKey()
+
+        // Focus session end.
+        val focusEnds = Jarvis2.focusEndsAt(this)
+        if (focusEnds > 0 && nowMs >= focusEnds &&
+            !Jarvis2.focusAnnounced(this)
+        ) {
+            Jarvis2.setFocusAnnounced(this, true)
+            Jarvis2.setFocusEndsAt(this, 0L)
+            setPose(R.drawable.pose_happy)
+            say("Focus done, my bro Isaac! Take 5 minutes " +
+                "break, stretch, drink water. Say focus " +
+                "for another round.")
+            showCaption("Focus done — 5 minute break.", 8000)
+            backToIdle(9000)
+            return
+        }
+
+        // Prayer-time announce (cached times only, no network
+        // in the watchdog; cache fills on prayer/briefing ask).
+        if (Prefs.jarvis2Prayer(this) &&
+            Prefs.jarvis2PrayerReminder(this)
+        ) {
+            val times = Jarvis2.cachedPrayerTimes(this)
+            if (times != null) {
+                val nowMin = hour * 60 +
+                    Calendar.getInstance().get(Calendar.MINUTE)
+                for ((name, hhmm) in times) {
+                    if (name == "Sunrise") continue
+                    val parts = hhmm.split(":")
+                    val at = (parts.getOrNull(0)
+                        ?.toIntOrNull() ?: continue) * 60 +
+                        (parts.getOrNull(1)?.toIntOrNull()
+                            ?: continue)
+                    val key = "$today:$name"
+                    if (nowMin in at..at + 2 &&
+                        Jarvis2.lastPrayerAnnounced(this) != key
+                    ) {
+                        Jarvis2.setLastPrayerAnnounced(this, key)
+                        setPose(R.drawable.pose_wave)
+                        say("Isaac, it is time for $name " +
+                            "prayer, $hhmm.")
+                        showCaption(
+                            "$name prayer — $hhmm", 10000)
+                        backToIdle(10000)
+                        return
+                    }
+                }
+            }
+        }
+
+        // Health reminders: water 2h, posture 1h, daytime.
+        if (Prefs.jarvis2Health(this) && hour in 8..22) {
+            if (nowMs - Jarvis2.lastWaterAt(this) >
+                2 * 3600_000L
+            ) {
+                Jarvis2.setLastWaterAt(this, nowMs)
+                say("Water break, Isaac. Drink a glass, " +
+                    "then say I drank water.")
+                showCaption("Drink water.", 8000)
+                backToIdle(8000)
+                return
+            }
+            if (nowMs - Jarvis2.lastPostureAt(this) >
+                3600_000L
+            ) {
+                Jarvis2.setLastPostureAt(this, nowMs)
+                say("Posture check, Isaac — sit straight, " +
+                    "roll your shoulders, look far for " +
+                    "20 seconds.")
+                showCaption("Posture + eye break.", 8000)
+                backToIdle(8000)
+                return
+            }
+        }
+
+        // Anti-scroll: social app foreground 30+ minutes
+        // (45 during focus: 15), nudge max once per hour.
+        if (Prefs.jarvis2Focus(this) &&
+            nowMs - lastUsageCheckAt > 120_000
+        ) {
+            lastUsageCheckAt = nowMs
+            val fg = Jarvis2.foregroundApp(this)
+            if (fg != null && Jarvis2.isScrollApp(fg.first)) {
+                val limit = if (focusEnds > nowMs) 15 else 30
+                if (fg.second >= limit &&
+                    nowMs - Jarvis2.lastScrollNudgeAt(this) >
+                    3600_000L
+                ) {
+                    Jarvis2.setLastScrollNudgeAt(this, nowMs)
+                    say("Isaac, ${fg.second} minutes scrolling. " +
+                        "Your future self says: one small " +
+                        "step — German drill, quiz me, or " +
+                        "focus session?")
+                    showCaption(
+                        "Scrolling ${fg.second} min — " +
+                            "small step time.", 9000)
+                    backToIdle(9000)
+                    return
+                }
+            }
+        }
+
+        // Proactive suggestion: once morning, once evening.
+        if (Prefs.jarvis2Proactive(this)) {
+            val slot = when (hour) {
+                in 8..10 -> "morning"
+                in 19..21 -> "evening"
+                else -> null
+            }
+            if (slot != null) {
+                val key = "$today:$slot"
+                if (Jarvis2.lastSuggestionKey(this) != key) {
+                    Jarvis2.setLastSuggestionKey(this, key)
+                    setPose(R.drawable.pose_wave)
+                    say(Jarvis2.suggestionLine(
+                        this, slot == "evening"))
+                    showCaption("Suggestion for you, Isaac.", 9000)
+                    backToIdle(10000)
+                }
+            }
+        }
+    }
+
+    /** Full briefing: weather, reminders, anime, battery,
+     *  German phrase, subscriptions, one headline. */
+    private fun speakBriefing() {
+        setPose(R.drawable.pose_wave)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        Thread {
+            val weather = LocalAbilities.weather(tomorrow = false)
+            val headline = if (Prefs.jarvisNews(this)) {
+                Jarvis.newsHeadlines().firstOrNull()
+            } else null
+            val prayer = if (Prefs.jarvis2Prayer(this)) {
+                Jarvis2.prayerTimes(this)?.let {
+                    Jarvis2.nextPrayerLine(it)
+                }
+            } else null
+            handler.post {
+                thinking = false
+                if (destroyed) return@post
+                val parts = mutableListOf(
+                    "Briefing, my bro Isaac. " +
+                        LocalAbilities.dateToday() + " " +
+                        LocalAbilities.timeNow())
+                if (weather != null) parts.add(weather)
+                val reminders = Reminders.todayTexts(this)
+                parts.add(
+                    if (reminders.isEmpty()) {
+                        "No reminders today."
+                    } else {
+                        "Reminders: " + reminders.take(3)
+                            .joinToString(", ") + "."
+                    }
+                )
+                when (Calendar.getInstance()
+                    .get(Calendar.DAY_OF_WEEK)) {
+                    Calendar.SATURDAY -> parts.add(
+                        "Black Clover drops today at 16:30.")
+                    Calendar.FRIDAY -> parts.add(
+                        "Tokyo Revengers drops today at 19:30.")
+                    Calendar.SUNDAY -> parts.add(
+                        "Anime check day — say anime news.")
+                }
+                LocalAbilities.batteryPercent(this)?.let {
+                    parts.add("Battery $it percent.")
+                }
+                val subs = Jarvis.subscriptionsText(this)
+                if (subs.isNotBlank()) {
+                    parts.add("Subscriptions tracked: $subs.")
+                }
+                if (Prefs.jarvisGerman(this)) {
+                    val (de, en) = Jarvis.germanToday()
+                    parts.add("German: $de It means: $en")
+                }
+                headline?.let { parts.add("Headline: $it") }
+                prayer?.let { parts.add(it) }
+                if (Prefs.jarvis2Proactive(this)) {
+                    parts.add(Jarvis2.suggestionLine(
+                        this,
+                        LocalAbilities.hourNow() >= 17))
+                }
+                lastTopic = "briefing"
+                setPose(R.drawable.pose_happy)
+                val spoken = parts.joinToString(" ")
+                say(spoken)
+                showCaption(spoken.take(400), 14000)
+                recordHistory(lastCommandText, spoken)
+                backToIdle(14000)
+            }
+        }.start()
+    }
+
+    private fun openAlarmClock(hour: Int, minute: Int) {
+        try {
+            markAppOpened()
+            startActivity(
+                Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, hour)
+                    putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                    putExtra(AlarmClock.EXTRA_MESSAGE, "xs alarm")
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Exception) { /* clock app missing */ }
+    }
+
+    private fun finishGoodNight(extra: String) {
+        setPose(R.drawable.pose_sleep)
+        catView.state = CatState.SLEEP
+        // Sleep listening until morning; tap wakes sooner,
+        // screen-off stops him anyway.
+        wakePausedUntil = SystemClock.elapsedRealtime() +
+            8 * 60 * 60 * 1000L
+        handler.removeCallbacks(wakeRunnable)
+        cancelWakeSession()
+        say("$extra Good night, my bro Isaac.")
+        showCaption("Good night — sleeping. Tap me to wake.", 8000)
+    }
+
+    // ---- call helper ----
+    private fun onCallEvent(event: NotificationHub.CallEvent) {
+        if (destroyed || !Prefs.jarvisCall(this)) return
+        if (event.missed) {
+            lastMissedCaller = event.caller
+            pendingCaller = ""
+            if (!Prefs.gameModeQuiet(this) && screenOn &&
+                !speaking && !thinking
+            ) {
+                setPose(R.drawable.pose_wave)
+                say("Missed call from ${event.caller}, Isaac. " +
+                    "Say call back and I open the dialer.")
+                showCaption(
+                    "Missed call: ${event.caller}\nSay \"call back\"",
+                    10000)
+                backToIdle(10000)
+            }
+            return
+        }
+        pendingCaller = event.caller
+        pendingCallerAt = SystemClock.elapsedRealtime()
+        setPose(R.drawable.pose_wave)
+        // Caption always; voice short so it does not fight the
+        // ringtone for long.
+        showCaption(
+            "Call from ${event.caller}\nSay \"answer\" or \"reject\"",
+            15000)
+        if (!Prefs.gameModeQuiet(this)) {
+            say("Call from ${event.caller}, Isaac. " +
+                "Answer, or reject?")
+        }
+        backToIdle(15000)
+    }
+
+    private fun telecom(): TelecomManager? = try {
+        getSystemService(TELECOM_SERVICE) as TelecomManager
+    } catch (_: Exception) { null }
+
+    private fun hasCallPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun answerCall() {
+        if (!Prefs.jarvisCall(this)) { jarvisOff("Call helper"); return }
+        val ringing = pendingCaller.isNotBlank() &&
+            SystemClock.elapsedRealtime() - pendingCallerAt < 60_000
+        if (!ringing && !inCallNow()) {
+            answerLocal(
+                "No call is ringing right now, Isaac.", "call")
+            return
+        }
+        if (!hasCallPermission()) {
+            answerLocal(
+                "I need the answer-calls permission first, " +
+                    "Isaac — allow it in xs settings, then I " +
+                    "can answer by voice.", "call")
+            return
+        }
+        try {
+            telecom()?.acceptRingingCall()
+            pendingCaller = ""
+            showCaption("Answered.", 4000)
+        } catch (_: Exception) {
+            answerLocal(
+                "Android blocked answering, Isaac. Tap answer " +
+                    "on the call screen this time.", "call")
+        }
+    }
+
+    private fun rejectCall() {
+        if (!Prefs.jarvisCall(this)) { jarvisOff("Call helper"); return }
+        if (!inCallNow() && pendingCaller.isBlank()) {
+            answerLocal("No call to reject, Isaac.", "call")
+            return
+        }
+        if (!hasCallPermission()) {
+            answerLocal(
+                "I need the answer-calls permission to reject " +
+                    "by voice, Isaac — allow it in xs settings.",
+                "call")
+            return
+        }
+        try {
+            @Suppress("DEPRECATION")
+            val ended = telecom()?.endCall() ?: false
+            pendingCaller = ""
+            if (ended) {
+                showCaption("Call rejected.", 4000)
+                say("Rejected, Isaac.")
+            } else {
+                answerLocal(
+                    "Android would not end it, Isaac. Tap " +
+                        "reject on the call screen.", "call")
+            }
+        } catch (_: Exception) {
+            answerLocal(
+                "Android blocked rejecting, Isaac. Tap reject " +
+                    "on the call screen this time.", "call")
+        }
+    }
+
+    private fun callBack() {
+        if (!Prefs.jarvisCall(this)) { jarvisOff("Call helper"); return }
+        val who = lastMissedCaller
+        if (who.isBlank()) {
+            answerLocal(
+                "No missed call saved, Isaac. Say call, then " +
+                    "the name or number.", "call")
+            return
+        }
+        askConfirm("open the dialer to call back $who") {
+            markAppOpened()
+            say(AppCommands.openDialer(this, who))
+            backToIdle(5000)
+        }
+    }
+
+    // ---- location reminders (coarse, transition only) ----
+    private fun hasLocationPermission(): Boolean =
+        checkSelfPermission(
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+
+    private fun lastKnownLocation(): Location? {
+        if (!hasLocationPermission()) return null
+        return try {
+            val lm = getSystemService(LOCATION_SERVICE)
+                as LocationManager
+            listOf(
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.GPS_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).mapNotNull { provider ->
+                try {
+                    lm.getLastKnownLocation(provider)
+                } catch (_: Exception) { null }
+            }.maxByOrNull { it.time }
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * Watchdog hook (throttled to once a minute): coarse
+     * distance to saved home; fire reminders only on the
+     * home/leave transition. No tracking, no map, no upload.
+     */
+    private fun checkLocationReminders() {
+        if (!Prefs.jarvisLocation(this) || !Prefs.hasHome(this)) return
+        if (Jarvis.locReminders(this).isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastLocCheckAt < 60_000) return
+        lastLocCheckAt = now
+        val loc = lastKnownLocation() ?: return
+        val home = Location("home").apply {
+            latitude = Prefs.homeLat(this@OverlayService).toDouble()
+            longitude = Prefs.homeLon(this@OverlayService).toDouble()
+        }
+        val homeNow = loc.distanceTo(home) <= 250f
+        val before = wasHome
+        wasHome = homeNow
+        if (before == null || before == homeNow) return
+        val fired = Jarvis.takeLocReminders(this, homeNow)
+        if (fired.isEmpty() || speaking || thinking) return
+        setPose(R.drawable.pose_wave)
+        say(
+            (if (homeNow) "Welcome home, Isaac. "
+             else "Leaving home, Isaac. ") +
+                fired.joinToString(". ") { it.what } + "."
+        )
+        backToIdle(10000)
+    }
+
+    // ---- PC link (honest: queue when unreachable) ----
+    private fun pcSend(command: String) {
+        if (!Prefs.jarvisPc(this)) { jarvisOff("PC link"); return }
+        val ip = Prefs.pcIp(this)
+        if (ip.isBlank()) {
+            Jarvis.pcEnqueue(this, command)
+            answerLocal(
+                "Queued for your PC, Isaac. First type your " +
+                    "PC address in xs settings, Jarvis section, " +
+                    "and run the desktop listener — then I " +
+                    "send it for real.", "pc")
+            return
+        }
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        val port = Prefs.pcPort(this)
+        Thread {
+            // Flush the queue first, then this command.
+            val queued = Jarvis.pcQueue(this)
+            var sent = 0
+            for (old in queued) {
+                if (Jarvis.pcSend(ip, port, old)) sent++ else break
+            }
+            if (sent == queued.size && queued.isNotEmpty()) {
+                Jarvis.pcClearQueue(this)
+            }
+            val ok = Jarvis.pcSend(ip, port, command)
+            if (!ok) Jarvis.pcEnqueue(this, command)
+            handler.post {
+                thinking = false
+                if (destroyed) return@post
+                answerLocal(
+                    if (ok) {
+                        "Sent to your PC, Isaac: $command." +
+                            if (sent > 0) {
+                                " Also sent $sent queued."
+                            } else ""
+                    } else {
+                        "PC did not answer, Isaac — queued: " +
+                            "$command. Same Wi-Fi and the " +
+                            "desktop listener running, then it " +
+                            "goes through."
+                    }, "pc")
+            }
+        }.start()
+    }
+
     /** Local answer: speak, remember topic + history, learn locally. */
     private fun answerLocal(answer: String, topic: String) {
         lastTopic = topic
@@ -1706,6 +3871,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun onVoiceDone(gen: Int) {
         if (gen != speechGen) return // replaced; not ours
         speaking = false
+        // A notification held while he was speaking goes next.
+        if (tryAnnounceQueuedNotif()) return
         // Speaking was the only pause: straight back to listening.
         refreshListeningVisual()
         scheduleWake(WAKE_RESTART_MS)
@@ -2026,6 +4193,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         } catch (_: Exception) {}
         clearStuckFlags()
+        // Held notifications announce once speech/call/screen
+        // allows; expiry keeps them from going stale.
+        tryAnnounceQueuedNotif()
+        checkLocationReminders()
+        jarvis2Watchdog()
         if (shouldAmbientListen() && !speaking && !thinking &&
             !listeningForCommand && !recognizerBusy
         ) {
@@ -2404,7 +4576,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "weather", "timer", "remind", "alarm", "battery", "time",
             "stop", "forget", "calculate", "tap", "click", "type",
             "write", "scroll", "send", "saying", "back", "home",
-            "recents", "screen")
+            "recents", "screen", "reply", "ignore", "snooze")
         return alts.maxByOrNull { alt ->
             val lower = alt.lowercase(Locale.US)
             var score = 0
@@ -2457,6 +4629,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             controlFlowGen++
             pendingConfirmAction = null
             pendingConfirmLabel = ""
+            clearPendingNotif()
             stopSpeaking()
             thinking = false
             listeningForCommand = false
@@ -2469,11 +4642,23 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         if ((speaking || thinking) && !listeningForCommand &&
             pendingClarifyCandidate.isEmpty() &&
-            pendingConfirmAction == null
+            pendingConfirmAction == null &&
+            pendingNotifFresh() == null
         ) {
             scheduleWake(WAKE_RESTART_MS); return
         }
-        if (heard.isNotEmpty() && !listeningForCommand && isOwnEcho(heard)) {
+        // Own-echo guard, with one exemption: short answers to a
+        // question xs just asked ("yes", "reply", "ignore"…) are
+        // words from his own spoken question, so the echo check
+        // would swallow Isaac's real answer after speech ends.
+        // The recognizer does not listen while he speaks, so a
+        // post-speech answer is Isaac, not echo.
+        val awaitingAnswer = pendingConfirmAction != null ||
+            pendingClarifyCandidate.isNotEmpty() ||
+            pendingNotifFresh() != null
+        if (heard.isNotEmpty() && !listeningForCommand &&
+            isOwnEcho(heard) && !(awaitingAnswer && !speaking)
+        ) {
             scheduleWake(WAKE_RESTART_MS); return
         }
         if (heard.isEmpty()) {
@@ -2569,6 +4754,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 else -> pendingClarifyCandidate = "" // new phrase wins
             }
+        }
+
+        // Notification answer: "reply …" / "open" / "ignore" /
+        // "snooze" while xs waits on a message he announced.
+        // Checked before wake-strip/stray-word filters so a bare
+        // "reply" or "ignore" still counts.
+        if (pendingNotifFresh() != null &&
+            handleNotificationAnswer(heard)
+        ) {
+            listeningForCommand = false
+            scheduleWake(WAKE_RESTART_MS)
+            return
         }
 
         // Strip wake prefix from every alternative, keep scores aligned.
