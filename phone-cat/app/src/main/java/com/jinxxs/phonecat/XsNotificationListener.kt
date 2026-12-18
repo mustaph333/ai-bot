@@ -102,20 +102,20 @@ class XsNotificationListener : NotificationListenerService() {
             ?.toString()?.trim().orEmpty()
         var text = extractText(n, extras)
 
-        // MessagingStyle carries the real last message + sender,
-        // better than the collapsed title/text on WhatsApp/IG.
+        // MessagingStyle messages live in extras as bundles
+        // (android.messages) — no androidx needed.
         try {
-            val style = Notification.MessagingStyle
-                .extractMessagingStyleFromNotification(n)
-            val last = style?.messages?.lastOrNull()
+            @Suppress("DEPRECATION")
+            val msgs = extras.getParcelableArray("android.messages")
+            val last = msgs?.lastOrNull() as? android.os.Bundle
             if (last != null) {
-                last.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-                    ?.let { text = it }
-                val who = if (Build.VERSION.SDK_INT >= 28) {
-                    last.senderPerson?.name?.toString()
-                } else {
-                    @Suppress("DEPRECATION") last.sender?.toString()
-                }
+                last.getCharSequence("text")?.toString()?.trim()
+                    ?.takeIf { it.isNotEmpty() }?.let { text = it }
+                val person = if (Build.VERSION.SDK_INT >= 28) {
+                    @Suppress("DEPRECATION")
+                    (last.getParcelable("sender_person") as? android.app.Person)?.name?.toString()
+                } else null
+                val who = person ?: last.getCharSequence("sender")?.toString()
                 who?.trim()?.takeIf { it.isNotEmpty() }?.let { sender = it }
             }
         } catch (_: Exception) { /* fall back to extras */ }
