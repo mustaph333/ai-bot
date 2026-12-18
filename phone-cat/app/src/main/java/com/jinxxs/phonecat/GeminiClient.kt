@@ -297,7 +297,7 @@ object GeminiClient {
                 } catch (_: Exception) { null }
                 lastError = "Gemini $code ($model): " +
                     (msg?.takeIf { it.isNotBlank() } ?: "no detail from Google")
-                if (code !in intArrayOf(400, 403, 404, 410)) {
+                if (code !in intArrayOf(400, 403, 404, 410, 429, 500, 502, 503, 504)) {
                     return null to when (code) {
                         429 -> "Gemini free limit hit for now. Wait a minute and ask again."
                         else -> lastError
