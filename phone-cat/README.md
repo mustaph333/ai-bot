@@ -3,7 +3,7 @@
 Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 tap him and talk, tap again to stop, drag to move, long-press for settings.
-Wake word **"xs"** — low-battery always-listen is on by default, with the mic beep muted.
+**Always hear** is on by default (2026-12-18): just talk, no wake word — "xs" was not caught, so wake is now just **"x"** when you want it. Mic beep muted.
 
 ## What he does
 - Floating overlay cat (poses: idle, wave, happy, think, sleep, angry sprite set)
@@ -19,25 +19,63 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   wake loop ignores his own voice.
   - Say **"watch anime"** → browser search for animenana.
   - Say **"ARC Raiders"** → he says honestly it's a PC game and opens its Steam page.
-- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` (2.5-flash 404s on new projects); exact Google error shown if all fail. Wake: wider "xs" variants (ex/exes/iks/yes xs…), top-3 recognition alternatives, longer silence tolerance.
+- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` (2.5-flash 404s on new projects); exact Google error shown if all fail. Hearing: "x"-centred variants (x/ex/eggs/axis/hey x… plus xs), top-3 recognition alternatives, longer silence tolerance.
 - Memory: say `remember ...`, he saves it on the phone and uses it in answers. Say `my notes` to hear them.
+- **Learning (Siri-like, on by default):** after each chat he extracts
+  durable facts, preferences, routines and corrections (local rules +
+  a Gemini pass when a key is present) and saves them **on this phone
+  only**. Relevant memories go into his brain prompt, so answers use
+  what he learned. He also learns command aliases from corrections
+  ("no, open X" teaches him what the last phrase meant; or teach
+  directly: "when I say <phrase>, open <app>") and your favourite
+  apps / usual times from use. **Secrets are never stored** —
+  passwords, keys, card numbers, codes are refused at every layer.
+  Say `what do you remember`, `forget that`, `forget everything`,
+  `stop learning` / `start learning`. Settings → **Learning** has the
+  on/off toggle, **View learned memory** and **Clear learned memory**.
+- **Bro brain:** his Gemini prompt carries bro's personality (warm
+  big-bro, short plain answers, verdict first, honest split, never
+  invent, one question when stuck, proactive one-line suggestions),
+  Isaac's profile (Tangier, developer-in-Europe goal, JINX XS videos,
+  anime favourites, ARC Raiders, German B1) and skills knowledge
+  (money guard, video hooks, RTX 2060 gaming, anime schedule).
+  Recent conversation is kept for follow-ups ("and tomorrow?",
+  "what about him?"). **Honest limit: he is Gemini + memory/skills,
+  not literally bro** — no access to bro's chats, accounts, files or
+  tools, and no system-wide phone control like real Siri (he cannot
+  read your messages, change system settings, or control other apps
+  beyond opening them).
+- **Siri abilities, no key/quota:** time/date, battery %, Tangier
+  weather (Open-Meteo, free, no key; "weather", "weather tomorrow"),
+  timers ("timer 5 minutes"), reminders ("remind me in 10 minutes
+  to …", "my reminders", "cancel timer") with notification + voice,
+  alarms via the system clock app ("set an alarm for 7 am" — you tap
+  save there), calculations ("what is 12 times 8", "15 percent of
+  200"), unit conversion ("10 kilometers in miles", "30 celsius in
+  fahrenheit"). **"stop" interrupts him mid-speech.**
+- **Proactive, light:** morning first unlock (5:00–12:00) he greets
+  once a day with Tangier weather + today's reminders + anime drop
+  (Black Clover Sat 16:30, Tokyo Revengers Fri 19:30) + your usual
+  app if he has really learned one. Low battery (20/15/10%) he warns
+  by voice once per level per day, unplugged only. No other nagging.
 - Sleep pose after 5 minutes idle. Wake him with a tap.
-- Listening for "xs" — **low-battery always-listen by default** after
-  this update (Isaac wants him always open, just no beep). A caption
-  explains it once. Whatever Isaac picks in settings AFTER this fix sticks — the
-  one-time default only overrides older saved choices so wake works
-  out of the box after the update.
-  - **Low-battery always listen** (default): ONLINE recognizer (the old
-    offline preference silently broke wake when no offline English model
-    was downloaded, while tap-to-talk worked — fixed 2026-12-17),
-    partial results ON (early "xs" trigger), screen-on only, pauses
-    at 25% battery unless charging (resumes by itself), mic restarts
-    0.8s after each listen (real errors back off to an 8s cap; silent
-    cycles never grow the gap). On start he shows "Listening for xs…"
-    briefly. Settings shows a wake status line (mode, last session,
-    last "xs" heard, last error) and a **Test wake** button.
-  - **Tap only**: zero idle battery, mic opens only when you tap him.
-  - **Always listen**: same fast restart, no battery gate, most battery.
+- **Always hear (default after this update)** — Isaac's order
+  2026-12-18 ("he could not catch xs, just make it x and always
+  hear"): continuous listening loop, mic restarts 0.8s after each
+  phrase/error (real errors back off to an 8s cap; silent cycles
+  never grow the gap), ONLINE recognizer, screen-on only, pauses
+  at 25% battery unless charging (resumes by itself), beep muted.
+  Every clear phrase (2+ words, or sleep/notes/anime) is treated
+  as a command/question with no wake word; a leading "x"/"xs" is
+  stripped, bare "x" gets "Yes, Isaac?", single stray words and
+  his own TTS echo are ignored, and the caption shows what he
+  heard (live partials too). On start he shows "Always hearing
+  you — just talk". Settings: **Always hear / Wake word "x" /
+  Tap only** — an explicit pick sticks across updates; the
+  one-time default only overrides older choices.
+  - **Wake word "x"**: only phrases starting with x/ex/eggs/axis/
+    hey x (xs variants kept) count. Same gates and restart.
+  - **Tap only**: zero idle battery, mic opens only on tap.
   **No beep:** around every mic start/end xs mutes the system +
   notification streams for 1 second and restores their exact prior
   mute states (a stream you muted yourself stays muted; overlapping
@@ -45,6 +83,17 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   calls still ring. Best-effort: an OEM recognizer beeping on some
   other stream cannot be silenced this way, and Android's green mic
   dot always shows while he listens.
+- **Voice recognition — "Teach xs my voice" (experimental):**
+  settings records 3 short samples and stores a simple voiceprint
+  (pitch + spectral bands) **only on this phone**. Tick **Only my
+  voice** and always-hear compares each phrase (parallel mic
+  capture beside the recognizer) and ignores clear mismatches
+  (other people/TV) with a caption. Honest limits: this is
+  pitch/timbre matching, **not security-grade speaker ID** — a
+  similar voice or TV can fool it; if the check cannot run (mic
+  conflict/silent capture/too-short phrase) he answers anyway
+  rather than ignoring Isaac, and says why once. Default OFF
+  until enrolled and ticked. **Forget my voice** deletes it.
 - Voice: **Kokoro offline (Fenrir) by default** — Isaac's pick #2,
   a natural deep male voice that runs fully on the phone (no
   internet, key or quota). One-time download in **3) His voice** →
@@ -93,16 +142,26 @@ Wake word **"xs"** — low-battery always-listen is on by default, with the mic 
   reads markdown, emoji or links out loud.
 
 ## Voice commands (hands-free)
-Say **"xs"** then the command (a listen mode on), or tap the cat and speak. Voice only — there is no typing.
+Just talk (always-hear default), say **"x"** then the command (wake-x mode), or tap the cat and speak. Voice only — there is no typing.
 
 | Say | He does |
 |---|---|
-| `xs open WhatsApp` | Opens the app. Works for WhatsApp, Instagram, TikTok, YouTube, Telegram, Chrome, Gmail, Maps, Spotify, Facebook, Messenger, Camera, Settings, Play Store, Netflix, Discord, X/Twitter, Snapchat, Gallery/Photos, Clock, Calculator — and any other installed app, matched by its home-screen name. Not installed = he says so. |
-| `xs open anime` | Browser search for animenana. |
-| `xs call <name or number>` | Opens the **dialer only** (number pre-filled if you said one). He never places the call — you tap call yourself. |
-| `xs search <thing>` | Web search in the browser. |
-| `xs remember <thing>` | Saves a note on the phone. `xs my notes` reads them back. |
-| `xs go to sleep` | Sleep pose until you tap him. |
+| `open WhatsApp` | Opens the app. Works for WhatsApp, Instagram, TikTok, YouTube, Telegram, Chrome, Gmail, Maps, Spotify, Facebook, Messenger, Camera, Settings, Play Store, Netflix, Discord, X/Twitter, Snapchat, Gallery/Photos, Clock, Calculator — and any other installed app, matched by its home-screen name. Not installed = he says so. |
+| `open anime` | Browser search for animenana. |
+| `call <name or number>` | Opens the **dialer only** (number pre-filled if you said one). He never places the call — you tap call yourself. |
+| `search <thing>` | Web search in the browser. |
+| `remember <thing>` | Saves a note on the phone. `my notes` reads them back. |
+| `what do you remember` | Reads back what he learned about you. `forget that` drops the last item. |
+| `what time is it` / `what day is it` | Time / date, no key needed. |
+| `weather` / `weather tomorrow` | Tangier weather (Open-Meteo, free). |
+| `battery` | Battery percent + charging state. |
+| `timer 5 minutes` | Timer; notification + voice when done. |
+| `remind me in 10 minutes to <thing>` | Reminder; notification + voice. `my reminders`, `cancel timer`. |
+| `set an alarm for 7 am` | Opens the clock app with the alarm ready — you tap save. |
+| `what is 12 times 8` | Calculator. Also percent-of, plus/minus/divided by. |
+| `10 kilometers in miles` | Unit conversion (length, weight, volume, temperature). |
+| `stop` | Cuts him off mid-speech. |
+| `go to sleep` | Sleep pose + listening paused 5 minutes (tap wakes sooner). |
 
 Anything else you say goes to his Gemini brain as chat.
 
@@ -123,7 +182,7 @@ The APK is built by GitHub Actions, free:
    The key stays in the app's private storage on your phone. Never send it in chat.
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
-5. Optional: pick how he listens for "xs" — low-battery always listen (default, beep muted), tap only, or always listen. Your pick sticks.
+5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice**, then tick **Only my voice**.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or
    quota, just internet. Prefer Gemini? Pick **Cloud voice** (uses your
@@ -155,25 +214,41 @@ Stop him anytime: open the app → **Stop floating cat**.
 
 ## Honest limits
 - Debug APK (not Play Store signed) — fine for your own phone.
-- Wake word uses Android's speech recognizer in a loop when a listen mode is
-  on: it costs battery and needs the mic permission; tap-to-talk is the cheap
-  way. Honest note: there is no free magic wake word like "Hey Google" — that
-  uses a special chip normal apps cannot use. Low-battery mode (online recognizer,
-  screen-on only, 25% battery gate, 0.8s restart) is the cheap version,
-  not a zero-cost one, and reaction is faster, battery a bit higher.
+- **Not real Siri, not literally bro.** The brain is Gemini (your free
+  key/quota) + learned memory + a bro-style prompt. No access to
+  bro's chats/accounts/files, no reading messages, no system-wide
+  control, no controlling other apps beyond opening them. Learning
+  extraction can occasionally save something wrong — "forget that"
+  and settings → Clear learned memory are the fix. Each brain chat
+  plus learning pass spends a little free Gemini quota; local
+  abilities (time, weather, timers, calc…) spend none.
+- Timers/reminders: exact timing on Android 12+ needs Settings →
+  **Allow exact timers/reminders** for xs; without it they can land
+  a few minutes late in deep sleep. The notification always lands;
+  the voice part needs the cat service reachable — if Android blocks
+  starting it from the background, you get the notification only.
+  Weather needs internet (Open-Meteo). Always-hear remains the
+  biggest battery cost; learning itself is tiny.
+- Always-hear/wake-x use Android's speech recognizer in a loop: it
+  costs battery (always-hear most), needs mic permission + internet
+  (online recognizer), and may react to TV/other people unless
+  "Only my voice" is on. Tap-to-talk is the cheap way. There is no
+  free magic wake word like "Hey Google" — that uses a special chip
+  normal apps cannot use. Screen-on only, 25% battery gate, 0.8s
+  restart keep the cost bounded, not zero.
 - **Mic beep / green dot over and over?** That is Android's privacy indicator —
   it appears (and some phones beep) every time any app opens the microphone.
-  Any listen mode must reopen the mic in a loop to hear "xs", so the
+  Always-hear/wake-x must reopen the mic in a loop, so the
   indicator keeps coming back; it cannot be hidden. The beep is handled:
   xs mutes the system + notification streams for 1s around each
   recognizer start/end (including natural results/errors and cancels)
   and restores their exact prior mute states — ringtone never touched,
   a stream you muted yourself stays muted, overlapping windows extend
-  instead of restoring early. Low-battery always-listen is the default
-  after this update, restarting the mic 0.8s after each listen
-  (real errors back off to an 8s cap), and he
-  pauses while speaking, thinking, after opening an app, while the
-  screen is off, and (low-battery) at 25% battery unplugged. Pick
+  instead of restoring early. Always-hear is the default after
+  this update, restarting the mic 0.8s after each listen (real
+  errors back off to an 8s cap), and he pauses while speaking,
+  thinking, briefly after opening an app, while the screen is
+  off, and at 25% battery unplugged. Pick
   tap-only in settings if you want the mic to open only on tap; your
   explicit pick sticks across updates.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.

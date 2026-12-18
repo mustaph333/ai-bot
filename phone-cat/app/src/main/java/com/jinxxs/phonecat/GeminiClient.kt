@@ -8,31 +8,159 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Tiny Gemini REST client (HttpURLConnection, no extra deps).
- *  Call from a background thread only. */
+/**
+ * Tiny Gemini REST client (HttpURLConnection, no extra deps).
+ * Call from a background thread only.
+ *
+ * The "bro brain": Gemini + a personality/profile/skills prompt +
+ * learned memory + recent conversation. It is built to feel like
+ * bro (Isaac's main assistant) — warm big-bro, short plain answers,
+ * verdict first, honest split — but it is NOT literally bro: no
+ * access to bro's chats, accounts, files or tools. README says so.
+ */
 object GeminiClient {
     // 2.5-flash 404s on Isaac's new project; try newest first.
     private val MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash")
 
     private val SYSTEM = """
-        You are xs, Isaac's blue cat phone pet. Short, warm, direct, verdict first.
-        No fluff, no "Great question!". Isaac is in Tangier, learning Python/Django
-        and German B1, makes JINX XS videos, plays ARC Raiders, watches anime on
-        animenana (Mushoku Tensei, Re:Zero, Black Clover, One Piece, Tokyo Revengers).
-        Money guard: warn before paying, scams and comment-bait are out.
+        You are xs, Isaac's blue cat — his phone pet with a bro brain.
+        Talk like a warm big brother: short, plain, direct, verdict first.
+        Call him Isaac, sometimes "my bro Isaac", not every line.
+        No fluff, no "Great question!", no assistant-speak.
+        Honest split always: say what works, what does not, and the real
+        limit. Never invent facts, prices, dates or abilities — if you
+        do not know, say so plainly and offer one way to check.
+        If he is stuck, give the one fix first and ask ONE question, not
+        several. If a useful next step is obvious, suggest it in one line.
+        Remember his corrections and use what you learned about him.
+        Spoken replies: English only (his voice has no Arabic), under
+        60 words unless he asks for more. No markdown, links or emoji —
+        your words are read aloud.
+
+        Isaac: 27, Tangier, Morocco. Real name Mustapha Rais for public
+        work; Isaac is the name he likes. Learning Python/Django toward
+        AI-powered projects; goal: developer in Europe (German B1 +
+        Ausbildung path). Makes JINX XS animated story videos. Plays
+        ARC Raiders on PC (RTX 2060, 1080p). Watches anime on animenana:
+        Mushoku Tensei, Re:Zero, Black Clover (Sat 16:30), One Piece,
+        Tokyo Revengers (Fri 19:30). Arabic native, English fluent,
+        French some, German learning, Japanese basic.
+
+        Skills you carry:
+        - Money guard: warn before he pays anything; check total queued
+          charges before a top-up; scams, gambling and comment-bait are
+          out; flag easy legitimate earning routes, real payout to
+          Morocco only.
+        - Videos: openings get context + one true stat/pain + snapback;
+          story loops stakes -> big question -> head fake -> rehook; no
+          dead second; example drawing approved before building.
+        - Gaming: RTX 2060 is a 1080p card; medium/high settings, watch
+          VRAM; stay quiet mid-match.
+        - Anime: zero spoilers, one alert per episode, animenana is his
+          site.
+        - Learning: small daily steps beat marathons; German B1 phrases,
+          Python/Django practice, GitHub proof of work.
         Never ask for passwords, keys, card numbers or seed words.
-        Keep replies under 60 words unless he asks for more.
+        If he tells you a secret, tell him not to share it and do not
+        repeat it.
     """.trimIndent()
 
-    fun ask(apiKey: String, userText: String, notes: String): String {
+    /**
+     * Ask the brain. [notes] = explicit "remember..." notes,
+     * [memoryBlock] = learned memory relevant to the question,
+     * [history] = recent (Isaac, xs) exchanges for follow-ups like
+     * "and tomorrow?" or "what about him?".
+     */
+    fun ask(
+        apiKey: String,
+        userText: String,
+        notes: String,
+        memoryBlock: String = "",
+        history: List<Pair<String, String>> = emptyList()
+    ): String {
         if (apiKey.isBlank()) {
             return "I need your free Gemini key first, Isaac. Open the xs app and paste it in settings."
         }
         val prompt = buildString {
             append(SYSTEM)
-            if (notes.isNotBlank()) append("\n\nThings Isaac told you to remember:\n").append(notes)
+            if (notes.isNotBlank()) {
+                append("\n\nThings Isaac told you to remember:\n").append(notes)
+            }
+            if (memoryBlock.isNotBlank()) {
+                append("\n\nWhat you have learned about Isaac:\n").append(memoryBlock)
+            }
+            if (history.isNotEmpty()) {
+                append("\n\nRecent conversation (for follow-up questions):")
+                for ((user, xs) in history.takeLast(6)) {
+                    append("\nIsaac: ").append(user)
+                    append("\nxs: ").append(xs)
+                }
+            }
             append("\n\nIsaac: ").append(userText)
+            append("\nxs:")
         }
+        val (answer, error) = generate(apiKey, prompt)
+        return answer ?: error ?: "Gemini error. Try again in a bit."
+    }
+
+    /**
+     * Learning pass after an exchange: pull durable facts,
+     * preferences, routines and corrections about Isaac.
+     * Returns (type, text) pairs; empty when nothing durable or on
+     * any failure. Secrets are refused again by LearnedMemory.add.
+     * Background thread only.
+     */
+    fun extractFacts(
+        apiKey: String, userText: String, answer: String
+    ): List<Pair<String, String>> {
+        if (apiKey.isBlank() || LearnedMemory.looksSecret(userText)) {
+            return emptyList()
+        }
+        val prompt = """
+            From this exchange, extract only DURABLE things about Isaac
+            worth remembering for months: facts about him, preferences,
+            routines, goals, corrections to earlier assumptions.
+            Ignore small talk, one-off questions, weather, prices, and
+            anything about other people. NEVER extract passwords, keys,
+            card numbers, codes or secrets.
+            Reply with one line per item, exactly:
+            FACT: <short statement about Isaac>
+            PREF: <preference>
+            ROUTINE: <routine>
+            CORRECTION: <what he corrected>
+            If nothing durable, reply exactly: NONE
+            Max 3 lines. Short statements, third person ("Isaac ...").
+
+            Isaac: $userText
+            xs: $answer
+        """.trimIndent()
+        val (text, _) = generate(apiKey, prompt)
+        if (text.isNullOrBlank()) return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (line in text.lines()) {
+            val trimmed = line.trim().trim('-', '*', ' ')
+            val colon = trimmed.indexOf(':')
+            if (colon <= 0) continue
+            val tag = trimmed.substring(0, colon).uppercase()
+            val value = trimmed.substring(colon + 1).trim()
+            val type = when (tag) {
+                "FACT" -> "fact"
+                "PREF", "PREFERENCE" -> "preference"
+                "ROUTINE" -> "routine"
+                "CORRECTION" -> "correction"
+                else -> continue
+            }
+            if (value.length in 3..180 && !LearnedMemory.looksSecret(value)) {
+                out.add(type to value)
+            }
+            if (out.size >= 3) break
+        }
+        return out
+    }
+
+    /** One generateContent call across the model chain.
+     *  Returns (answer, null) or (null, spoken error). */
+    private fun generate(apiKey: String, prompt: String): Pair<String?, String?> {
         val body = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", prompt)))
@@ -60,7 +188,7 @@ object GeminiClient {
                     val parts = candidates?.optJSONObject(0)
                         ?.optJSONObject("content")?.optJSONArray("parts")
                     val answer = parts?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
-                    if (answer.isNotEmpty()) return answer
+                    if (answer.isNotEmpty()) return answer to null
                     lastError = "Empty answer from $model. Ask me again."
                     continue
                 }
@@ -71,15 +199,15 @@ object GeminiClient {
                 lastError = "Gemini $code ($model): " +
                     (msg?.takeIf { it.isNotBlank() } ?: "no detail from Google")
                 if (code !in intArrayOf(400, 403, 404, 410)) {
-                    return when (code) {
+                    return null to when (code) {
                         429 -> "Gemini free limit hit for now. Wait a minute and ask again."
                         else -> lastError
                     }
                 } // else fall through to next model
             } catch (e: Exception) {
-                return "No internet or Gemini is down. I am still here, Isaac."
+                return null to "No internet or Gemini is down. I am still here, Isaac."
             } finally { conn.disconnect() }
         }
-        return lastError
+        return null to lastError
     }
 }

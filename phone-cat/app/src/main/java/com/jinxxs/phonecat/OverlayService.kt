@@ -27,10 +27,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.provider.AlarmClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 
@@ -39,9 +41,10 @@ import kotlin.math.abs
  *  - Tap the cat        -> he listens (Siri glow + waveform). Tap again -> stop.
  *  - Drag               -> move him.
  *  - Long-press         -> open settings (key / voice / permissions live there).
- *  - Wake word "xs"     -> per settings: tap only / low-battery always
- *                          listen (offline, screen-on, battery-gated) /
- *                          always listen.
+ *  - Always hear        -> default since 2026-12-18: continuous
+ *                          listening, every clear phrase is a command
+ *                          (no wake word; "x" variants also work).
+ *                          Or wake-word "x" only, or tap only.
  * A small caption under the cat shows what he heard/said, then fades away.
  */
 class OverlayService : Service(), TextToSpeech.OnInitListener {
@@ -95,6 +98,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var beepMutedStreams: Set<Int> = emptySet()
     private var beepMuteGen = 0
     private val wakeRunnable = Runnable { startWakeListen() }
+    // Voiceprint live capture beside the recognizer (only when
+    // "Only my voice" is ON; see VoicePrint for honest limits).
+    private val voiceCapture = VoicePrint.LiveCapture()
+    private var voiceCheckUnavailableShown = false
+    // Siri-like brain state: recent exchanges for follow-ups
+    // ("and tomorrow?", "what about him?"), last local topic, and
+    // the last command phrase (for correction/alias learning).
+    private val history = mutableListOf<Pair<String, String>>()
+    private var lastTopic = ""
+    private var lastCommandText = ""
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -108,8 +121,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     screenOn = true
                     scheduleWake(WAKE_RESTART_MS)
                 }
+                Intent.ACTION_USER_PRESENT -> {
+                    // First unlock of the morning: weather + reminders.
+                    screenOn = true
+                    maybeMorningGreeting()
+                    scheduleWake(WAKE_RESTART_MS)
+                }
                 ACTION_WAKE_CHANGED -> {
-                    if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
+                    if (Prefs.enrollPauseUntil(this@OverlayService) >
+                        System.currentTimeMillis()
+                    ) {
+                        // Settings is recording his voice: free the mic.
+                        handler.removeCallbacks(wakeRunnable)
+                        cancelWakeSession()
+                        scheduleWake(15000L)
+                    } else if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
                         wakeBackoffMs = WAKE_RESTART_MS
                         scheduleWake(WAKE_RESTART_MS)
                     } else {
@@ -120,9 +146,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 Intent.ACTION_BATTERY_CHANGED,
                 Intent.ACTION_POWER_CONNECTED,
                 Intent.ACTION_POWER_DISCONNECTED -> {
-                    // Low-battery mode pauses at <=25% unplugged and
+                    maybeLowBatteryWarning()
+                    // Always-hear/wake pauses at <=25% unplugged and
                     // resumes by itself when charging / back above 25%.
-                    if (listenMode() == Prefs.ListenMode.LOW_BATTERY) {
+                    if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
                         val ok = batteryGateOk()
                         if (ok != lastBatteryGateOk) {
                             lastBatteryGateOk = ok
@@ -142,6 +169,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     companion object {
         const val ACTION_WAKE_CHANGED = "com.jinxxs.phonecat.WAKE_CHANGED"
         const val ACTION_TEST_WAKE = "com.jinxxs.phonecat.TEST_WAKE"
+        // Timer/reminder fired: say this text out loud.
+        const val ACTION_SPEAK = "com.jinxxs.phonecat.SPEAK"
+        const val EXTRA_SPEAK_TEXT = "speak_text"
         // Restart the mic 800ms after a session ends/errors. The old
         // 2.5s minimum + backoff doubling on every silent cycle (up to
         // 15s) meant "xs" usually landed in a dead gap.
@@ -149,10 +179,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         private const val WAKE_MAX_MS = 8000L   // backoff cap, real errors only
         private const val WAKE_RECHECK_MS = 3000L // guard re-check, never a dead loop
         private const val LOW_BATTERY_MIN_PCT = 25   // pause at/below, unplugged
-        private const val APP_OPEN_PAUSE_MS = 45000L
+        private const val APP_OPEN_PAUSE_MS = 10000L // brief: he must hear again soon
         private const val GREETING_GAP_MS = 6 * 60 * 60 * 1000L
         private const val SAY_DEDUPE_MS = 30000L
         private const val BEEP_MUTE_MS = 1000L // recognizer beep window
+        // "stop" interrupts speech, Siri-style.
+        private val STOP_PHRASES = setOf(
+            "stop", "stop talking", "be quiet", "quiet", "shut up",
+            "stop it", "enough", "cancel that"
+        )
     }
 
     private val sleepRunnable = Runnable {
@@ -181,11 +216,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         kokoroTts = KokoroTts(this, handler)
         tts = TextToSpeech(this, this)
         showCat()
+        Reminders.scheduleAll(this) // timers/reminders survive restarts
         greet()
         screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(ACTION_WAKE_CHANGED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -196,14 +233,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         } else {
             registerReceiver(screenReceiver, filter)
         }
-        scheduleWake(WAKE_RESTART_MS) // low-battery always-listen is the default
+        scheduleWake(WAKE_RESTART_MS) // always-hear is the default
         armSleep()
         if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
             // Visible proof wake is armed after (re)start/update.
             handler.postDelayed({
                 if (!destroyed && !listeningForCommand && !speaking) {
                     catView.state = CatState.LISTENING
-                    showCaption("Listening for \"xs\"…", 4000)
+                    showCaption(
+                        if (alwaysHear()) "Always hearing you — just talk"
+                        else "Listening for \"x\"…", 4000)
                     backToIdle(4200)
                 }
             }, 1200)
@@ -211,9 +250,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (Prefs.consumeListenDefaultNotice(this)) {
             handler.postDelayed({
                 if (!destroyed) showCaption(
-                    "Always listening for \"xs\" again (wake fixed), with " +
-                    "the mic beep muted. Tap me anytime; change listening " +
-                    "in settings.",
+                    "Now I always hear you — just talk, no wake word. " +
+                    "Say \"x\" anytime too. Beep muted; change listening " +
+                    "in settings (long-press me).",
                     9000
                 )
             }, 3500)
@@ -221,7 +260,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_TEST_WAKE) handler.post { testWake() }
+        when (intent?.action) {
+            ACTION_TEST_WAKE -> handler.post { testWake() }
+            ACTION_SPEAK -> {
+                // Timer/reminder fired: say it, wake pose, no greeting.
+                val text = intent.getStringExtra(EXTRA_SPEAK_TEXT).orEmpty()
+                if (text.isNotBlank()) handler.post {
+                    if (destroyed) return@post
+                    greetedThisStart = true // never greet over a reminder
+                    setPose(R.drawable.pose_happy)
+                    catView.state = CatState.SPEAKING
+                    say(text)
+                    backToIdle(8000)
+                }
+            }
+        }
         return START_STICKY
     }
 
@@ -239,7 +292,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         cancelWakeSession()
         catView.state = CatState.LISTENING
         setPose(R.drawable.pose_idle)
-        showCaption("Listening for \"xs\"… say xs now", 8000)
+        showCaption(
+            if (alwaysHear()) "Always hearing — just say something"
+            else "Listening for \"x\"… say x now", 8000)
         handler.postDelayed({ startWakeListen() }, 400)
     }
 
@@ -254,6 +309,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         recognizer = null
         recognizerBusy = false
+        voiceCapture.discard()
         if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
         if (::googleTts.isInitialized) googleTts.stop()
@@ -423,6 +479,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // Samsung killing/restarting the service must not re-greet (spam).
         if (greetedThisStart) return
         greetedThisStart = true
+        // Morning first start: the richer greeting replaces this one.
+        if (maybeMorningGreeting()) return
         val now = System.currentTimeMillis()
         if (now - Prefs.lastGreetingAt(this) < GREETING_GAP_MS) return
         Prefs.setLastGreetingAt(this, now)
@@ -433,6 +491,75 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             say(msg)
             backToIdle(7000)
         }, 800)
+    }
+
+    /**
+     * Proactive, light: first unlock (or first start) of the
+     * morning, once per day — greeting + Tangier weather + today's
+     * reminders + anime drop + usual app, only what is real.
+     * Returns true if the morning greeting was used.
+     */
+    private fun maybeMorningGreeting(): Boolean {
+        if (destroyed || speaking || thinking) return false
+        val hour = LocalAbilities.hourNow()
+        if (hour !in 5..12) return false
+        val today = LocalAbilities.todayKey()
+        if (Prefs.lastMorningGreetingDay(this) == today) return false
+        Prefs.setLastMorningGreetingDay(this, today)
+        Prefs.setLastGreetingAt(this, System.currentTimeMillis())
+        Thread {
+            val weather = LocalAbilities.weather(tomorrow = false)
+            handler.post {
+                if (destroyed) return@post
+                val parts = mutableListOf("Good morning, my bro Isaac.")
+                if (weather != null) parts.add(weather)
+                val reminders = Reminders.todayTexts(this)
+                if (reminders.isNotEmpty()) {
+                    parts.add(
+                        "Today you asked me to remind you: " +
+                            reminders.take(3).joinToString(", ") + "."
+                    )
+                }
+                when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
+                    Calendar.SATURDAY ->
+                        parts.add("Black Clover drops today at 16:30.")
+                    Calendar.FRIDAY ->
+                        parts.add("Tokyo Revengers drops today at 19:30.")
+                }
+                LearnedMemory.usualAppNow(this)?.let { app ->
+                    parts.add("You usually open $app around now — say the word.")
+                }
+                setPose(R.drawable.pose_wave)
+                say(parts.joinToString(" "))
+                backToIdle(10000)
+            }
+        }.start()
+        return true
+    }
+
+    /**
+     * Proactive, light: voice warning once per battery bucket
+     * (20 / 15 / 10 percent) per day, unplugged only. Never nags.
+     */
+    private fun maybeLowBatteryWarning() {
+        if (destroyed || speaking || thinking || listeningForCommand) return
+        if (!screenOn) return
+        val pct = LocalAbilities.batteryPercent(this) ?: return
+        if (pct > 20 || LocalAbilities.isCharging(this)) return
+        val bucket = when {
+            pct <= 10 -> 10
+            pct <= 15 -> 15
+            else -> 20
+        }
+        val key = "${LocalAbilities.todayKey()}:$bucket"
+        if (Prefs.lastLowBatteryWarn(this) == key) return
+        Prefs.setLastLowBatteryWarn(this, key)
+        setPose(R.drawable.pose_angry)
+        say(
+            "Battery is $pct percent, Isaac. Plug me in soon — " +
+                "always-hear pauses at 25 unless charging."
+        )
+        backToIdle(8000)
     }
 
     /** After opening another app, don't reopen the mic over it. */
@@ -462,16 +589,86 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     // ---------- voice commands / chat ----------
+    /**
+     * Siri-like routing, local first (no key/quota), brain last:
+     * stop -> corrections/aliases -> memory -> time/date/battery ->
+     * weather -> timers/reminders/alarm -> calc/convert -> apps ->
+     * Gemini bro brain with learned memory + follow-up history.
+     * Every real exchange feeds learning (local rules + Gemini
+     * extraction) when learning is on; secrets are never stored.
+     */
     private fun handleUserText(raw: String) {
         armSleep()
-        val text = raw.trim()
-        val lower = text.lowercase(Locale.US)
+        var text = raw.trim()
+        var lower = text.lowercase(Locale.US).trim('.', '!', '?')
         showCaption("“$text”", 3500)
 
+        // "stop" interrupts speech (also caught mid-speech in onHeard).
+        if (lower in STOP_PHRASES) {
+            stopSpeaking()
+            catView.state = CatState.IDLE
+            setPose(R.drawable.pose_idle)
+            showCaption("Stopped.", 2500)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+
+        // Teach an alias: "when I say <phrase>, open <app>" /
+        // "when I say <phrase> it means <command>".
+        Regex("""^when i say (.+?)(?:,| it means| means) (.+)$""")
+            .find(lower)?.let { m ->
+                val phrase = m.groupValues[1].trim()
+                val command = m.groupValues[2].trim()
+                if (Prefs.learningOn(this) &&
+                    LearnedMemory.learnAlias(this, phrase, command)
+                ) {
+                    setPose(R.drawable.pose_happy)
+                    say("Learned. When you say \"$phrase\", I will: $command.")
+                } else {
+                    say("Learning is off, Isaac. Turn it on in settings first.")
+                }
+                backToIdle(6000)
+                return
+            }
+
+        // Correction: "no, open X" / "no I meant open X" — learn that
+        // the previous phrase meant this, then do it.
+        val correction = Regex(
+            """^(?:no|nope|not that|wrong)[, ]+(?:i meant |i mean )?(open|launch|start|run)\s+(.+)$"""
+        ).find(lower)
+        if (correction != null) {
+            val command = "open ${correction.groupValues[2].trim()}"
+            if (Prefs.learningOn(this) && lastCommandText.isNotBlank()) {
+                LearnedMemory.learnAlias(this, lastCommandText, command)
+            }
+            text = command
+            lower = command
+            // fall through to the open-app handling below
+        } else {
+            // Learned alias rewrites the command before anything else.
+            LearnedMemory.aliasFor(this, lower)?.let { aliased ->
+                text = aliased
+                lower = aliased.lowercase(Locale.US)
+            }
+        }
+        lastCommandText = text
+
+        // ---- memory commands ----
         if (lower.startsWith("remember:") || lower.startsWith("remember ")) {
-            val note = text.substringAfter("remember").trimStart(':', ' ')
-            if (note.isNotEmpty()) {
+            val note = text.substring("remember".length)
+                .trimStart(':', ' ').trim()
+            if (note.isNotEmpty() && note.lowercase(Locale.US) != "that") {
+                if (LearnedMemory.looksSecret(note)) {
+                    setPose(R.drawable.pose_angry)
+                    say("That looks like a secret, Isaac. I never store " +
+                        "passwords, keys or card numbers. Keep it off the cat.")
+                    backToIdle(7000)
+                    return
+                }
                 Prefs.addNote(this, note)
+                if (Prefs.learningOn(this)) {
+                    LearnedMemory.add(this, "fact", note)
+                }
                 setPose(R.drawable.pose_happy)
                 say("Saved. I will remember: $note")
                 backToIdle(6000)
@@ -485,8 +682,221 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             backToIdle(8000)
             return
         }
-        if ("anime" in lower && ("watch" in lower || "open" in lower)) { openAnime(); return }
-        if ("arc raiders" in lower) { openArcRaiders(); return }
+        if (lower.contains("what do you remember") ||
+            lower.contains("what have you learned") ||
+            lower == "your memory"
+        ) {
+            setPose(R.drawable.pose_happy)
+            say(LearnedMemory.summary(this))
+            backToIdle(10000)
+            return
+        }
+        if (lower == "forget that" || lower == "forget the last one") {
+            val removed = LearnedMemory.forgetLast(this)
+            setPose(R.drawable.pose_happy)
+            say(
+                if (removed == null) "Nothing learned yet to forget, Isaac."
+                else "Forgotten: ${removed.text}."
+            )
+            backToIdle(6000)
+            return
+        }
+        if (lower == "forget everything" || lower == "clear your memory") {
+            LearnedMemory.clearAll(this)
+            Prefs.clearNotes(this)
+            setPose(R.drawable.pose_happy)
+            say("Memory cleared, Isaac. Fresh start — teach me again.")
+            backToIdle(6000)
+            return
+        }
+        if (lower == "stop learning" || lower == "do not learn") {
+            Prefs.setLearningOn(this, false)
+            say("Learning off. I will not save anything new about you.")
+            backToIdle(6000)
+            return
+        }
+        if (lower == "start learning" || lower == "learn again") {
+            Prefs.setLearningOn(this, true)
+            say("Learning on. I will remember what matters, never secrets.")
+            backToIdle(6000)
+            return
+        }
+
+        // ---- local abilities, no key needed ----
+        if (lower == "time" ||
+            Regex("""\b(what time|the time|time is it|current time)\b""")
+                .containsMatchIn(lower)
+        ) {
+            answerLocal(LocalAbilities.timeNow(), "time")
+            return
+        }
+        if (lower == "date" ||
+            Regex("""\b(what day|what date|today's date|the date)\b""")
+                .containsMatchIn(lower)
+        ) {
+            answerLocal(LocalAbilities.dateToday(), "date")
+            return
+        }
+        if (lower.contains("battery")) {
+            answerLocal(LocalAbilities.battery(this), "battery")
+            return
+        }
+        // Weather, incl. follow-up "and tomorrow?" after weather.
+        val weatherAsk = lower.contains("weather") ||
+            lower.contains("temperature outside") ||
+            (lastTopic == "weather" &&
+                (lower.contains("tomorrow") || lower.startsWith("and ")))
+        if (weatherAsk) {
+            val tomorrow = lower.contains("tomorrow")
+            setPose(R.drawable.pose_think)
+            catView.state = CatState.THINKING
+            Thread {
+                val answer = LocalAbilities.weather(tomorrow)
+                    ?: "I cannot reach the weather service, Isaac. " +
+                        "Check internet and ask again."
+                handler.post {
+                    if (destroyed) return@post
+                    answerLocal(answer, "weather")
+                }
+            }.start()
+            return
+        }
+        // Timers: "timer 5 minutes", "set a timer for 10 minutes".
+        if (lower.contains("timer")) {
+            val seconds = LocalAbilities.parseDurationSeconds(lower)
+            if (seconds != null) {
+                Reminders.add(
+                    this, System.currentTimeMillis() + seconds * 1000,
+                    "Timer", "timer"
+                )
+                answerLocal(
+                    "Timer set for ${LocalAbilities.describeDuration(seconds)}, Isaac.",
+                    "timer"
+                )
+            } else {
+                answerLocal("Timer for how long, Isaac? Say: timer 5 minutes.", "timer")
+            }
+            return
+        }
+        // Reminders: "remind me in 10 minutes to call home",
+        // "remind me to buy bread in 1 hour".
+        if (lower.startsWith("remind me")) {
+            val seconds = LocalAbilities.parseDurationSeconds(lower)
+            var what = LocalAbilities.digitsFromWords(lower)
+                .removePrefix("remind me").trim()
+            what = what.replace(
+                Regex("""\bin\s+[\d ]+(seconds?|minutes?|mins?|hours?|hrs?)\b"""), ""
+            ).trim()
+            what = what.removePrefix("to ").trim()
+                .ifBlank { "your reminder" }
+            if (seconds != null) {
+                Reminders.add(
+                    this, System.currentTimeMillis() + seconds * 1000,
+                    what, "reminder"
+                )
+                answerLocal(
+                    "I will remind you in " +
+                        "${LocalAbilities.describeDuration(seconds)}: $what.",
+                    "reminder"
+                )
+            } else {
+                answerLocal(
+                    "Remind you when, Isaac? Say: remind me in 10 minutes to, " +
+                        "then the thing.",
+                    "reminder"
+                )
+            }
+            return
+        }
+        if (lower.contains("my reminders") || lower.contains("my timers") ||
+            lower == "reminders" || lower == "timers"
+        ) {
+            answerLocal(Reminders.describe(this), "reminder")
+            return
+        }
+        if (lower.startsWith("cancel") &&
+            (lower.contains("timer") || lower.contains("reminder"))
+        ) {
+            val kind = when {
+                lower.contains("timer") && !lower.contains("reminder") -> "timer"
+                lower.contains("reminder") && !lower.contains("timer") -> "reminder"
+                else -> null
+            }
+            val count = Reminders.cancelKind(this, kind)
+            answerLocal(
+                if (count == 0) "Nothing to cancel, Isaac."
+                else "Cancelled $count, Isaac.",
+                "reminder"
+            )
+            return
+        }
+        // Alarm via the system clock app: "set an alarm for 7 am",
+        // "wake me at 7:30".
+        if (lower.contains("alarm") || lower.startsWith("wake me")) {
+            val time = LocalAbilities.parseClockTime(lower)
+            if (time == null) {
+                answerLocal("Alarm for what time, Isaac? Say: set an alarm for 7 am.", "alarm")
+                return
+            }
+            val (hour, minute) = time
+            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, hour)
+                putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                putExtra(AlarmClock.EXTRA_MESSAGE, "xs alarm")
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                markAppOpened()
+                startActivity(intent)
+                answerLocal(
+                    "Clock app open with alarm ${"%d:%02d".format(hour, minute)}. " +
+                        "Tap save there, Isaac — the clock owns alarms.",
+                    "alarm"
+                )
+            } catch (_: Exception) {
+                answerLocal("No clock app found for alarms, Isaac.", "alarm")
+            }
+            return
+        }
+        // Calculations + unit conversion.
+        LocalAbilities.convert(text)?.let {
+            answerLocal(it, "convert")
+            return
+        }
+        LocalAbilities.calculate(text)?.let {
+            answerLocal(it, "calc")
+            return
+        }
+        // Learned favourites.
+        if (lower.contains("favourite app") || lower.contains("favorite app") ||
+            lower.contains("most used app")
+        ) {
+            val favourites = LearnedMemory.favouriteApps(this)
+            answerLocal(
+                if (favourites.isEmpty()) {
+                    "Not enough yet, Isaac. Ask me to open apps and I learn."
+                } else {
+                    "Your most opened through me: " +
+                        favourites.joinToString(", ") {
+                            "${it.first} (${it.second})"
+                        } + "."
+                },
+                "favourites"
+            )
+            return
+        }
+
+        if ("anime" in lower && ("watch" in lower || "open" in lower)) {
+            recordHistory(text, "Opening animenana.")
+            openAnime()
+            return
+        }
+        if ("arc raiders" in lower) {
+            recordHistory(text, "ARC Raiders is a PC game; opening Steam page.")
+            openArcRaiders()
+            return
+        }
 
         val openMatch = Regex("^(open|launch|start|run)\\s+(.+)$").find(lower)
         if (openMatch != null) {
@@ -494,8 +904,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             val opened = AppCommands.openApp(this, appName)
             if (opened != null) {
                 markAppOpened()
+                if (Prefs.learningOn(this)) {
+                    LearnedMemory.recordAppUse(this, opened)
+                }
                 setPose(R.drawable.pose_happy)
                 say("Opening $opened.")
+                recordHistory(text, "Opening $opened.")
             } else {
                 setPose(R.drawable.pose_angry)
                 say("I could not find ${AppCommands.normalizeAppName(appName)} installed, Isaac. " +
@@ -523,10 +937,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (lower == "sleep" || lower == "go to sleep") {
             setPose(R.drawable.pose_sleep)
             catView.state = CatState.SLEEP
-            say("Okay. Wake me with a tap.")
+            wakePausedUntil = SystemClock.elapsedRealtime() + 5 * 60 * 1000L
+            handler.removeCallbacks(wakeRunnable)
+            scheduleWake(5 * 60 * 1000L)
+            say("Okay, sleeping 5 minutes. Tap me to wake me sooner.")
             return
         }
 
+        // ---- Gemini bro brain, with memory + follow-up history ----
         setPose(R.drawable.pose_think)
         catView.state = CatState.THINKING
         thinking = true
@@ -534,16 +952,67 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         handler.removeCallbacks(wakeRunnable)
         val key = Prefs.geminiKey(this)
         val notes = Prefs.notes(this)
+        val memoryBlock =
+            if (Prefs.learningOn(this)) LearnedMemory.promptBlock(this, text) else ""
+        val historySnapshot = history.toList()
         Thread {
-            val answer = GeminiClient.ask(key, text, notes)
+            val answer = GeminiClient.ask(key, text, notes, memoryBlock, historySnapshot)
             handler.post {
                 thinking = false
                 if (destroyed) return@post
                 setPose(R.drawable.pose_happy)
                 say(answer)
+                recordHistory(text, answer)
                 backToIdle(9000)
             }
+            // Learning pass after the exchange (background, silent).
+            learnAfterExchange(key, text, answer)
         }.start()
+    }
+
+    /** Local answer: speak, remember topic + history, learn locally. */
+    private fun answerLocal(answer: String, topic: String) {
+        lastTopic = topic
+        setPose(R.drawable.pose_happy)
+        catView.state = CatState.SPEAKING
+        say(answer)
+        recordHistory(lastCommandText, answer)
+        if (Prefs.learningOn(this)) {
+            LearnedMemory.extractLocal(this, lastCommandText)
+        }
+        backToIdle(8000)
+    }
+
+    private fun recordHistory(user: String, xs: String) {
+        if (user.isBlank() || xs.isBlank()) return
+        history.add(user to xs.take(300))
+        while (history.size > 8) history.removeAt(0)
+    }
+
+    /**
+     * After a brain exchange: local rules first, then a Gemini
+     * extraction pass (durable facts/preferences/routines/
+     * corrections). Silent — caption only if something new was
+     * learned, so Isaac sees learning happen without spam.
+     * Secrets are refused at every layer.
+     */
+    private fun learnAfterExchange(key: String, userText: String, answer: String) {
+        if (!Prefs.learningOn(this)) return
+        if (LearnedMemory.looksSecret(userText)) return
+        val learned = mutableListOf<String>()
+        learned.addAll(LearnedMemory.extractLocal(this, userText))
+        if (key.isNotBlank()) {
+            for ((type, fact) in GeminiClient.extractFacts(key, userText, answer)) {
+                if (LearnedMemory.add(this, type, fact)) learned.add(fact)
+            }
+        }
+        if (learned.isNotEmpty()) {
+            handler.post {
+                if (!destroyed && !speaking) {
+                    showCaption("Learned: ${learned.first()}", 5000)
+                }
+            }
+        }
     }
 
     /** Stop whichever voice is talking (cloud or phone). */
@@ -871,17 +1340,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
 
     private fun listenMode(): Prefs.ListenMode = Prefs.listenMode(this)
+    private fun alwaysHear(): Boolean =
+        listenMode() == Prefs.ListenMode.ALWAYS_HEAR
     private fun lowBatteryMode(): Boolean =
-        listenMode() == Prefs.ListenMode.LOW_BATTERY
+        listenMode() != Prefs.ListenMode.TAP_ONLY
     private fun wakeMaxMs(): Long = WAKE_MAX_MS
 
     /**
-     * Low-battery gate: listen only while charging, or battery above 25%.
-     * Other modes are not gated. Reads the sticky battery intent, so it
+     * Battery gate (always-hear + wake-x): listen only while
+     * charging, or battery above 25%. Tap-only is not gated.
+     * Reads the sticky battery intent, so it
      * costs nothing when checked.
      */
     private fun batteryGateOk(): Boolean {
-        if (!lowBatteryMode()) return true
+        if (listenMode() == Prefs.ListenMode.TAP_ONLY) return true
         val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?: return true
         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
@@ -924,7 +1396,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun markSuppressError() {
-        markSuppressError()
+        suppressNextError = true
         suppressErrorUntil = SystemClock.elapsedRealtime() + 1500L
     }
 
@@ -934,6 +1406,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
+            voiceCapture.discard()
         }
     }
 
@@ -1024,6 +1497,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (!screenOn || !batteryGateOk()) {
             scheduleWake(15000L); return // screen/battery receivers also wake us
         }
+        val enrollLeft = Prefs.enrollPauseUntil(this) - System.currentTimeMillis()
+        if (enrollLeft > 0) { scheduleWake(enrollLeft.coerceAtMost(15000L)); return }
         try {
             val r = ensureRecognizer() ?: run {
                 Prefs.setWakeError(this, "no speech recognizer on phone",
@@ -1036,7 +1511,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             if (System.currentTimeMillis() - Prefs.wakeSessionAt(this) > 30000L) {
                 Prefs.setWakeSessionAt(this, System.currentTimeMillis())
             }
-            startListeningQuietly(r, listenIntent(wake = true))
+            // Speaker check capture runs beside the recognizer only
+            // when Isaac turned "Only my voice" on. If the phone
+            // will not share the mic it returns silent and the
+            // command is allowed anyway (see onHeard).
+            if (Prefs.onlyMyVoice(this)) voiceCapture.start()
+            startListeningQuietly(r, listenIntent(wake = true)) // fast phrase-end for the loop
         } catch (e: Exception) {
             recognizerBusy = false
             Prefs.setWakeError(this, "mic start failed: ${e.message}",
@@ -1065,15 +1545,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
+            val voiceFeatures =
+                if (!listeningForCommand && Prefs.onlyMyVoice(this@OverlayService))
+                    voiceCapture.stopAndAnalyze() else null
             val heard = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-            onHeard(heard)
+            onHeard(heard, voiceFeatures)
         }
         override fun onError(error: Int) {
             muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
+            voiceCapture.discard()
             val suppressed = suppressNextError &&
                 SystemClock.elapsedRealtime() <= suppressErrorUntil
             suppressNextError = false
@@ -1125,8 +1609,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {
-            // Low-battery wake: stay visually quiet until "xs" is heard.
-            if (!listeningForCommand && lowBatteryMode()) return
+            // Wake-x mode: stay visually quiet until "x" is heard.
+            // Always-hear shows the waveform so Isaac sees he hears.
+            if (!listeningForCommand && !alwaysHear()) return
             // rmsdB is roughly -2..10; normalise to 0..1 for the glow/bars.
             catView.micLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         }
@@ -1143,8 +1628,32 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 partials.firstOrNull()?.let { showCaption("“$it”", 0) }
                 return
             }
-            // Wake: trigger as soon as a partial clearly starts with a
-            // wake variant (exact "xs" alone, or wake + command words).
+            if (alwaysHear()) {
+                // "stop" cuts him off mid-speech, even on a partial.
+                val stopHit = partials.firstOrNull {
+                    it.lowercase(Locale.US).trim('.', '!', '?') in STOP_PHRASES
+                }
+                if (stopHit != null && speaking && !isOwnEcho(stopHit)) {
+                    markSuppressError()
+                    muteBeepBriefly()
+                    try { recognizer?.cancel() } catch (_: Exception) {}
+                    recognizerBusy = false
+                    stopSpeaking()
+                    catView.state = CatState.IDLE
+                    setPose(R.drawable.pose_idle)
+                    showCaption("Stopped.", 2500)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
+                // Live caption of what he is hearing; act on the
+                // final result so commands are not cut off early.
+                if (!speaking && !thinking) {
+                    partials.firstOrNull()?.let { showCaption("“$it”", 2500) }
+                }
+                return
+            }
+            // Wake-x: trigger as soon as a partial clearly starts
+            // with a wake variant ("x" alone, or wake + command).
             if (partialWakeHandled || speaking || thinking) return
             val hit = partials.firstOrNull { p ->
                 val (isWake, cmd) = splitWake(p)
@@ -1160,14 +1669,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    /** Wake variants recognizers actually produce for "xs", longest first. */
+    /** Wake variants for "x" (Isaac's order 2026-12-18: "xs" was
+     *  not caught, just "x"), xs variants kept. Longest first. */
     private fun splitWake(text: String): Pair<Boolean, String> {
         val clean = text.trim().replace(Regex("[.,!?]"), "")
             .replace(Regex("\\s+"), " ")
         val lower = clean.lowercase(Locale.US)
         val variants = listOf(
-            "yes xs", "hey xs", "ok xs", "okay xs", "x s", "ex es",
-            "excess", "exes", "axis", "eggs", "iks", "xs", "ex", "x"
+            "hey xs", "ok xs", "okay xs", "yes xs",
+            "hey x", "ok x", "okay x", "yes x",
+            "x s", "ex es", "excess", "exes", "axis", "eggs",
+            "iks", "xs", "ex", "x"
         )
         for (v in variants) {
             if (lower == v) return true to ""
@@ -1181,7 +1693,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (alts.size <= 1) return alts.firstOrNull().orEmpty()
         val keywords = listOf("open", "call", "search", "google", "remember",
             "anime", "arc", "raiders", "sleep", "notes", "watch", "play",
-            "whatsapp", "youtube", "instagram", "tiktok", "telegram")
+            "whatsapp", "youtube", "instagram", "tiktok", "telegram",
+            "weather", "timer", "remind", "alarm", "battery", "time",
+            "stop", "forget", "calculate")
         return alts.maxByOrNull { alt ->
             val lower = alt.lowercase(Locale.US)
             var score = 0
@@ -1192,13 +1706,65 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }.orEmpty()
     }
 
-    private fun onHeard(alternatives: List<String>) {
+    /** True if heard text is (mostly) xs's own last spoken line. */
+    private fun isOwnEcho(heard: String): Boolean {
+        if (lastSayText.isBlank()) return false
+        if (SystemClock.elapsedRealtime() - lastSayAt > 30000L) return false
+        fun words(t: String) = t.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9 ]"), " ").split(" ")
+            .filter { it.length > 2 }.toSet()
+        val h = words(heard); val mine = words(lastSayText)
+        if (h.isEmpty() || mine.isEmpty()) return false
+        return h.count { it in mine }.toFloat() / h.size >= 0.7f
+    }
+
+    /**
+     * Speaker check verdict. True = act on the phrase.
+     * Never blocks when the check cannot run (no enrollment, toggle
+     * off, silent/conflicting capture, phrase too short) — caption
+     * explains once. Only a clear mismatch is ignored.
+     */
+    private fun voiceCheckOk(features: VoicePrint.Features?): Boolean {
+        if (!Prefs.onlyMyVoice(this)) return true
+        val enrolled = VoicePrint.Features.parse(Prefs.voicePrint(this))
+        if (enrolled == null) return true
+        if (features == null || features.voicedSeconds < 0.6f) {
+            if (!voiceCheckUnavailableShown) {
+                voiceCheckUnavailableShown = true
+                showCaption(
+                    "Voice check unavailable (mic busy?) — answering anyway.", 5000)
+            }
+            return true
+        }
+        val score = VoicePrint.similarity(enrolled, features)
+        if (score >= VoicePrint.MATCH_THRESHOLD) return true
+        showCaption("Heard a voice — not sure it is you, Isaac. Ignored.", 4000)
+        return false
+    }
+
+    private fun onHeard(
+        alternatives: List<String>,
+        voiceFeatures: VoicePrint.Features? = null
+    ) {
         val heard = bestAlternative(alternatives)
-        // Wake loop must never react to his own voice.
+        // "stop" interrupts him mid-speech, Siri-style. Exact stop
+        // phrases only, and not when the phrase is his own echo.
+        val heardLower = heard.lowercase(Locale.US).trim('.', '!', '?')
+        if (heardLower in STOP_PHRASES && !isOwnEcho(heard)) {
+            stopSpeaking()
+            thinking = false
+            listeningForCommand = false
+            catView.state = CatState.IDLE
+            setPose(R.drawable.pose_idle)
+            showCaption("Stopped.", 2500)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        // Never react to his own voice (exact or near-echo).
         if ((speaking || thinking) && !listeningForCommand) {
             scheduleWake(WAKE_RESTART_MS); return
         }
-        if (heard.isNotEmpty() && heard.equals(lastSayText, ignoreCase = true)) {
+        if (heard.isNotEmpty() && !listeningForCommand && isOwnEcho(heard)) {
             scheduleWake(WAKE_RESTART_MS); return
         }
         if (heard.isEmpty()) {
@@ -1208,30 +1774,65 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 setPose(R.drawable.pose_idle)
                 showCaption("I did not catch that. Tap me and try again.", 4000)
             }
-            scheduleWakeAfterFailure()
+            scheduleWake(WAKE_RESTART_MS)
             return
         }
         val (startsWithWake, stripped) = splitWake(heard)
-        fun stripWake(): String = stripped
 
         if (listeningForCommand) {
             listeningForCommand = false
             wakeBackoffMs = WAKE_RESTART_MS
-            val command = if (startsWithWake) stripWake() else heard
+            val command = if (startsWithWake) stripped else heard
             if (command.isEmpty()) {
                 setPose(R.drawable.pose_happy)
                 say("Yes, Isaac?")
                 handler.postDelayed({ startCommandListen() }, 1400)
             } else {
                 handleUserText(command)
-                scheduleWake(WAKE_RESTART_MS) // no-op while speaking/thinking/paused
+                scheduleWake(WAKE_RESTART_MS)
+            }
+            return
+        }
+
+        // Continuous listening (always-hear or wake-x).
+        if (!voiceCheckOk(voiceFeatures)) {
+            scheduleWake(WAKE_RESTART_MS); return
+        }
+        if (alwaysHear()) {
+            // Every clear phrase is a command/question. A leading
+            // "x"/"xs" is stripped if present; bare "x" gets "Yes?".
+            val command = if (startsWithWake) stripped else heard
+            val words = command.split(" ").filter { it.isNotBlank() }
+            val oneWordCommands = setOf(
+                "sleep", "notes", "anime", "weather", "battery",
+                "time", "date", "reminders", "timers"
+            )
+            when {
+                command.isEmpty() -> {
+                    Prefs.setWakeHeardAt(this, System.currentTimeMillis())
+                    wakeBackoffMs = WAKE_RESTART_MS
+                    setPose(R.drawable.pose_happy)
+                    say("Yes, Isaac?")
+                    handler.postDelayed({ startCommandListen() }, 1400)
+                }
+                words.size >= 2 || command.lowercase(Locale.US) in oneWordCommands -> {
+                    Prefs.setWakeHeardAt(this, System.currentTimeMillis())
+                    wakeBackoffMs = WAKE_RESTART_MS
+                    handleUserText(command) // caption shows what he heard
+                    scheduleWake(WAKE_RESTART_MS)
+                }
+                else -> {
+                    // Single stray word / noise: show it, do not act.
+                    showCaption("“$heard”", 2000)
+                    scheduleWake(WAKE_RESTART_MS)
+                }
             }
         } else {
-            // Wake-word mode: only react to "xs …"
+            // Wake-x mode: only react to "x …" / "xs …"
             if (startsWithWake) {
                 Prefs.setWakeHeardAt(this, System.currentTimeMillis())
                 wakeBackoffMs = WAKE_RESTART_MS
-                val command = stripWake()
+                val command = stripped
                 if (command.isEmpty()) {
                     setPose(R.drawable.pose_happy)
                     say("Yes, Isaac?")

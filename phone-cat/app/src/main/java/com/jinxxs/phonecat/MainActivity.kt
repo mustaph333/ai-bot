@@ -19,6 +19,7 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.EditText
@@ -38,6 +39,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voiceSpinner: Spinner? = null
     private var voiceTouched = false
     private var wakeStatus: TextView? = null
+    private var voiceStatus: TextView? = null
+    private var memoryStatus: TextView? = null
+    private var onlyVoiceBox: CheckBox? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
     private lateinit var edgeTts: EdgeTts
     private lateinit var googleTts: GoogleTts
@@ -103,17 +108,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             })
         }
 
-        root.addView(label("How he listens for \"xs\"", 16f, Color.WHITE))
+        root.addView(label("How he listens", 16f, Color.WHITE))
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val modeOptions = listOf(
+            Prefs.ListenMode.ALWAYS_HEAR to
+                "Always hear (default) — just talk, no wake word. " +
+                "Every clear phrase is a command/question. Screen on " +
+                "only, pauses at 25% battery unless charging, mic " +
+                "beep muted. Most battery + he may answer TV/people " +
+                "unless \"Only my voice\" below is on.",
+            Prefs.ListenMode.WAKE_X to
+                "Wake word \"x\" — only phrases starting with x " +
+                "(or xs) count. Same battery/screen gates, beep muted.",
             Prefs.ListenMode.TAP_ONLY to
-                "Tap only (zero idle battery, mic opens only on tap)",
-            Prefs.ListenMode.LOW_BATTERY to
-                "Low-battery always listen for \"xs\" (default — " +
-                "screen on only, pauses at 25% battery unless charging, " +
-                "mic beep muted, online recognizer)",
-            Prefs.ListenMode.ALWAYS to
-                "Always listen for \"xs\" (fastest reaction, most battery)"
+                "Tap only (zero idle battery, mic opens only on tap)"
         )
         val currentMode = Prefs.listenMode(this)
         for ((mode, text) in modeOptions) {
@@ -123,18 +131,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 isChecked = mode == currentMode
                 setOnClickListener {
                     Prefs.setListenMode(this@MainActivity, mode)
-                    // Tell the running cat (if any) to apply the new mode.
                     sendBroadcast(
                         Intent(OverlayService.ACTION_WAKE_CHANGED).setPackage(packageName)
                     )
                     toast(
                         when (mode) {
-                            Prefs.ListenMode.TAP_ONLY ->
-                                "Tap-only. Tap him to talk."
-                            Prefs.ListenMode.LOW_BATTERY ->
-                                "Low-battery always-listen on, beep muted. Say \"xs\" while the screen is on."
-                            Prefs.ListenMode.ALWAYS ->
-                                "Always-listen on. Tap-to-talk still works."
+                            Prefs.ListenMode.ALWAYS_HEAR ->
+                                "Always hear on — just talk to him."
+                            Prefs.ListenMode.WAKE_X ->
+                                "Wake word x on. Say \"x, open WhatsApp\"."
+                            else -> "Tap-only. Tap him to talk."
                         }
                     )
                 }
@@ -144,37 +150,155 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val wakeStatusView = label("", 13f, Color.rgb(190, 215, 255))
         wakeStatus = wakeStatusView
         root.addView(wakeStatusView)
-        root.addView(button("Test wake — say \"xs\"") {
+        root.addView(button("Test hearing — just talk") {
             if (!Settings.canDrawOverlays(this)) {
-                toast("Allow floating first (step 2), then test wake.")
+                toast("Allow floating first (step 2), then test.")
             } else {
                 startForegroundService(
                     Intent(this, OverlayService::class.java)
                         .setAction(OverlayService.ACTION_TEST_WAKE)
                 )
-                toast("Listening… say \"xs\" now.")
+                toast("He is listening… just talk.")
                 moveTaskToBack(true)
             }
         })
+
+        root.addView(label("Teach xs my voice (experimental)", 16f, Color.WHITE))
+        val voiceStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        voiceStatus = voiceStatusView
+        root.addView(voiceStatusView)
+        root.addView(button("Teach xs my voice (3 short samples)") {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                toast("Allow microphone first (step 2).")
+            } else {
+                enrollVoice()
+            }
+        })
+        val onlyBox = CheckBox(this).apply {
+            text = "Only my voice — ignore other voices/TV " +
+                "(experimental, teach him first)"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.onlyMyVoice(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                if (checked && !Prefs.hasVoicePrint(this@MainActivity)) {
+                    isChecked = false
+                    toast("Teach xs your voice first (button above).")
+                } else {
+                    Prefs.setOnlyMyVoice(this@MainActivity, checked)
+                    toast(
+                        if (checked) "Only your voice counts now."
+                        else "He answers any clear voice again."
+                    )
+                }
+            }
+        }
+        onlyVoiceBox = onlyBox
+        root.addView(onlyBox)
+        root.addView(button("Forget my voice") {
+            Prefs.clearVoicePrint(this)
+            onlyBox.isChecked = false
+            refreshVoiceStatus()
+            toast("Voiceprint deleted from this phone.")
+        })
         root.addView(label(
-            "Honest battery note: there is no free magic wake word like " +
-            "\"Hey Google\" — that uses a special chip normal apps cannot. " +
-            "Low-battery always-listen is the cheap version and the " +
-            "default: screen-on only, pauses at 25% battery unless " +
-            "charging, mic restarts 0.8s after each listen so \"xs\" is " +
-            "caught fast (a bit more battery — that is the honest trade). " +
-            "It uses the ONLINE recognizer: the old offline preference " +
-            "silently broke wake when no offline English model was " +
-            "downloaded, while tap-to-talk still worked. " +
-            "No beep: xs mutes the system + notification streams for 1 " +
-            "second around each mic start/end and restores them exactly " +
-            "(ringtone is never touched, so calls still ring). Android's " +
-            "green mic dot still shows while he listens — that privacy " +
-            "indicator cannot be hidden. Whatever you pick here sticks. " +
-            "In both listen modes he pauses while he talks/thinks, after " +
-            "opening an app, and while the screen is off.",
+            "Honest notes: always-hear reopens the mic in a loop " +
+            "(0.8s restart, beep muted, green mic dot still shows — " +
+            "Android privacy indicator, cannot be hidden). It uses " +
+            "the ONLINE recognizer and more battery than wake-word " +
+            "mode; screen-off and 25%-battery gates still protect " +
+            "you. Voice recognition is a simple pitch/timbre " +
+            "voiceprint stored only on this phone — NOT security: " +
+            "a similar voice or TV can fool it, and if the mic " +
+            "check cannot run he answers anyway rather than " +
+            "ignoring you. Whatever you pick here sticks.",
             13f, Color.GRAY
         ))
+
+        root.addView(label("Learning — he remembers you (Siri-like)", 16f, Color.WHITE))
+        root.addView(label(
+            "After each chat he saves durable facts, preferences, " +
+            "routines and corrections on this phone only, and uses " +
+            "them in answers. He also learns command aliases when " +
+            "you correct him (\"no, open X\") and your favourite " +
+            "apps/times from use. Secrets are NEVER stored — " +
+            "passwords, keys, cards and codes are refused. " +
+            "Say \"what do you remember\" or \"forget that\" anytime.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        root.addView(CheckBox(this).apply {
+            text = "Learning on — remember facts about me"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.learningOn(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.setLearningOn(this@MainActivity, checked)
+                toast(
+                    if (checked) "Learning on. He remembers what matters."
+                    else "Learning off. Nothing new will be saved."
+                )
+            }
+        })
+        val memoryStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        memoryStatus = memoryStatusView
+        root.addView(memoryStatusView)
+        root.addView(button("View learned memory") {
+            val entries = LearnedMemory.entries(this)
+            memoryStatusView.text = if (entries.isEmpty()) {
+                "Nothing learned yet. Talk to him — he learns as you go."
+            } else {
+                entries.takeLast(30).joinToString("\n") {
+                    "• (${it.type}) ${it.text}"
+                } + if (entries.size > 30)
+                    "\n…plus ${entries.size - 30} older." else ""
+            }
+        })
+        root.addView(button("Clear learned memory") {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Clear learned memory?")
+                .setMessage(
+                    "Deletes everything xs learned about you " +
+                        "(facts, preferences, routines, aliases) " +
+                        "and your remember-notes. Voiceprint stays."
+                )
+                .setPositiveButton("Clear") { _, _ ->
+                    LearnedMemory.clearAll(this)
+                    Prefs.clearNotes(this)
+                    refreshMemoryStatus()
+                    toast("Memory cleared. Fresh start.")
+                }
+                .setNegativeButton("Keep", null)
+                .show()
+        })
+        root.addView(label(
+            "Siri abilities, no key needed: \"what time is it\", " +
+            "\"weather\" / \"weather tomorrow\" (Tangier), \"battery\", " +
+            "\"timer 5 minutes\", \"remind me in 10 minutes to …\", " +
+            "\"my reminders\", \"cancel timer\", \"set an alarm for " +
+            "7 am\" (clock app), \"what is 12 times 8\", " +
+            "\"10 kilometers in miles\", \"stop\" cuts him off. " +
+            "Morning first unlock: weather + reminders, once a day. " +
+            "Low battery: he warns you once.",
+            13f, Color.GRAY
+        ))
+        if (Build.VERSION.SDK_INT >= 31) {
+            root.addView(button("Allow exact timers/reminders") {
+                if (Reminders.exactAlarmsAllowed(this)) {
+                    toast("Exact timers/reminders already allowed.")
+                } else {
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (_: Exception) {
+                        toast("Open Settings → Apps → xs → Alarms and reminders.")
+                    }
+                }
+            })
+        }
 
         root.addView(label("3) His voice", 16f, Color.WHITE))
         val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
@@ -453,6 +577,72 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         refreshWakeStatus()
+        refreshVoiceStatus()
+        refreshMemoryStatus()
+    }
+
+    private fun refreshMemoryStatus() {
+        val view = memoryStatus ?: return
+        val count = LearnedMemory.count(this)
+        val aliases = LearnedMemory.aliasCount(this)
+        val favourites = LearnedMemory.favouriteApps(this, 1)
+        view.text = "Learned so far: $count things" +
+            (if (aliases > 0) ", $aliases command aliases" else "") +
+            (if (favourites.isNotEmpty())
+                ". Most opened app: ${favourites.first().first}." else ".") +
+            if (Prefs.learningOn(this)) "" else " Learning is OFF."
+    }
+
+    private fun refreshVoiceStatus() {
+        val view = voiceStatus ?: return
+        view.text = if (Prefs.hasVoicePrint(this))
+            "Your voice is taught. \"Only my voice\" is " +
+                if (Prefs.onlyMyVoice(this)) "ON." else "OFF (tick it below)."
+        else
+            "Not taught yet. Tap the button and say the sentence " +
+                "3 times, normal voice, phone in hand."
+        onlyVoiceBox?.isChecked = Prefs.onlyMyVoice(this)
+    }
+
+    /** 3-sample enrollment. Overlay listening is paused meanwhile
+     *  so the recognizer and recorder do not fight over the mic. */
+    private fun enrollVoice() {
+        val phrases = listOf(
+            "Sample 1 of 3: say \"Hey x, open WhatsApp for me\"",
+            "Sample 2 of 3: say \"What is the weather today, x?\"",
+            "Sample 3 of 3: say \"Remember to buy bread tomorrow\""
+        )
+        Prefs.setEnrollPauseUntil(this, System.currentTimeMillis() + 60000L)
+        sendBroadcast(Intent(OverlayService.ACTION_WAKE_CHANGED).setPackage(packageName))
+        voiceStatus?.text = "Get ready…"
+        Thread {
+            val samples = mutableListOf<VoicePrint.Features>()
+            for (prompt in phrases) {
+                mainHandler.post {
+                    voiceStatus?.text = "$prompt\nRecording in 1 second…"
+                    toast(prompt)
+                }
+                Thread.sleep(1200)
+                mainHandler.post { voiceStatus?.text = "$prompt\nRecording NOW — speak." }
+                VoicePrint.recordSample(3.5f)?.let { samples.add(it) }
+                Thread.sleep(600)
+            }
+            val avg = VoicePrint.average(samples)
+            mainHandler.post {
+                Prefs.setEnrollPauseUntil(this@MainActivity, 0L)
+                sendBroadcast(
+                    Intent(OverlayService.ACTION_WAKE_CHANGED).setPackage(packageName))
+                if (avg != null && samples.size >= 2) {
+                    Prefs.setVoicePrint(this@MainActivity, avg.serialize())
+                    toast("Voice taught (${samples.size} samples). " +
+                        "Tick \"Only my voice\" to use it.")
+                } else {
+                    toast("Could not hear you clearly — try again, " +
+                        "closer to the phone, quiet room.")
+                }
+                refreshVoiceStatus()
+            }
+        }.start()
     }
 
     private fun refreshWakeStatus() {
@@ -467,14 +657,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         val mode = when (Prefs.listenMode(this)) {
-            Prefs.ListenMode.TAP_ONLY -> "tap only (wake OFF)"
-            Prefs.ListenMode.LOW_BATTERY -> "low-battery always listen"
-            Prefs.ListenMode.ALWAYS -> "always listen"
+            Prefs.ListenMode.ALWAYS_HEAR -> "always hear (just talk)"
+            Prefs.ListenMode.WAKE_X -> "wake word x"
+            else -> "tap only (listening OFF)"
         }
         val err = Prefs.wakeError(this)
-        view.text = "Wake status: $mode. " +
+        view.text = "Hearing status: $mode. " +
             "Last listen session: ${ago(Prefs.wakeSessionAt(this))}. " +
-            "Last \"xs\" heard: ${ago(Prefs.wakeHeardAt(this))}. " +
+            "Last phrase heard: ${ago(Prefs.wakeHeardAt(this))}. " +
             if (err.isEmpty()) "No wake errors recorded."
             else "Last wake error: $err (${ago(Prefs.wakeErrorAt(this))})."
     }

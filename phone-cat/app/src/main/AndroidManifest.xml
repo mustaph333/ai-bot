@@ -9,6 +9,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Timers/reminders on time. Android 12+: Isaac allows it in
+         settings ("Alarms and reminders"); without it reminders
+         still fire, possibly minutes late in deep sleep. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <!-- Package visibility (Android 11+): let xs see launcher apps so
          "open <app>" can find them by name, plus dialer/browser/search. -->
@@ -29,6 +33,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <!-- System clock app, for "set an alarm for 7 am". -->
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM" />
         </intent>
     </queries>
 
@@ -55,5 +63,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating desktop-pet overlay the user starts and stops manually" />
         </service>
+
+        <!-- Timers/reminders fire here: notification + voice. -->
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.jinxxs.phonecat.REMINDER_FIRE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

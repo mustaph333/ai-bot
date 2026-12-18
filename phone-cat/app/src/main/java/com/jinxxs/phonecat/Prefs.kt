@@ -83,67 +83,85 @@ object Prefs {
             if (name in EdgeTts.VOICES) name else EdgeTts.DEFAULT_VOICE
         ).apply()
 
-    /** How xs listens for the wake word "xs". */
-    enum class ListenMode { TAP_ONLY, LOW_BATTERY, ALWAYS }
+    /** How xs listens. ALWAYS_HEAR (default since 2026-12-18):
+     *  continuous listening, every clear phrase is a command, no
+     *  wake word needed. WAKE_X: only phrases starting with "x"
+     *  (or xs variants). TAP_ONLY: mic only on tap.
+     *  LOW_BATTERY/ALWAYS are legacy values, mapped to WAKE_X. */
+    enum class ListenMode { ALWAYS_HEAR, WAKE_X, TAP_ONLY, LOW_BATTERY, ALWAYS }
 
     /**
-     * Listen mode. Default LOW_BATTERY always-listen: Isaac wants xs
-     * always open for "xs", but without the recognizer beep (the
-     * overlay mutes the beep streams around each mic open/close).
-     *
-     * v5 migration (2026-12-17 wake fix): wake was dead after updates
-     * (offline-preferred recognizer + sparse backoff + dead-loop
-     * guards). The first read after this fix forces LOW_BATTERY once,
-     * overriding any older saved choice — including an old tap-only
-     * pick — so wake works out of the box. Only an explicit choice
-     * made AFTER this fix (setListenMode sets listen_explicit_v5)
+     * v6 migration (2026-12-18): Isaac ordered "just x, always hear"
+     * because "xs" was not caught. First read after this update
+     * forces ALWAYS_HEAR once, overriding older choices. Only an
+     * explicit settings pick after this update (listen_explicit_v6)
      * sticks and is never overridden again.
      */
     fun listenMode(ctx: Context): ListenMode {
         val p = prefs(ctx)
-        if (!p.getBoolean("listen_default_v5", false) &&
-            !p.getBoolean("listen_explicit_v5", false)
+        if (!p.getBoolean("listen_default_v6", false) &&
+            !p.getBoolean("listen_explicit_v6", false)
         ) {
             p.edit()
-                .putString("listen_mode", ListenMode.LOW_BATTERY.name)
+                .putString("listen_mode", ListenMode.ALWAYS_HEAR.name)
+                .putBoolean("listen_default_v6", true)
                 .putBoolean("listen_default_v5", true)
-                .putBoolean("listen_default_v4", true)
-                .putBoolean("listen_default_notice_v5", true)
-                .remove("listen_default_notice_v4")
-                .remove("listen_reset_notice")
-                .remove("wake_always")
-                .remove("wake_always_v2")
+                .putBoolean("listen_default_notice_v6", true)
+                .remove("listen_default_notice_v5")
                 .apply()
-            return ListenMode.LOW_BATTERY
+            return ListenMode.ALWAYS_HEAR
         }
-        val saved = p.getString("listen_mode", null) ?: return ListenMode.LOW_BATTERY
-        return try { ListenMode.valueOf(saved) } catch (_: Exception) { ListenMode.LOW_BATTERY }
+        val saved = p.getString("listen_mode", null) ?: return ListenMode.ALWAYS_HEAR
+        val mode = try { ListenMode.valueOf(saved) } catch (_: Exception) {
+            ListenMode.ALWAYS_HEAR
+        }
+        return when (mode) {
+            ListenMode.LOW_BATTERY, ListenMode.ALWAYS -> ListenMode.WAKE_X
+            else -> mode
+        }
     }
 
-    /** True once, after the v5 fix switched the default back to
-     *  low-battery always-listen, so the cat can explain it. */
+    /** True once, after v6 switched the default to always-hear. */
     fun consumeListenDefaultNotice(ctx: Context): Boolean {
         val p = prefs(ctx)
-        val show = p.getBoolean("listen_default_notice_v5", false)
-        if (show) p.edit().putBoolean("listen_default_notice_v5", false).apply()
+        val show = p.getBoolean("listen_default_notice_v6", false)
+        if (show) p.edit().putBoolean("listen_default_notice_v6", false).apply()
         return show
     }
 
-    /** Explicit user choice in settings — sticks across updates and
-     *  is never overridden by the low-battery default above. */
+    /** Explicit user choice in settings — sticks across updates. */
     fun setListenMode(ctx: Context, mode: ListenMode) =
         prefs(ctx).edit()
             .putString("listen_mode", mode.name)
+            .putBoolean("listen_default_v6", true)
+            .putBoolean("listen_explicit_v6", true)
             .putBoolean("listen_default_v5", true)
             .putBoolean("listen_explicit_v5", true)
-            .putBoolean("listen_default_v4", true)
-            .putBoolean("listen_explicit_v4", true)
-            .putBoolean("listen_default_notice_v5", false)
-            .remove("listen_default_notice_v4")
-            .remove("listen_reset_notice")
-            .remove("wake_always")
-            .remove("wake_always_v2")
+            .putBoolean("listen_default_notice_v6", false)
+            .remove("listen_default_notice_v5")
             .apply()
+
+    // ---- voiceprint (experimental speaker check, local only) ----
+    fun voicePrint(ctx: Context): String = prefs(ctx).getString("voice_print", "") ?: ""
+    fun setVoicePrint(ctx: Context, serialized: String) =
+        prefs(ctx).edit().putString("voice_print", serialized).apply()
+    fun clearVoicePrint(ctx: Context) =
+        prefs(ctx).edit().remove("voice_print")
+            .putBoolean("only_my_voice", false).apply()
+    fun hasVoicePrint(ctx: Context): Boolean = voicePrint(ctx).isNotBlank()
+
+    /** "Only my voice" gate. Default OFF until Isaac enrolls AND
+     *  turns it on himself. */
+    fun onlyMyVoice(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("only_my_voice", false) && hasVoicePrint(ctx)
+    fun setOnlyMyVoice(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("only_my_voice", on).apply()
+
+    /** While settings enrolls his voice, the overlay must not listen. */
+    fun setEnrollPauseUntil(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("enroll_pause_until", at).apply()
+    fun enrollPauseUntil(ctx: Context): Long =
+        prefs(ctx).getLong("enroll_pause_until", 0L)
 
     // ---- wake diagnostics for the settings status line ----
     fun setWakeError(ctx: Context, what: String, at: Long) =
@@ -158,10 +176,30 @@ object Prefs {
         prefs(ctx).edit().putLong("wake_last_session_at", at).apply()
     fun wakeSessionAt(ctx: Context): Long = prefs(ctx).getLong("wake_last_session_at", 0L)
 
+    // ---- learning (Siri-like memory; default ON, Isaac can stop it) ----
+    fun learningOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("learning_on", true)
+    fun setLearningOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("learning_on", on).apply()
+
+    /** Morning greeting: once per day (yyyy-MM-dd of last one). */
+    fun lastMorningGreetingDay(ctx: Context): String =
+        prefs(ctx).getString("morning_greeting_day", "") ?: ""
+    fun setLastMorningGreetingDay(ctx: Context, day: String) =
+        prefs(ctx).edit().putString("morning_greeting_day", day).apply()
+
+    /** Low-battery voice warning: "yyyy-MM-dd:bucket" last warned. */
+    fun lastLowBatteryWarn(ctx: Context): String =
+        prefs(ctx).getString("low_battery_warn", "") ?: ""
+    fun setLastLowBatteryWarn(ctx: Context, value: String) =
+        prefs(ctx).edit().putString("low_battery_warn", value).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)
         val next = if (old.isEmpty()) note else "$old\n$note"
         prefs(ctx).edit().putString("notes", next).apply()
     }
+    fun clearNotes(ctx: Context) =
+        prefs(ctx).edit().remove("notes").apply()
 }
