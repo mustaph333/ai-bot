@@ -39,6 +39,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voiceSpinner: Spinner? = null
     private var voiceTouched = false
     private var wakeStatus: TextView? = null
+    private var controlStatus: TextView? = null
     private var voiceStatus: TextView? = null
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
@@ -107,6 +108,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 11)
             })
         }
+
+        root.addView(label("Phone control — tap, type, scroll for you", 16f, Color.WHITE))
+        root.addView(label(
+            "Turn this on once and xs can work inside apps by " +
+            "voice: \"tap Chats\", \"type hello\", \"scroll down\", " +
+            "\"back\", \"read screen\", \"send WhatsApp to a friend " +
+            "saying hello\". He always asks your yes before " +
+            "sending, deleting, paying or installing, and never " +
+            "reads or types passwords. Screen text stays on this " +
+            "phone — it is not sent to Gemini.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val controlStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        controlStatus = controlStatusView
+        root.addView(controlStatusView)
+        root.addView(button("Turn on phone control") {
+            if (XsAccessibilityService.isEnabled(this)) {
+                toast("Phone control already on. Say: tap, type, scroll, read screen.")
+            } else {
+                toast("Find \"xs phone control\", tap it, switch on, tap Allow.")
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                    toast("Open Settings, search accessibility, find xs phone control.")
+                }
+            }
+        })
+        root.addView(label(
+            "Steps: tap the button → find \"xs phone control\" in " +
+            "the list (under Installed apps/services) → tap it → " +
+            "switch on → Allow. Then come back here; the status " +
+            "above should say ON.",
+            13f, Color.GRAY
+        ))
 
         root.addView(label("How he listens", 16f, Color.WHITE))
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
@@ -301,6 +336,46 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             })
         }
+
+        root.addView(label("Free talk — talk like a human", 16f, Color.WHITE))
+        root.addView(label(
+            "Chat and questions get natural conversation: a few " +
+            "sentences, light humour, opinions, follow-up " +
+            "questions, stories and advice like bro — not robotic " +
+            "lists. Commands (open, tap, timer…) always stay short " +
+            "confirmations. Say \"let's talk\" or \"free talk\" " +
+            "for chat focus (he keeps the topic alive); say " +
+            "\"command mode\" to go back. Clear commands still " +
+            "work inside free talk. If an answer takes a while he " +
+            "says a short \"hmm…\" first, then speaks sentence " +
+            "by sentence.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val replyGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val replyOptions = listOf(
+            Prefs.ReplyStyle.HUMAN to
+                "Human (default) — free-talk conversation, " +
+                "2-5 sentences, warm and natural.",
+            Prefs.ReplyStyle.SHORT to
+                "Short — quick 1-3 sentence answers, verdict first."
+        )
+        val currentReply = Prefs.replyStyle(this)
+        for ((style, text) in replyOptions) {
+            replyGroup.addView(RadioButton(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = style == currentReply
+                setOnClickListener {
+                    Prefs.setReplyStyle(this@MainActivity, style)
+                    toast(
+                        if (style == Prefs.ReplyStyle.HUMAN)
+                            "Human replies on — just talk to him."
+                        else "Short replies on."
+                    )
+                }
+            })
+        }
+        root.addView(replyGroup)
 
         root.addView(label("3) His voice", 16f, Color.WHITE))
         val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
@@ -578,9 +653,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        refreshControlStatus()
         refreshWakeStatus()
         refreshVoiceStatus()
         refreshMemoryStatus()
+    }
+
+    private fun refreshControlStatus() {
+        val view = controlStatus ?: return
+        view.text = if (XsAccessibilityService.isEnabled(this)) {
+            "Phone control: ON. Say \"tap …\", \"type …\", " +
+                "\"scroll down\", \"read screen\", or \"send " +
+                "WhatsApp to <name> saying <message>\"."
+        } else {
+            "Phone control: OFF. He can open apps, but cannot " +
+                "tap or type inside them yet."
+        }
     }
 
     private fun refreshMemoryStatus() {

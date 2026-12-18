@@ -179,6 +179,24 @@ object Prefs {
         prefs(ctx).edit().putLong("wake_last_session_at", at).apply()
     fun wakeSessionAt(ctx: Context): Long = prefs(ctx).getLong("wake_last_session_at", 0L)
 
+    // ---- reply style (free-talk human mode; default HUMAN) ----
+    /** How chat/question replies sound. HUMAN (default): natural
+     *  conversation, 2-5 sentences, light humour/emotion, a
+     *  follow-up question sometimes. SHORT: quick 1-3 sentence
+     *  answers. Commands always get short confirmations either
+     *  way — this only changes brain chat. Settings toggle. */
+    enum class ReplyStyle { HUMAN, SHORT }
+
+    fun replyStyle(ctx: Context): ReplyStyle {
+        val saved = prefs(ctx).getString("reply_style", null)
+            ?: return ReplyStyle.HUMAN
+        return try { ReplyStyle.valueOf(saved) }
+        catch (_: Exception) { ReplyStyle.HUMAN }
+    }
+
+    fun setReplyStyle(ctx: Context, style: ReplyStyle) =
+        prefs(ctx).edit().putString("reply_style", style.name).apply()
+
     // ---- learning (Siri-like memory; default ON, Isaac can stop it) ----
     fun learningOn(ctx: Context): Boolean =
         prefs(ctx).getBoolean("learning_on", true)

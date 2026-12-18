@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xs_accessibility_description">Lets xs tap, type, scroll and read the screen when you ask by voice — for example "open WhatsApp", "tap Chats", "send WhatsApp to a friend saying hello". He always asks before sending, deleting, paying or installing, and never reads or types passwords. Screen text stays on this phone.</string>
+    <string name="xs_accessibility_label">xs phone control</string>
+</resources>

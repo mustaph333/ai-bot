@@ -29,7 +29,8 @@ object Comprehension {
     enum class Intent {
         STOP, OPEN_APP, CALL, SEARCH, WEATHER, TIMER, REMINDER,
         ALARM, BATTERY, TIME, DATE, MEMORY, NOTES, SLEEP,
-        GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT
+        GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT,
+        PHONE_CONTROL
     }
 
     /** What to do with a heard phrase. */
@@ -144,7 +145,8 @@ object Comprehension {
         "open", "launch", "start", "run", "call", "search",
         "google", "set", "remind", "timer", "alarm", "play",
         "watch", "remember", "forget", "cancel", "sleep",
-        "wake", "show", "find", "send", "message", "text"
+        "wake", "show", "find", "send", "message", "text",
+        "tap", "click", "press", "type", "write", "scroll", "swipe"
     )
     private val GREETINGS = setOf(
         "hi", "hello", "hey", "salam", "salaam", "good morning",
@@ -165,6 +167,12 @@ object Comprehension {
         ) return Intent.STOP
         if (t in GREETINGS) return Intent.GREETING
         if (t == "sleep" || t == "go to sleep") return Intent.SLEEP
+
+        // Phone control (accessibility): tap/type/scroll/back/
+        // home/recents/read screen/open-then-tap/WhatsApp send.
+        // Before app-open so "open whatsapp and tap chats" and
+        // "send whatsapp to … saying …" are control, not chat.
+        if (PhoneControl.parse(t) != null) return Intent.PHONE_CONTROL
 
         // App-open: parser already excludes questions/extra context.
         if (AppCommands.parseOpenCommand(t) != null) return Intent.OPEN_APP

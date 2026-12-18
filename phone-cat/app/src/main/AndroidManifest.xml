@@ -64,6 +64,23 @@
                 android:value="Floating desktop-pet overlay the user starts and stops manually" />
         </service>
 
+        <!-- Phone control (Isaac approved): tap/type/scroll/read
+             screen on his voice command. He turns it on once in
+             Android Accessibility settings; xs asks before
+             send/delete/pay/install and never touches passwords. -->
+        <service
+            android:name=".XsAccessibilityService"
+            android:exported="true"
+            android:label="@string/xs_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/xs_accessibility_service" />
+        </service>
+
         <!-- Timers/reminders fire here: notification + voice. -->
         <receiver
             android:name=".ReminderReceiver"

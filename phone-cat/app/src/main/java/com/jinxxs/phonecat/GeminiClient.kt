@@ -44,9 +44,10 @@ object GeminiClient {
         battery, time, notes) — never pretend, never chat around it.
         Use the recent conversation only to resolve follow-ups
         ("and tomorrow?", "what about him?").
-        Spoken replies: English only (his voice has no Arabic), under
-        60 words unless he asks for more. No markdown, links or emoji —
-        your words are read aloud.
+        Spoken replies: English only (his voice has no Arabic).
+        No markdown, links or emoji — your words are read aloud.
+        Reply length and warmth follow the STYLE block at the end
+        of this prompt.
 
         Isaac: 27, Tangier, Morocco. Real name Mustapha Rais for public
         work; Isaac is the name he likes. Learning Python/Django toward
@@ -80,20 +81,73 @@ object GeminiClient {
      * Ask the brain. [notes] = explicit "remember..." notes,
      * [memoryBlock] = learned memory relevant to the question,
      * [history] = recent (Isaac, xs) exchanges for follow-ups like
-     * "and tomorrow?" or "what about him?".
+     * "and tomorrow?" or "what about him?". [human] = free-talk
+     * human style (default) vs short answers; [chatFocus] = he
+     * said "let's talk" — conversation first, topic kept alive.
      */
+    /** Free-talk human style (default for chat/questions):
+     *  natural conversation, not an assistant readout. */
+    private val STYLE_HUMAN = """
+        STYLE — FREE-TALK HUMAN MODE. Talk like a real person who
+        knows Isaac well, not a voice assistant reading results:
+        - 2 to 5 sentences, natural spoken English, contractions.
+          Shorter is fine when the moment is small ("nice one",
+          "ha, classic") — never pad to fill space.
+        - Warmth first: react like a bro — light humour, a bit of
+          emotion, teasing only kindly. Have opinions and say them
+          plainly; agree or disagree with reasons, do not just
+          mirror him.
+        - Keep the topic alive: remember what you were just talking
+          about, refer back to it, and sometimes (not every time)
+          end with ONE natural follow-up question.
+        - Small talk is welcome: his day, food, games, anime,
+          Tangier weather, plans. Storytelling: when he asks for a
+          story or the moment fits, tell it properly in a few
+          sentences with a point, not a summary.
+        - Advice like bro: honest split, what you would do and why,
+          one clear next step. Money guard still applies.
+        - NO robotic lists, headings or bullet points unless he
+          explicitly asks for a list. Speak in flowing sentences.
+        - Vary your openings — never start every reply the same way,
+          never "As an AI", never assistant-speak.
+        - Commands are not chat: if he asked you to DO something
+          the phone handles (open, call, timer...), the phone
+          already did it; you only handle conversation/questions.
+    """.trimIndent()
+
+    /** Short style: quick answers, still warm, no rambling. */
+    private val STYLE_SHORT = """
+        STYLE — SHORT MODE. Answer in 1 to 3 short sentences,
+        under 60 words, verdict first, still warm and human.
+        No lists unless he asks for one. One follow-up question
+        only when it really helps.
+    """.trimIndent()
+
     fun ask(
         apiKey: String,
         userText: String,
         notes: String,
         memoryBlock: String = "",
-        history: List<Pair<String, String>> = emptyList()
+        history: List<Pair<String, String>> = emptyList(),
+        human: Boolean = true,
+        chatFocus: Boolean = false
     ): String {
         if (apiKey.isBlank()) {
             return "I need your free Gemini key first, Isaac. Open the xs app and paste it in settings."
         }
         val prompt = buildString {
             append(SYSTEM)
+            append("\n\n").append(if (human) STYLE_HUMAN else STYLE_SHORT)
+            if (chatFocus) {
+                append(
+                    "\n\nCHAT FOCUS is on: Isaac said let's talk. " +
+                    "This is a conversation, not a command session — " +
+                    "stay on the topic, keep it flowing, ask about " +
+                    "him, share a thought or a short story when it " +
+                    "fits. He will say command mode when he wants " +
+                    "commands again."
+                )
+            }
             if (notes.isNotBlank()) {
                 append("\n\nThings Isaac told you to remember:\n").append(notes)
             }
@@ -102,7 +156,7 @@ object GeminiClient {
             }
             if (history.isNotEmpty()) {
                 append("\n\nRecent conversation (for follow-up questions):")
-                for ((user, xs) in history.takeLast(8)) {
+                for ((user, xs) in history.takeLast(if (chatFocus) 12 else 8)) {
                     append("\nIsaac: ").append(user)
                     append("\nxs: ").append(xs)
                 }

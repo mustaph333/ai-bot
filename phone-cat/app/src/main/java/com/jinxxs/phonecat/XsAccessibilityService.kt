@@ -1,0 +1,273 @@
+package com.jinxxs.phonecat
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.provider.Settings
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.util.Locale
+
+/**
+ * Phone control for xs (Isaac approved 2026-12-18).
+ *
+ * This is the Android AccessibilityService Isaac turns on once in
+ * Settings. It lets xs tap/type/scroll/read the screen in other
+ * apps — the same kind of permission Siri-like helpers use.
+ *
+ * Privacy rules, enforced here:
+ *  - Screen text is read on the phone only. Nothing in this file
+ *    sends screen content anywhere; "read screen" is answered
+ *    locally by OverlayService, never via Gemini by default.
+ *  - Password fields are never read and never typed into.
+ *  - Dangerous taps (send/delete/pay/install…) are confirmed by
+ *    OverlayService before this service is asked to tap.
+ */
+class XsAccessibilityService : AccessibilityService() {
+
+    override fun onServiceConnected() {
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // No event logging, no screen-content collection. xs only
+        // looks at the screen when Isaac gives a phone-control
+        // command ("tap …", "read screen", WhatsApp flow).
+        if (instance == null) instance = this
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    // ---------- primitives (called by OverlayService) ----------
+
+    /** Visible texts on screen, passwords excluded, deduped. */
+    fun readScreenTexts(limit: Int = 30): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val out = mutableListOf<String>()
+        collectTexts(root, out, limit)
+        return out
+    }
+
+    private fun collectTexts(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        limit: Int
+    ) {
+        if (out.size >= limit) return
+        if (node.isPassword) return // never read password fields
+        if (node.isVisibleToUser) {
+            val label = (node.text?.toString()?.trim()
+                ?: node.contentDescription?.toString()?.trim()
+                ?: "")
+            if (label.length in 1..120 && label !in out) out.add(label)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectTexts(child, out, limit)
+            if (out.size >= limit) return
+        }
+    }
+
+    /**
+     * Tap the best on-screen element matching [query] (exact text
+     * first, then starts-with, then contains; clickable nodes and
+     * their clickable parents preferred). Returns the tapped
+     * label, or null when nothing matches.
+     */
+    fun clickText(query: String): String? {
+        val q = query.lowercase(Locale.US).trim()
+        if (q.isEmpty()) return null
+        val root = rootInActiveWindow ?: return null
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, candidates)
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        var bestLabel = ""
+        for (node in candidates) {
+            if (node.isPassword || !node.isVisibleToUser) continue
+            val label = (node.text?.toString()
+                ?: node.contentDescription?.toString() ?: "").trim()
+            if (label.isEmpty()) continue
+            val lower = label.lowercase(Locale.US)
+            var score = when {
+                lower == q -> 100
+                lower.startsWith(q) -> 80
+                q.startsWith(lower) && lower.length >= 3 -> 70
+                lower.contains(q) -> 60
+                else -> 0
+            }
+            if (score == 0) continue
+            // Prefer real buttons over plain labels, and avoid
+            // tapping the search/message box that merely contains
+            // the typed query.
+            if (node.isClickable) score += 15
+            if (node.className?.toString()?.contains("EditText") == true) {
+                score -= 40
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = node
+                bestLabel = label
+            }
+        }
+        val target = best ?: return null
+        return if (clickNodeOrParent(target)) bestLabel else null
+    }
+
+    /** Tap by content description (e.g. WhatsApp "Send", "Search"). */
+    fun clickDescription(description: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, nodes)
+        val q = description.lowercase(Locale.US)
+        val target = nodes.firstOrNull { node ->
+            !node.isPassword && node.isVisibleToUser &&
+                node.contentDescription?.toString()
+                    ?.lowercase(Locale.US)?.contains(q) == true
+        } ?: return false
+        return clickNodeOrParent(target)
+    }
+
+    private fun collectNodes(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>
+    ) {
+        if (out.size >= 600) return
+        out.add(node)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectNodes(child, out)
+            if (out.size >= 600) return
+        }
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (current != null && hops < 6) {
+            if (current.isClickable &&
+                current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) return true
+            current = current.parent
+            hops++
+        }
+        // Fallback: tap the centre of the element with a gesture.
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+    }
+
+    fun tapAt(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    /**
+     * Type [text] into the focused field (or the first visible
+     * text field). Refuses password fields — xs never enters
+     * passwords, PINs or codes for Isaac.
+     * Returns: "ok", "password", or "nofield".
+     */
+    fun typeText(text: String): String {
+        val root = rootInActiveWindow ?: return "nofield"
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val field = focused?.takeIf { it.isEditable }
+            ?: firstEditable(root)
+            ?: return "nofield"
+        if (field.isPassword) return "password"
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text
+            )
+        }
+        val ok = field.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT, args
+        )
+        return if (ok) "ok" else "nofield"
+    }
+
+    private fun firstEditable(
+        node: AccessibilityNodeInfo
+    ): AccessibilityNodeInfo? {
+        if (node.isEditable && node.isVisibleToUser && !node.isPassword) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            firstEditable(child)?.let { return it }
+        }
+        return null
+    }
+
+    /** True when the focused field is a password field. */
+    fun focusedIsPassword(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return focused?.isPassword == true
+    }
+
+    /** Scroll the screen (gesture swipe). [down] = see more below. */
+    fun scroll(down: Boolean): Boolean {
+        val metrics = resources.displayMetrics
+        val x = metrics.widthPixels / 2f
+        val startY = metrics.heightPixels * if (down) 0.75f else 0.30f
+        val endY = metrics.heightPixels * if (down) 0.30f else 0.75f
+        val path = Path().apply {
+            moveTo(x, startY)
+            lineTo(x, endY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    fun pressBack(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun pressHome(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_HOME)
+
+    fun pressRecents(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+
+    companion object {
+        @Volatile
+        var instance: XsAccessibilityService? = null
+            private set
+
+        /** True when Isaac has switched xs phone control on. */
+        fun isEnabled(context: Context): Boolean {
+            if (instance != null) return true
+            val enabled = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            val mine = ComponentName(
+                context, XsAccessibilityService::class.java
+            ).flattenToString()
+            val mineShort = ComponentName(
+                context, XsAccessibilityService::class.java
+            ).flattenToShortString()
+            return enabled.split(':').any {
+                it.equals(mine, ignoreCase = true) ||
+                    it.equals(mineShort, ignoreCase = true)
+            }
+        }
+    }
+}

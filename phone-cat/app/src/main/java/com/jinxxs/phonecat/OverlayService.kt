@@ -128,8 +128,22 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var pendingClarifyHeard = ""
     private var pendingClarifyCandidate = ""
     private var pendingClarifyAt = 0L
+    // Phone control safety: send/delete/pay/install taps wait
+    // for Isaac's spoken yes. "stop"/"no" cancels; 30s expiry.
+    private var pendingConfirmLabel = ""
+    private var pendingConfirmAction: (() -> Unit)? = null
+    private var pendingConfirmAt = 0L
+    // Multi-step phone-control flows (WhatsApp send, open-then-
+    // tap): bumping the token cancels every queued step.
+    private var controlFlowGen = 0
     private var lastHeardText = ""
     private var lastHeardAt = 0L
+    // Free-talk human mode: "let's talk" / "free talk" enters
+    // chat focus (conversation first, topic kept, human replies);
+    // "command mode" leaves it. Clear commands (open/tap/timer…)
+    // still work inside chat focus — routing order is unchanged.
+    private var chatFocus = false
+    private var fillerIndex = 0
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -234,6 +248,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "stop", "stop talking", "be quiet", "quiet", "shut up",
             "stop it", "enough", "cancel that"
         )
+        // Free-talk human mode switches. Normalized text: clean()
+        // strips apostrophes, so "let's talk" arrives "let s talk".
+        private val FREE_TALK_PHRASES = setOf(
+            "let s talk", "lets talk", "let us talk", "free talk",
+            "talk mode", "chat mode", "just talk", "talk to me",
+            "free talk mode", "human mode"
+        )
+        private val COMMAND_MODE_PHRASES = setOf(
+            "command mode", "commands mode", "back to commands",
+            "normal mode", "stop free talk", "end free talk"
+        )
+        private const val FILLER_DELAY_MS = 2200L
     }
 
     private val hideCaptionRunnable = Runnable { hideCaption() }
@@ -719,12 +745,52 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }, 5000)
 
         // "stop" interrupts speech (also caught mid-speech in onHeard).
+        // It also cancels any pending phone-control confirmation
+        // and any multi-step flow (WhatsApp send, open-then-tap).
         if (lower in STOP_PHRASES) {
+            controlFlowGen++
+            pendingConfirmAction = null
+            pendingConfirmLabel = ""
             stopSpeaking()
             setPose(R.drawable.pose_idle)
             showCaption("Stopped. Listening…", 2500)
             refreshListeningVisual()
             scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+
+        // ---- free-talk mode switch ----
+        if (lower in FREE_TALK_PHRASES) {
+            chatFocus = true
+            lastTopic = "chat"
+            setPose(R.drawable.pose_happy)
+            say("Alright, my bro Isaac, let's talk. " +
+                "How is your day going, really?")
+            showCaption(
+                "Free talk on — just chat. Say \"command mode\" " +
+                    "to go back.", 7000)
+            recordHistory(text, "Alright, let's talk. How is your day?")
+            backToIdle(8000)
+            return
+        }
+        if (lower in COMMAND_MODE_PHRASES) {
+            chatFocus = false
+            setPose(R.drawable.pose_happy)
+            say("Command mode, Isaac. Tell me what to do.")
+            showCaption("Command mode — open, tap, timer, weather…", 6000)
+            recordHistory(text, "Command mode.")
+            backToIdle(6000)
+            return
+        }
+
+        // ---- phone control (accessibility) ----
+        // Tap/type/scroll/back/home/recents/read screen, open-app-
+        // then-tap, WhatsApp send with confirmation. Before plain
+        // app-open so "open whatsapp and tap chats" works, and
+        // before the brain so commands never become chat.
+        PhoneControl.parse(lower)?.let { command ->
+            lastCommandText = text
+            handlePhoneControl(command)
             return
         }
 
@@ -1105,6 +1171,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // answered with chat, only true questions/chat reach brain
         when (Comprehension.classify(lower, lastTopic)) {
             Comprehension.Intent.GREETING -> {
+                if (chatFocus) {
+                    // In free talk a greeting is conversation, not
+                    // a canned line — let the brain answer humanly.
+                    askBrain(text)
+                    return
+                }
                 setPose(R.drawable.pose_happy)
                 say("Hey, my bro Isaac. What do you need?")
                 recordHistory(text, "Hey, my bro Isaac. What do you need?")
@@ -1112,6 +1184,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 return
             }
             Comprehension.Intent.COMMAND_UNKNOWN -> {
+                if (chatFocus) {
+                    // Chat focus: a phrase that is not a clear
+                    // command is conversation. Clear commands were
+                    // already routed above, so nothing dangerous
+                    // reaches the brain as chat.
+                    askBrain(text)
+                    return
+                }
                 setPose(R.drawable.pose_think)
                 say("I heard \"$text\", Isaac, but I do not know that " +
                     "command yet. Say it another way — like open, " +
@@ -1127,6 +1207,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
 
         // ---- Gemini bro brain, with memory + follow-up history ----
+        askBrain(text)
+    }
+
+    /**
+     * Chat/question to the Gemini brain. Reply style from
+     * settings (Human default = free-talk conversation, Short =
+     * quick answers); chat focus keeps the topic alive with a
+     * longer history window. Streaming feel: every TTS engine
+     * already speaks sentence by sentence (next sentence fetched
+     * while one plays), and if Gemini takes over ~2.2s in human
+     * style he says a short filler ("Hmm…") so the silence does
+     * not feel dead — the real answer replaces it via say().
+     */
+    private fun askBrain(text: String) {
         setPose(R.drawable.pose_think)
         catView.state = CatState.THINKING
         thinking = true
@@ -1137,19 +1231,350 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val memoryBlock =
             if (Prefs.learningOn(this)) LearnedMemory.promptBlock(this, text) else ""
         val historySnapshot = history.toList()
+        val human = Prefs.replyStyle(this) == Prefs.ReplyStyle.HUMAN
+        val focus = chatFocus
+        if (human && key.isNotBlank()) {
+            val fillers = listOf("Hmm…", "Let me think…", "One sec…")
+            val filler = fillers[fillerIndex++ % fillers.size]
+            handler.postDelayed({
+                // Only if the brain is still working and nothing
+                // else started speaking meanwhile.
+                if (!destroyed && thinking && !speaking) say(filler)
+            }, FILLER_DELAY_MS)
+        }
         Thread {
-            val answer = GeminiClient.ask(key, text, notes, memoryBlock, historySnapshot)
+            val answer = GeminiClient.ask(
+                key, text, notes, memoryBlock, historySnapshot,
+                human = human, chatFocus = focus
+            )
             handler.post {
                 thinking = false
                 if (destroyed) return@post
                 setPose(R.drawable.pose_happy)
                 say(answer)
                 recordHistory(text, answer)
+                lastTopic = "chat"
                 backToIdle(9000)
             }
             // Learning pass after the exchange (background, silent).
             learnAfterExchange(key, text, answer)
         }.start()
+    }
+
+    // ---------- phone control (accessibility) ----------
+    /**
+     * Execute a phone-control command. Every action is captioned.
+     * Dangerous taps (send/delete/pay/buy/install…) and every
+     * message send wait for Isaac's spoken yes; password fields
+     * are refused; "stop" cancels flows and confirmations.
+     * Screen text stays on the phone — read-screen is answered
+     * locally here, never sent to Gemini.
+     */
+    private fun handlePhoneControl(command: PhoneControl.Command) {
+        if (command is PhoneControl.Command.TurnOnControl) {
+            openAccessibilitySettings()
+            return
+        }
+        val control = XsAccessibilityService.instance
+        if (control == null || !XsAccessibilityService.isEnabled(this)) {
+            setPose(R.drawable.pose_think)
+            say("Phone control is off, Isaac. Long-press me, tap " +
+                "Turn on phone control, then switch on xs phone " +
+                "control in the list. Then I can tap and type for you.")
+            showCaption(
+                "Phone control off → settings → Turn on phone " +
+                    "control → xs phone control → on.", 9000)
+            backToIdle(9000)
+            return
+        }
+        when (command) {
+            is PhoneControl.Command.Tap -> {
+                if (PhoneControl.isDangerousTap(command.target)) {
+                    askConfirm("tap \"${command.target}\"") {
+                        doTap(command.target)
+                    }
+                } else {
+                    doTap(command.target)
+                }
+            }
+            is PhoneControl.Command.Type -> doType(command.text)
+            is PhoneControl.Command.Scroll -> {
+                val ok = control.scroll(command.down)
+                val label = if (command.down) "Scrolled down." else "Scrolled up."
+                captionAction(if (ok) label else "Scroll failed, Isaac.")
+                say(if (ok) label else "I could not scroll, Isaac.")
+                backToIdle(5000)
+            }
+            PhoneControl.Command.Back -> {
+                val ok = control.pressBack()
+                captionAction(if (ok) "Back." else "Back failed.")
+                backToIdle(4000)
+            }
+            PhoneControl.Command.Home -> {
+                val ok = control.pressHome()
+                captionAction(if (ok) "Home." else "Home failed.")
+                backToIdle(4000)
+            }
+            PhoneControl.Command.Recents -> {
+                val ok = control.pressRecents()
+                captionAction(if (ok) "Recent apps." else "Recents failed.")
+                backToIdle(4000)
+            }
+            PhoneControl.Command.ReadScreen -> {
+                // Local only: screen text never goes to Gemini.
+                val texts = control.readScreenTexts()
+                if (texts.isEmpty()) {
+                    say("I cannot read text on this screen, Isaac.")
+                    captionAction("Read screen: no text found.")
+                } else {
+                    val spoken = texts.take(12).joinToString(". ")
+                    say("On screen: $spoken")
+                    showCaption(
+                        "Screen: " + texts.take(8).joinToString(" · "),
+                        10000)
+                    recordHistory(lastCommandText, "Read screen locally.")
+                }
+                backToIdle(10000)
+            }
+            is PhoneControl.Command.OpenThenTap -> {
+                val gen = ++controlFlowGen
+                val opened = AppCommands.openApp(this, command.app)
+                if (opened == null) {
+                    say("I could not find ${command.app} installed, Isaac.")
+                    captionAction("Open ${command.app}: not found.")
+                    backToIdle(6000)
+                    return
+                }
+                markAppOpened()
+                captionAction("Opening $opened, then tapping \"${command.target}\"…")
+                say("Opening $opened.")
+                handler.postDelayed({
+                    if (destroyed || gen != controlFlowGen) return@postDelayed
+                    if (PhoneControl.isDangerousTap(command.target)) {
+                        askConfirm("tap \"${command.target}\" in $opened") {
+                            doTap(command.target)
+                        }
+                    } else {
+                        doTap(command.target)
+                    }
+                }, 1800)
+            }
+            is PhoneControl.Command.WhatsAppSend ->
+                whatsAppSendFlow(command.name, command.message)
+            PhoneControl.Command.SendCurrent -> {
+                askConfirm("send this message") {
+                    val tapped = XsAccessibilityService.instance
+                        ?.clickDescription("send") == true ||
+                        XsAccessibilityService.instance
+                            ?.clickText("send") != null
+                    captionAction(
+                        if (tapped) "Sent." else "No send button found.")
+                    say(if (tapped) "Sent, Isaac."
+                        else "I could not find the send button, Isaac.")
+                    backToIdle(6000)
+                }
+            }
+            PhoneControl.Command.TurnOnControl -> Unit // handled above
+        }
+    }
+
+    private fun captionAction(text: String) {
+        showCaption("Heard: “$lastHeardText” → $text", 7000)
+    }
+
+    private fun doTap(target: String) {
+        val control = XsAccessibilityService.instance
+        val tapped = control?.clickText(target)
+            ?: control?.takeIf { it.clickDescription(target) }?.let { target }
+        if (tapped != null) {
+            setPose(R.drawable.pose_happy)
+            captionAction("Tapped \"$tapped\".")
+            say("Tapped $tapped.")
+            recordHistory(lastCommandText, "Tapped $tapped.")
+        } else {
+            setPose(R.drawable.pose_angry)
+            captionAction("No \"$target\" on screen.")
+            say("I do not see \"$target\" on this screen, Isaac. " +
+                "Say read screen and I will tell you what is here.")
+        }
+        backToIdle(6000)
+    }
+
+    private fun doType(textToType: String) {
+        val control = XsAccessibilityService.instance
+        if (control == null) {
+            say("Phone control is off, Isaac.")
+            return
+        }
+        if (LearnedMemory.looksSecret(textToType)) {
+            setPose(R.drawable.pose_angry)
+            say("That looks like a secret, Isaac. I never type " +
+                "passwords, PINs or codes. Type that yourself.")
+            captionAction("Refused: secret text.")
+            backToIdle(7000)
+            return
+        }
+        when (control.typeText(textToType)) {
+            "ok" -> {
+                setPose(R.drawable.pose_happy)
+                captionAction("Typed \"$textToType\".")
+                say("Typed it, Isaac. Say send it when you are ready — " +
+                    "I will ask before sending.")
+            }
+            "password" -> {
+                setPose(R.drawable.pose_angry)
+                captionAction("Refused: password field.")
+                say("That is a password field, Isaac. I never type " +
+                    "passwords. You type that one yourself.")
+            }
+            else -> {
+                setPose(R.drawable.pose_think)
+                captionAction("No text field found.")
+                say("No text box here, Isaac. Tap the box first, " +
+                    "or say tap, then the box name.")
+            }
+        }
+        backToIdle(7000)
+    }
+
+    /** Ask Isaac's spoken yes before a dangerous/send action. */
+    private fun askConfirm(label: String, action: () -> Unit) {
+        pendingConfirmLabel = label
+        pendingConfirmAction = action
+        pendingConfirmAt = SystemClock.elapsedRealtime()
+        setPose(R.drawable.pose_think)
+        say("Ready to $label, Isaac. Say yes to do it, " +
+            "or no to cancel. I never do this without your yes.")
+        showCaption("Confirm: $label? Say yes / no.", 12000)
+        // Ambient listening also catches the yes; this explicit
+        // listen covers tap-only mode. Delayed so the spoken
+        // question is not cut off by startCommandListen.
+        handler.postDelayed({
+            if (pendingConfirmAction != null && !destroyed) {
+                startCommandListen()
+            }
+        }, 5000)
+    }
+
+    /**
+     * "send whatsapp to <name> saying <msg>": open WhatsApp, find
+     * the chat (directly, else via search), type the message,
+     * then ASK before tapping send. Any failed step stops the
+     * flow with an honest caption — never a blind send.
+     */
+    private fun whatsAppSendFlow(name: String, message: String) {
+        val gen = ++controlFlowGen
+        val opened = AppCommands.openApp(this, "whatsapp")
+        if (opened == null) {
+            say("WhatsApp is not installed, Isaac.")
+            captionAction("WhatsApp not found.")
+            backToIdle(6000)
+            return
+        }
+        markAppOpened()
+        captionAction("Opening WhatsApp, finding $name…")
+        say("Opening WhatsApp, finding $name.")
+        handler.postDelayed({
+            if (destroyed || gen != controlFlowGen) return@postDelayed
+            val control = XsAccessibilityService.instance
+            if (control == null) {
+                say("Phone control turned off, Isaac. Stopped.")
+                return@postDelayed
+            }
+            // Chat already visible in the list?
+            if (control.clickText(name) != null) {
+                captionAction("Opened chat with $name.")
+                typeWhatsAppMessage(gen, name, message)
+                return@postDelayed
+            }
+            // Else search for the name.
+            val searched = control.clickDescription("search") ||
+                control.clickText("search") != null
+            if (!searched) {
+                say("I could not find $name or the search button " +
+                    "in WhatsApp, Isaac. Open the chat yourself, " +
+                    "then say type, and your message.")
+                captionAction("WhatsApp: $name not found, stopped.")
+                backToIdle(8000)
+                return@postDelayed
+            }
+            captionAction("Searching WhatsApp for $name…")
+            handler.postDelayed({
+                if (destroyed || gen != controlFlowGen) return@postDelayed
+                val c = XsAccessibilityService.instance ?: return@postDelayed
+                if (c.typeText(name) != "ok") {
+                    say("I could not type in WhatsApp search, Isaac. Stopped.")
+                    captionAction("WhatsApp search typing failed.")
+                    backToIdle(8000)
+                    return@postDelayed
+                }
+                handler.postDelayed({
+                    if (destroyed || gen != controlFlowGen) return@postDelayed
+                    val c2 = XsAccessibilityService.instance
+                        ?: return@postDelayed
+                    if (c2.clickText(name) == null) {
+                        say("No chat named $name found, Isaac. " +
+                            "Nothing sent.")
+                        captionAction("WhatsApp: no chat \"$name\".")
+                        backToIdle(8000)
+                        return@postDelayed
+                    }
+                    captionAction("Opened chat with $name.")
+                    typeWhatsAppMessage(gen, name, message)
+                }, 1400)
+            }, 900)
+        }, 2000)
+    }
+
+    private fun typeWhatsAppMessage(gen: Int, name: String, message: String) {
+        handler.postDelayed({
+            if (destroyed || gen != controlFlowGen) return@postDelayed
+            val control = XsAccessibilityService.instance
+            if (control == null || control.typeText(message) != "ok") {
+                say("I opened $name but could not type the message, " +
+                    "Isaac. Nothing sent.")
+                captionAction("WhatsApp: typing failed, nothing sent.")
+                backToIdle(8000)
+                return@postDelayed
+            }
+            captionAction("Typed to $name: \"$message\" — waiting your yes.")
+            // The send tap ALWAYS needs Isaac's spoken yes.
+            askConfirm("send to $name on WhatsApp: \"$message\"") {
+                val c = XsAccessibilityService.instance
+                val tapped = c?.clickDescription("send") == true ||
+                    c?.clickText("send") != null
+                captionAction(
+                    if (tapped) "Sent to $name on WhatsApp."
+                    else "Send button not found — not sent.")
+                say(
+                    if (tapped) "Sent to $name, Isaac."
+                    else "I could not find the send button, Isaac. " +
+                        "The message is typed, tap send yourself.")
+                recordHistory(
+                    lastCommandText,
+                    if (tapped) "Sent WhatsApp to $name."
+                    else "WhatsApp to $name typed, not sent.")
+                backToIdle(7000)
+            }
+        }, 1200)
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            say("Accessibility settings open, Isaac. Find xs phone " +
+                "control in the list, tap it, switch it on, tap allow.")
+            showCaption(
+                "Steps: xs phone control → tap → on → allow.", 10000)
+        } catch (_: Exception) {
+            say("I could not open accessibility settings, Isaac. " +
+                "Open Settings, search accessibility, find xs phone control.")
+            showCaption("Settings → search accessibility → xs phone control.", 10000)
+        }
+        backToIdle(9000)
     }
 
     /** Local answer: speak, remember topic + history, learn locally. */
@@ -1167,8 +1592,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun recordHistory(user: String, xs: String) {
         if (user.isBlank() || xs.isBlank()) return
-        history.add(user to xs.take(300))
-        while (history.size > 8) history.removeAt(0)
+        history.add(user to xs.take(600))
+        while (history.size > 12) history.removeAt(0)
     }
 
     /**
@@ -1977,7 +2402,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "whatsapp", "whats app", "whatsap", "youtube", "instagram",
             "tiktok", "telegram",
             "weather", "timer", "remind", "alarm", "battery", "time",
-            "stop", "forget", "calculate")
+            "stop", "forget", "calculate", "tap", "click", "type",
+            "write", "scroll", "send", "saying", "back", "home",
+            "recents", "screen")
         return alts.maxByOrNull { alt ->
             val lower = alt.lowercase(Locale.US)
             var score = 0
@@ -2024,8 +2451,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
         }
         val heardLower = heard.lowercase(Locale.US).trim('.', '!', '?')
-        // "stop" interrupts him mid-speech, Siri-style.
+        // "stop" interrupts him mid-speech, Siri-style. It also
+        // cancels phone-control confirmations and flows.
         if (heardLower in STOP_PHRASES && !isOwnEcho(heard)) {
+            controlFlowGen++
+            pendingConfirmAction = null
+            pendingConfirmLabel = ""
             stopSpeaking()
             thinking = false
             listeningForCommand = false
@@ -2037,7 +2468,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
         if ((speaking || thinking) && !listeningForCommand &&
-            pendingClarifyCandidate.isEmpty()
+            pendingClarifyCandidate.isEmpty() &&
+            pendingConfirmAction == null
         ) {
             scheduleWake(WAKE_RESTART_MS); return
         }
@@ -2053,6 +2485,57 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
             scheduleWake(WAKE_RESTART_MS)
             return
+        }
+
+        // Pending phone-control confirmation: yes = do the
+        // dangerous/send action, no = cancel it. Nothing sends,
+        // deletes, pays or installs without this yes.
+        if (pendingConfirmAction != null &&
+            SystemClock.elapsedRealtime() - pendingConfirmAt < 30000L
+        ) {
+            val answer = Comprehension.clean(heard)
+            val action = pendingConfirmAction
+            val label = pendingConfirmLabel
+            when (answer) {
+                "yes", "yeah", "yep", "ok", "okay", "send it",
+                "do it", "confirm", "correct", "right" -> {
+                    pendingConfirmAction = null
+                    pendingConfirmLabel = ""
+                    listeningForCommand = false
+                    lastHeardText = heard
+                    lastHeardAt = SystemClock.elapsedRealtime()
+                    showCaption("Heard: “$heard” → yes: $label.", 6000)
+                    action?.invoke()
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
+                "no", "nope", "wrong", "cancel", "not that",
+                "do not", "dont", "don't" -> {
+                    pendingConfirmAction = null
+                    pendingConfirmLabel = ""
+                    controlFlowGen++
+                    listeningForCommand = false
+                    lastHeardText = heard
+                    lastHeardAt = SystemClock.elapsedRealtime()
+                    say("Cancelled, Isaac. Nothing done.")
+                    showCaption("Heard: “$heard” → cancelled: $label.", 6000)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
+                else -> {
+                    // A different phrase does NOT confirm. Keep
+                    // waiting for yes/no until expiry; do not run
+                    // the new phrase over a pending send.
+                    showCaption(
+                        "Waiting: $label — say yes or no.", 6000)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
+            }
+        } else if (pendingConfirmAction != null) {
+            // Expired: never execute a stale confirmation.
+            pendingConfirmAction = null
+            pendingConfirmLabel = ""
         }
 
         // Pending clarification: yes = do the candidate (and learn

@@ -47,6 +47,26 @@ long-press for settings.
   tools, and no system-wide phone control like real Siri (he cannot
   read your messages, change system settings, or control other apps
   beyond opening them).
+- **Free-talk human mode (default for chat/questions):** talk to
+  him like a person — natural replies of 2-5 sentences with light
+  humour and emotion, opinions said plainly, small talk, stories
+  told properly, advice like bro (honest split + one next step),
+  and a follow-up question sometimes. No robotic lists unless you
+  ask for one. He remembers the topic (last 12 exchanges in chat
+  focus) and refers back to it. Say **"let's talk"** or
+  **"free talk"** to enter chat focus — conversation first, even
+  greetings and loose phrases become chat instead of canned lines
+  or "unknown command"; say **"command mode"** to go back. Clear
+  commands (open, tap, type, timer, weather…) still work inside
+  free talk and always get **short confirmations** — only brain
+  chat gets human-length replies. Settings → **Free talk** →
+  reply style **Human** (default) / **Short** (quick 1-3 sentence
+  answers). Streaming feel: every voice already speaks sentence
+  by sentence (next sentence fetched while one plays), and if
+  Gemini takes over ~2 seconds in Human style he says a short
+  "Hmm…" first so the silence does not feel dead. Honest limits:
+  still a second or two of thinking delay, free Gemini quota can
+  run out for the day, and hearing your accent is still learning.
 - **Siri abilities, no key/quota:** time/date, battery %, Tangier
   weather (Open-Meteo, free, no key; "weather", "weather tomorrow"),
   timers ("timer 5 minutes"), reminders ("remind me in 10 minutes
@@ -191,10 +211,20 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `set an alarm for 7 am` | Opens the clock app with the alarm ready — you tap save. |
 | `what is 12 times 8` | Calculator. Also percent-of, plus/minus/divided by. |
 | `10 kilometers in miles` | Unit conversion (length, weight, volume, temperature). |
-| `stop` | Cuts him off mid-speech. |
+| `tap <words on screen>` | **Phone control** (turn on once, below): taps that button/text. `click`/`press` work too. Dangerous taps — send, delete, pay, buy, install… — always ask your spoken **yes** first. |
+| `type <text>` | Types into the current text box. Never into a password field, and never secret-looking text. Then say `send it` — he asks before tapping send. |
+| `scroll down` / `scroll up` | Scrolls the screen. |
+| `back` / `home` / `recent apps` | Phone navigation buttons by voice. |
+| `read screen` | Reads visible screen text out loud, **locally** — screen text stays on the phone and is not sent to Gemini. Password fields are never read. |
+| `open WhatsApp and tap Chats` | Opens the app, waits, then taps. |
+| `send WhatsApp to <name> saying <message>` | Opens WhatsApp, finds the chat (list or search), types the message, then **asks your yes before sending**. Any failed step stops honestly — nothing is sent blind. `stop`/`no` cancels. |
+| `turn on phone control` | Opens Android Accessibility settings with the steps. |
+| `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
+| `command mode` | Back to command-first behaviour. |
+| `stop` | Cuts him off mid-speech; also cancels phone-control confirmations/flows. |
 | `go to sleep` | Sleep pose + listening paused 5 minutes (tap wakes sooner). |
 
-Anything else you say goes to his Gemini brain as chat.
+Anything else you say goes to his Gemini brain as chat — in **Human** reply style by default (natural conversation, see Free talk above); switch to **Short** in settings for quick answers.
 
 ## Get the APK (no PC needed)
 The APK is built by GitHub Actions, free:
@@ -213,6 +243,7 @@ The APK is built by GitHub Actions, free:
    The key stays in the app's private storage on your phone. Never send it in chat.
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
+4b. **Phone control** (optional, for tap/type inside apps): tap **Turn on phone control** → find **xs phone control** in the Accessibility list (under Installed apps/services) → tap it → switch on → **Allow** → come back; status should say **ON**. This is a powerful Android permission — it can see screen text and tap/type — so xs only acts on your voice commands, captions every action, asks your yes before send/delete/pay/install, refuses passwords, and keeps screen text on the phone (not sent to Gemini). Turn it off anytime in the same Accessibility list.
 5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or
@@ -247,8 +278,15 @@ Stop him anytime: open the app → **Stop floating cat**.
 - Debug APK (not Play Store signed) — fine for your own phone.
 - **Not real Siri, not literally bro.** The brain is Gemini (your free
   key/quota) + learned memory + a bro-style prompt. No access to
-  bro's chats/accounts/files, no reading messages, no system-wide
-  control, no controlling other apps beyond opening them. Learning
+  bro's chats/accounts/files. Phone control (Accessibility, only if
+  you switch it on) lets him tap/type/scroll/read the screen on your
+  voice command — powerful permission, so: every action captioned,
+  your spoken yes required before send/delete/pay/buy/install,
+  passwords never read or typed, screen text answered locally and
+  **not sent to Gemini by default**, `stop` cancels flows. He still
+  cannot do everything: some apps hide their buttons from
+  accessibility, banking/password screens stay yours, and a failed
+  WhatsApp step stops instead of guessing. Learning
   extraction can occasionally save something wrong — "forget that"
   and settings → Clear learned memory are the fix. Each brain chat
   plus learning pass spends a little free Gemini quota; local
