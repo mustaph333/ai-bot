@@ -13,17 +13,17 @@ import kotlin.math.sqrt
 /**
  * Simple on-phone voiceprint (EXPERIMENTAL, not security-grade).
  *
- * Enrollment: 3 short AudioRecord samples in settings -> averaged
- * features (median pitch, spectral band energies, centroid, zero
- * crossing rate) stored locally in Prefs. Live check: a parallel
- * AudioRecord capture runs beside the speech recognizer during
- * always-hear sessions and the phrase's features are compared.
+ * Enrollment only: 3 short AudioRecord samples in settings ->
+ * averaged features (median pitch, spectral band energies,
+ * centroid, zero crossing rate) stored locally in Prefs. While
+ * enrolling, overlay recognition is paused, so only one component
+ * uses the microphone at a time.
  *
- * Honest limits: this is pitch/timbre matching, not real speaker
- * ID. A similar voice, TV, or a bad mic angle can fool it, and on
- * some phones AudioRecord + SpeechRecognizer fight over the mic —
- * then capture comes back silent/unavailable and the command is
- * ALLOWED (never block Isaac because the check could not run).
+ * The live "Only my voice" gate is paused: on Isaac's Galaxy S9,
+ * AudioRecord beside SpeechRecognizer conflicts over the mic and
+ * can break hearing. There is deliberately NO parallel/live
+ * capture class here. Similarity remains for a future sequential
+ * design, but it is not used to block or delay answers.
  */
 object VoicePrint {
     const val SAMPLE_RATE = 16000
@@ -129,82 +129,6 @@ object VoicePrint {
         }
         if (filled < SAMPLE_RATE / 2) return null
         return out.copyOf(filled)
-    }
-
-    /**
-     * Parallel capture beside the recognizer. Start/stop from the
-     * main thread; reading happens on its own thread. If the phone
-     * will not share the mic, samples come back silent and
-     * [stopAndAnalyze] returns null (= check unavailable, allow).
-     */
-    class LiveCapture {
-        @Volatile private var running = false
-        private var thread: Thread? = null
-        private val chunks = mutableListOf<ShortArray>()
-        @Volatile var failed = false
-            private set
-
-        fun start() {
-            if (running) return
-            running = true
-            failed = false
-            chunks.clear()
-            thread = Thread {
-                val rec = newRecorder()
-                if (rec == null) { failed = true; running = false; return@Thread }
-                try {
-                    rec.startRecording()
-                    if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                        failed = true
-                    } else {
-                        val buf = ShortArray(SAMPLE_RATE / 10) // 100ms
-                        var total = 0
-                        while (running && total < SAMPLE_RATE * 30) {
-                            val n = rec.read(buf, 0, buf.size)
-                            if (n > 0) {
-                                synchronized(chunks) { chunks.add(buf.copyOf(n)) }
-                                total += n
-                            } else if (n < 0) { failed = true; break }
-                        }
-                    }
-                } catch (_: Exception) {
-                    failed = true
-                } finally {
-                    try { rec.stop() } catch (_: Exception) {}
-                    rec.release()
-                }
-            }.apply { isDaemon = true; start() }
-        }
-
-        /** Stop and analyze; null = unavailable/silent/too short. */
-        fun stopAndAnalyze(): Features? {
-            if (!running && thread == null) return null
-            running = false
-            try { thread?.join(600) } catch (_: Exception) {}
-            thread = null
-            if (failed) return null
-            val all: ShortArray
-            synchronized(chunks) {
-                val total = chunks.sumOf { it.size }
-                if (total < SAMPLE_RATE / 2) return null
-                all = ShortArray(total)
-                var pos = 0
-                for (c in chunks) { c.copyInto(all, pos); pos += c.size }
-                chunks.clear()
-            }
-            // Silent capture = mic was not shared; not Isaac being quiet.
-            var peak = 0
-            for (s in all) peak = max(peak, abs(s.toInt()))
-            if (peak < 300) return null
-            return analyze(all)
-        }
-
-        fun discard() {
-            running = false
-            try { thread?.join(300) } catch (_: Exception) {}
-            thread = null
-            synchronized(chunks) { chunks.clear() }
-        }
     }
 
     /** Features from PCM16 mono 16kHz. Null if not enough voiced audio. */

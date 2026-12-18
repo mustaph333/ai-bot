@@ -113,13 +113,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val modeOptions = listOf(
             Prefs.ListenMode.ALWAYS_HEAR to
                 "Always hear (default) — just talk, no wake word. " +
-                "Every clear phrase is a command/question. Screen on " +
-                "only, pauses at 25% battery unless charging, mic " +
-                "beep muted. Most battery + he may answer TV/people " +
-                "unless \"Only my voice\" below is on.",
+                "He listens the whole time your screen is on (rings " +
+                "pulse, 5-second watchdog restarts him if a listen " +
+                "ever dies; no idle stop). Only stops: screen off, " +
+                "tap him to pause (tap again to resume), say " +
+                "\"sleep\" for 5 minutes, while he is speaking, or " +
+                "battery 10% or less unplugged. Mic beep muted. " +
+                "Most battery + he may answer TV/people — the " +
+                "paused \"Only my voice\" gate cannot filter TV yet.",
             Prefs.ListenMode.WAKE_X to
-                "Wake word \"x\" — only phrases starting with x " +
-                "(or xs) count. Same battery/screen gates, beep muted.",
+                "Wake word \"x\" — he still listens whenever the " +
+                "screen is on, but only phrases starting with x " +
+                "(or xs) count. Same stops as above, beep muted.",
             Prefs.ListenMode.TAP_ONLY to
                 "Tap only (zero idle battery, mic opens only on tap)"
         )
@@ -150,15 +155,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val wakeStatusView = label("", 13f, Color.rgb(190, 215, 255))
         wakeStatus = wakeStatusView
         root.addView(wakeStatusView)
-        root.addView(button("Test hearing — just talk") {
+        root.addView(button("Test hearing") {
             if (!Settings.canDrawOverlays(this)) {
                 toast("Allow floating first (step 2), then test.")
             } else {
                 startForegroundService(
                     Intent(this, OverlayService::class.java)
-                        .setAction(OverlayService.ACTION_TEST_WAKE)
+                        .setAction(OverlayService.ACTION_TEST_HEARING)
                 )
-                toast("He is listening… just talk.")
+                toast("Say: open WhatsApp")
                 moveTaskToBack(true)
             }
         })
@@ -177,22 +182,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
         val onlyBox = CheckBox(this).apply {
-            text = "Only my voice — ignore other voices/TV " +
-                "(experimental, teach him first)"
+            text = "Only my voice — PAUSED on this phone. " +
+                "Checking your voice beside speech recognition " +
+                "fights for the S9 microphone and broke hearing, " +
+                "so xs answers any clear voice for now. Teaching " +
+                "above still saves your voiceprint for later."
             setTextColor(Color.rgb(190, 215, 255))
-            isChecked = Prefs.onlyMyVoice(this@MainActivity)
-            setOnCheckedChangeListener { _, checked ->
-                if (checked && !Prefs.hasVoicePrint(this@MainActivity)) {
-                    isChecked = false
-                    toast("Teach xs your voice first (button above).")
-                } else {
-                    Prefs.setOnlyMyVoice(this@MainActivity, checked)
-                    toast(
-                        if (checked) "Only your voice counts now."
-                        else "He answers any clear voice again."
-                    )
-                }
-            }
+            isChecked = false
+            isEnabled = false
         }
         onlyVoiceBox = onlyBox
         root.addView(onlyBox)
@@ -203,16 +200,21 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             toast("Voiceprint deleted from this phone.")
         })
         root.addView(label(
-            "Honest notes: always-hear reopens the mic in a loop " +
-            "(0.8s restart, beep muted, green mic dot still shows — " +
-            "Android privacy indicator, cannot be hidden). It uses " +
-            "the ONLINE recognizer and more battery than wake-word " +
-            "mode; screen-off and 25%-battery gates still protect " +
-            "you. Voice recognition is a simple pitch/timbre " +
-            "voiceprint stored only on this phone — NOT security: " +
-            "a similar voice or TV can fool it, and if the mic " +
-            "check cannot run he answers anyway rather than " +
-            "ignoring you. Whatever you pick here sticks.",
+            "Honest notes: always-hear keeps the mic loop running " +
+            "while your screen is on (0.8s restart after every " +
+            "phrase/error, 5s watchdog, beep muted, green mic dot " +
+            "still shows — Android privacy indicator, cannot be " +
+            "hidden). That is the biggest battery cost in the app: " +
+            "screen-on listening all day will drain the S9 faster, " +
+            "especially on mobile data (online recognizer). It " +
+            "stops only for screen-off, tap-pause, spoken sleep, " +
+            "while he speaks, or battery 10% or less unplugged. " +
+            "Voice recognition is a simple pitch/timbre " +
+            "voiceprint stored only on this phone — NOT security. " +
+            "The live gate is paused because parallel mic capture " +
+            "conflicts with speech recognition on the S9; no " +
+            "voice-check caption or capture runs while he listens. " +
+            "Whatever listening mode you pick here sticks.",
             13f, Color.GRAY
         ))
 
@@ -596,12 +598,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun refreshVoiceStatus() {
         val view = voiceStatus ?: return
         view.text = if (Prefs.hasVoicePrint(this))
-            "Your voice is taught. \"Only my voice\" is " +
-                if (Prefs.onlyMyVoice(this)) "ON." else "OFF (tick it below)."
+            "Your voice is taught and saved. \"Only my voice\" " +
+                "is paused (S9 mic conflict), so it does not " +
+                "filter voices yet."
         else
             "Not taught yet. Tap the button and say the sentence " +
                 "3 times, normal voice, phone in hand."
-        onlyVoiceBox?.isChecked = Prefs.onlyMyVoice(this)
+        onlyVoiceBox?.isChecked = false
+        onlyVoiceBox?.isEnabled = false
     }
 
     /** 3-sample enrollment. Overlay listening is paused meanwhile
@@ -634,8 +638,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     Intent(OverlayService.ACTION_WAKE_CHANGED).setPackage(packageName))
                 if (avg != null && samples.size >= 2) {
                     Prefs.setVoicePrint(this@MainActivity, avg.serialize())
-                    toast("Voice taught (${samples.size} samples). " +
-                        "Tick \"Only my voice\" to use it.")
+                    toast("Voice taught (${samples.size} samples) and saved. " +
+                        "Live voice gate stays paused on this phone.")
                 } else {
                     toast("Could not hear you clearly — try again, " +
                         "closer to the phone, quiet room.")

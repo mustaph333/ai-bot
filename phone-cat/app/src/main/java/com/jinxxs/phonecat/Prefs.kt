@@ -150,12 +150,15 @@ object Prefs {
             .putBoolean("only_my_voice", false).apply()
     fun hasVoicePrint(ctx: Context): Boolean = voicePrint(ctx).isNotBlank()
 
-    /** "Only my voice" gate. Default OFF until Isaac enrolls AND
-     *  turns it on himself. */
-    fun onlyMyVoice(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("only_my_voice", false) && hasVoicePrint(ctx)
+    /**
+     * "Only my voice" gate is PAUSED. On Isaac's Galaxy S9 a second
+     * AudioRecord beside SpeechRecognizer fights for the microphone
+     * and can stop him hearing/answering. Enrollment data is kept,
+     * but no live speaker gate runs and no parallel capture starts.
+     */
+    fun onlyMyVoice(ctx: Context): Boolean = false
     fun setOnlyMyVoice(ctx: Context, on: Boolean) =
-        prefs(ctx).edit().putBoolean("only_my_voice", on).apply()
+        prefs(ctx).edit().putBoolean("only_my_voice", false).apply()
 
     /** While settings enrolls his voice, the overlay must not listen. */
     fun setEnrollPauseUntil(ctx: Context, at: Long) =

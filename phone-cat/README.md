@@ -2,13 +2,15 @@
 
 Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
-tap him and talk, tap again to stop, drag to move, long-press for settings.
+he listens while your screen is on; tap him to pause/resume, drag to move,
+long-press for settings.
 **Always hear** is on by default (2026-12-18): just talk, no wake word — "xs" was not caught, so wake is now just **"x"** when you want it. Mic beep muted.
 
 ## What he does
 - Floating overlay cat (poses: idle, wave, happy, think, sleep, angry sprite set)
-- **Tap = listen** (glowing rings + waveform bars react to your voice),
-  tap again = stop. **Long-press = settings** (key, voice, permissions).
+- **Screen on = listening** (glowing rings pulse + waveform bars react to
+  your voice). **Tap = pause listening, tap again = resume** (tap-only mode:
+  tap = talk, tap again = stop). **Long-press = settings**.
 - Smooth animation: breathing idle, pulsing glow while listening/speaking,
   shimmer while thinking, dim when asleep — states ease into each other.
 - A small caption under the cat shows what he heard/said, then fades away.
@@ -77,13 +79,21 @@ tap him and talk, tap again to stop, drag to move, long-press for settings.
   (Black Clover Sat 16:30, Tokyo Revengers Fri 19:30) + your usual
   app if he has really learned one. Low battery (20/15/10%) he warns
   by voice once per level per day, unplugged only. No other nagging.
-- Sleep pose after 5 minutes idle. Wake him with a tap.
-- **Always hear (default after this update)** — Isaac's order
-  2026-12-18 ("he could not catch xs, just make it x and always
-  hear"): continuous listening loop, mic restarts 0.8s after each
-  phrase/error (real errors back off to an 8s cap; silent cycles
-  never grow the gap), ONLINE recognizer, screen-on only, pauses
-  at 25% battery unless charging (resumes by itself), beep muted.
+- No idle sleep: while the screen is on he keeps listening and the
+  rings keep pulsing. Sleep pose only after you say "sleep".
+- **Always hear (default)** — Isaac's orders 2026-12-18 ("just make
+  it x and always hear", then "when he is idle not listening i want
+  him to listen as long my screen is on"): continuous listening
+  loop for the whole screen-on time, mic restarts 0.8s after each
+  phrase, error or no-match (no backoff growth), plus a **5-second
+  watchdog** that restarts the recognizer if no session is active
+  and he is not speaking/thinking. Screen-on/unlock resumes
+  instantly with a "Listening…" caption. ONLINE recognizer, beep
+  muted. **Only stops:** screen off, tap him (pause; tap again to
+  resume), say "sleep" (5 minutes, tap wakes sooner), while he is
+  speaking, voice enrollment holding the mic, or battery **10% or
+  less** unplugged (charging / above 10% resumes by itself).
+  Opening another app does not pause him.
   Every clear phrase (2+ words, or sleep/notes/anime) is treated
   as a command/question with no wake word; a leading "x"/"xs" is
   stripped, bare "x" gets "Yes, Isaac?", single stray words and
@@ -92,8 +102,9 @@ tap him and talk, tap again to stop, drag to move, long-press for settings.
   you — just talk". Settings: **Always hear / Wake word "x" /
   Tap only** — an explicit pick sticks across updates; the
   one-time default only overrides older choices.
-  - **Wake word "x"**: only phrases starting with x/ex/eggs/axis/
-    hey x (xs variants kept) count. Same gates and restart.
+  - **Wake word "x"**: he still listens whenever the screen is on,
+    but only phrases starting with x/ex/eggs/axis/hey x (xs
+    variants kept) count. Same stops and restart.
   - **Tap only**: zero idle battery, mic opens only on tap.
   **No beep:** around every mic start/end xs mutes the system +
   notification streams for 1 second and restores their exact prior
@@ -102,17 +113,18 @@ tap him and talk, tap again to stop, drag to move, long-press for settings.
   calls still ring. Best-effort: an OEM recognizer beeping on some
   other stream cannot be silenced this way, and Android's green mic
   dot always shows while he listens.
-- **Voice recognition — "Teach xs my voice" (experimental):**
-  settings records 3 short samples and stores a simple voiceprint
-  (pitch + spectral bands) **only on this phone**. Tick **Only my
-  voice** and always-hear compares each phrase (parallel mic
-  capture beside the recognizer) and ignores clear mismatches
-  (other people/TV) with a caption. Honest limits: this is
-  pitch/timbre matching, **not security-grade speaker ID** — a
-  similar voice or TV can fool it; if the check cannot run (mic
-  conflict/silent capture/too-short phrase) he answers anyway
-  rather than ignoring Isaac, and says why once. Default OFF
-  until enrolled and ticked. **Forget my voice** deletes it.
+- **Voice recognition — "Teach xs my voice" (enrollment only):**
+  settings records 3 short samples (overlay recognition paused, so
+  only one mic user at a time) and stores a simple voiceprint
+  (pitch + spectral bands) **only on this phone**. The live
+  **Only my voice gate is paused/disabled**: parallel AudioRecord
+  capture beside SpeechRecognizer conflicts on Isaac's Galaxy S9
+  and broke hearing/answering. No parallel capture runs and no
+  "voice check unavailable" caption appears; xs answers any clear
+  voice for now. **Forget my voice** deletes the saved print.
+- **Test hearing:** settings button starts one listen session in
+  any listen mode, caption **Say: open WhatsApp**, then reports
+  **Heard: "…"** and executes the command.
 - Voice: **Kokoro offline (Fenrir) by default** — Isaac's pick #2,
   a natural deep male voice that runs fully on the phone (no
   internet, key or quota). One-time download in **3) His voice** →
@@ -201,7 +213,7 @@ The APK is built by GitHub Actions, free:
    The key stays in the app's private storage on your phone. Never send it in chat.
 3. **Allow floating cat** → turn on "Allow display over other apps" for xs phone cat.
 4. **Allow microphone** (for voice) and notifications if asked.
-5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice**, then tick **Only my voice**.
+5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or
    quota, just internet. Prefer Gemini? Pick **Cloud voice** (uses your
@@ -250,11 +262,17 @@ Stop him anytime: open the app → **Stop floating cat**.
   biggest battery cost; learning itself is tiny.
 - Always-hear/wake-x use Android's speech recognizer in a loop: it
   costs battery (always-hear most), needs mic permission + internet
-  (online recognizer), and may react to TV/other people unless
-  "Only my voice" is on. Tap-to-talk is the cheap way. There is no
+  (online recognizer), and may react to TV/other people. The
+  "Only my voice" live gate is paused: parallel AudioRecord capture
+  beside SpeechRecognizer fights for the Galaxy S9 microphone and
+  stopped reliable hearing/answering, so no parallel capture or
+  voice-check caption runs. Enrollment still saves a voiceprint
+  (recognition is paused while recording samples), but it does not
+  filter voices yet. Tap-to-talk is the cheap way. There is no
   free magic wake word like "Hey Google" — that uses a special chip
-  normal apps cannot use. Screen-on only, 25% battery gate, 0.8s
-  restart keep the cost bounded, not zero.
+  normal apps cannot use. Screen-on listening, the 10% battery
+  floor and 0.8s restarts keep the cost bounded, not zero — expect
+  noticeably faster drain while the screen stays on.
 - **Mic beep / green dot over and over?** That is Android's privacy indicator —
   it appears (and some phones beep) every time any app opens the microphone.
   Always-hear/wake-x must reopen the mic in a loop, so the
@@ -264,10 +282,11 @@ Stop him anytime: open the app → **Stop floating cat**.
   and restores their exact prior mute states — ringtone never touched,
   a stream you muted yourself stays muted, overlapping windows extend
   instead of restoring early. Always-hear is the default after
-  this update, restarting the mic 0.8s after each listen (real
-  errors back off to an 8s cap), and he pauses while speaking,
-  thinking, briefly after opening an app, while the screen is
-  off, and at 25% battery unplugged. Pick
+  this update, restarting the mic 0.8s after each listen/error
+  with a 5s watchdog behind it, for as long as the screen is on.
+  He pauses only while speaking/thinking, after tap-pause, for
+  5 minutes after "sleep", while the screen is off, and at 10%
+  battery or less unplugged. Pick
   tap-only in settings if you want the mic to open only on tap; your
   explicit pick sticks across updates.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.

@@ -38,13 +38,15 @@ import kotlin.math.abs
 
 /**
  * Floating blue cat, voice only — no buttons, no panel.
- *  - Tap the cat        -> he listens (Siri glow + waveform). Tap again -> stop.
+ *  - Tap the cat        -> stop/resume ambient listening (tap-only: talk/stop).
  *  - Drag               -> move him.
  *  - Long-press         -> open settings (key / voice / permissions live there).
  *  - Always hear        -> default since 2026-12-18: continuous
- *                          listening, every clear phrase is a command
- *                          (no wake word; "x" variants also work).
- *                          Or wake-word "x" only, or tap only.
+ *                          listening for as long as the screen is on,
+ *                          every clear phrase is a command (no wake
+ *                          word; "x" variants also work). Or wake-word
+ *                          "x" only, or tap only. A 5s watchdog revives
+ *                          the recognizer if a session ever dies.
  * A small caption under the cat shows what he heard/said, then fades away.
  */
 class OverlayService : Service(), TextToSpeech.OnInitListener {
@@ -77,8 +79,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var speaking = false            // TTS is talking
     private var thinking = false            // waiting on Gemini
     private var screenOn = true
-    private var wakeBackoffMs = WAKE_RESTART_MS // grows only on REAL errors, cap 8s
-    private var wakePausedUntil = 0L
+    private var wakeBackoffMs = WAKE_RESTART_MS // legacy reset value; errors restart in 800ms
+    private var wakePausedUntil = 0L // only the spoken "sleep" command sets this
+    private var manualListeningPaused = false // tap-stop; tap again resumes
+    private var currentPoseRes = R.drawable.pose_wave
     private var partialWakeHandled = false // one early trigger per wake session        // e.g. after opening another app
     private var lastBatteryGateOk = true    // act only on gate transitions
     // Anti-spam: one speech at a time, identical text deduped 30s,
@@ -98,10 +102,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var beepMutedStreams: Set<Int> = emptySet()
     private var beepMuteGen = 0
     private val wakeRunnable = Runnable { startWakeListen() }
-    // Voiceprint live capture beside the recognizer (only when
-    // "Only my voice" is ON; see VoicePrint for honest limits).
-    private val voiceCapture = VoicePrint.LiveCapture()
-    private var voiceCheckUnavailableShown = false
+    // Screen-on watchdog: every 5 seconds, if ambient listening
+    // should be running but no recognizer session is active (and he
+    // is not speaking/thinking), restart it immediately. This is the
+    // guarantee behind "listen as long as my screen is on" — no
+    // idle timeout, missed callback, or error can leave him deaf.
+    private val listeningWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            watchdogTick()
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+    // Settings "Test hearing": next recognizer result is reported
+    // as Heard: "…" (and still executed, e.g. open WhatsApp).
+    private var testHearingPending = false
     // Siri-like brain state: recent exchanges for follow-ups
     // ("and tomorrow?", "what about him?"), last local topic, and
     // the last command phrase (for correction/alias learning).
@@ -120,19 +135,29 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    // One of the only stops: screen off.
                     screenOn = false
                     handler.removeCallbacks(wakeRunnable)
                     cancelWakeSession()
+                    catView.micLevel = 0f
+                    refreshListeningVisual()
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    // Resume instantly, not after a delay: as long as
+                    // the screen is on, he is listening.
                     screenOn = true
-                    scheduleWake(WAKE_RESTART_MS)
+                    wakeBackoffMs = WAKE_RESTART_MS
+                    resumeListeningNow(showCaption = true)
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     // First unlock of the morning: weather + reminders.
                     screenOn = true
-                    maybeMorningGreeting()
-                    scheduleWake(WAKE_RESTART_MS)
+                    wakeBackoffMs = WAKE_RESTART_MS
+                    if (!maybeMorningGreeting()) {
+                        resumeListeningNow(showCaption = true)
+                    } else {
+                        refreshListeningVisual()
+                    }
                 }
                 ACTION_WAKE_CHANGED -> {
                     if (Prefs.enrollPauseUntil(this@OverlayService) >
@@ -143,28 +168,41 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         cancelWakeSession()
                         scheduleWake(15000L)
                     } else if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
+                        // A settings pick is an explicit resume.
+                        manualListeningPaused = false
                         wakeBackoffMs = WAKE_RESTART_MS
-                        scheduleWake(WAKE_RESTART_MS)
+                        resumeListeningNow(showCaption = true)
                     } else {
+                        manualListeningPaused = false
                         handler.removeCallbacks(wakeRunnable)
                         cancelWakeSession()
+                        refreshListeningVisual()
                     }
                 }
                 Intent.ACTION_BATTERY_CHANGED,
                 Intent.ACTION_POWER_CONNECTED,
                 Intent.ACTION_POWER_DISCONNECTED -> {
                     maybeLowBatteryWarning()
-                    // Always-hear/wake pauses at <=25% unplugged and
-                    // resumes by itself when charging / back above 25%.
+                    // While the screen is on there is effectively no
+                    // battery gate: only <=10% unplugged pauses him,
+                    // and charging / back above 10% resumes instantly.
                     if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
                         val ok = batteryGateOk()
                         if (ok != lastBatteryGateOk) {
                             lastBatteryGateOk = ok
                             if (ok) {
-                                scheduleWake(WAKE_RESTART_MS)
+                                resumeListeningNow(showCaption = true)
                             } else {
                                 handler.removeCallbacks(wakeRunnable)
                                 cancelWakeSession()
+                                refreshListeningVisual()
+                                if (screenOn && !manualListeningPaused) {
+                                    showCaption(
+                                        "Listening paused — battery 10% or less. " +
+                                            "Plug in, or tap me to talk.",
+                                        6000
+                                    )
+                                }
                             }
                         }
                     }
@@ -176,17 +214,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     companion object {
         const val ACTION_WAKE_CHANGED = "com.jinxxs.phonecat.WAKE_CHANGED"
         const val ACTION_TEST_WAKE = "com.jinxxs.phonecat.TEST_WAKE"
+        const val ACTION_TEST_HEARING = "com.jinxxs.phonecat.TEST_HEARING"
         // Timer/reminder fired: say this text out loud.
         const val ACTION_SPEAK = "com.jinxxs.phonecat.SPEAK"
         const val EXTRA_SPEAK_TEXT = "speak_text"
         // Restart the mic 800ms after a session ends/errors. The old
         // 2.5s minimum + backoff doubling on every silent cycle (up to
         // 15s) meant "xs" usually landed in a dead gap.
-        private const val WAKE_RESTART_MS = 800L
-        private const val WAKE_MAX_MS = 8000L   // backoff cap, real errors only
-        private const val WAKE_RECHECK_MS = 3000L // guard re-check, never a dead loop
-        private const val LOW_BATTERY_MIN_PCT = 25   // pause at/below, unplugged
-        private const val APP_OPEN_PAUSE_MS = 10000L // brief: he must hear again soon
+        private const val WAKE_RESTART_MS = 800L // every error/no-match restarts here
+        private const val WAKE_RECHECK_MS = 800L // guard re-check, never a dead loop
+        private const val WATCHDOG_MS = 5000L    // screen-on listening watchdog
+        private const val LOW_BATTERY_MIN_PCT = 10 // only <=10% unplugged pauses
+        private const val SLEEP_PAUSE_MS = 5 * 60 * 1000L // spoken "sleep" only
         private const val GREETING_GAP_MS = 6 * 60 * 60 * 1000L
         private const val SAY_DEDUPE_MS = 30000L
         private const val BEEP_MUTE_MS = 1000L // recognizer beep window
@@ -197,19 +236,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         )
     }
 
-    private val sleepRunnable = Runnable {
-        if (!listeningForCommand) {
-            catView.setPose(R.drawable.pose_sleep)
-            catView.state = CatState.SLEEP
-        }
-    }
     private val hideCaptionRunnable = Runnable { hideCaption() }
-    private val idleRunnable = Runnable {
-        if (!listeningForCommand) {
-            catView.setPose(R.drawable.pose_idle)
-            catView.state = CatState.IDLE
-        }
-    }
+    // "Idle" no longer means asleep/not listening. When ambient
+    // listening should run, idle is the listening pulse; the sleep
+    // pose is only for the spoken "sleep" pause / tap-stop.
+    private val idleRunnable = Runnable { refreshListeningVisual() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -224,8 +255,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         showCat()
         Reminders.scheduleAll(this) // timers/reminders survive restarts
-        greet()
         screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+        lastBatteryGateOk = batteryGateOk()
+        greet()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -240,15 +272,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         } else {
             registerReceiver(screenReceiver, filter)
         }
-        scheduleWake(WAKE_RESTART_MS) // always-hear is the default
-        armSleep()
+        // Start now if the screen is on, then let the 5s watchdog
+        // guarantee the loop can never idle-stop while it stays on.
+        handler.postDelayed(listeningWatchdogRunnable, WATCHDOG_MS)
+        resumeListeningNow()
         if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
-            // Visible proof wake is armed after (re)start/update.
+            // Visible proof listening is armed after (re)start/update.
             handler.postDelayed({
-                if (!destroyed && !listeningForCommand && !speaking) {
-                    catView.state = CatState.LISTENING
+                if (!destroyed && !listeningForCommand && !speaking &&
+                    shouldAmbientListen()
+                ) {
+                    refreshListeningVisual()
                     showCaption(
-                        if (alwaysHear()) "Always hearing you — just talk"
+                        if (alwaysHear()) "Listening… always hearing you"
                         else "Listening for \"x\"…", 4000)
                     backToIdle(4200)
                 }
@@ -268,7 +304,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_TEST_WAKE -> handler.post { testWake() }
+            ACTION_TEST_WAKE, ACTION_TEST_HEARING ->
+                handler.post { testHearing() }
             ACTION_SPEAK -> {
                 // Timer/reminder fired: say it, wake pose, no greeting.
                 val text = intent.getStringExtra(EXTRA_SPEAK_TEXT).orEmpty()
@@ -285,24 +322,29 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         return START_STICKY
     }
 
-    /** Settings "Test wake": prove the wake loop is alive right now. */
-    private fun testWake() {
+    /**
+     * Settings "Test hearing": one explicit command-listen session,
+     * in every listen mode. Caption gives Isaac the exact words to
+     * say; the result caption reports Heard: "…" and the command
+     * still runs (WhatsApp should open). No voiceprint capture is
+     * started, so SpeechRecognizer owns the microphone alone.
+     */
+    private fun testHearing() {
         if (destroyed) return
-        if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
-            showCaption("Wake is off (tap only). Pick a listen mode in settings.", 6000)
-            return
-        }
+        greetedThisStart = true // do not greet over the test
         stopSpeaking()
         thinking = false
+        manualListeningPaused = false
         wakeBackoffMs = WAKE_RESTART_MS
         wakePausedUntil = 0L
         cancelWakeSession()
+        testHearingPending = true
         catView.state = CatState.LISTENING
         setPose(R.drawable.pose_idle)
-        showCaption(
-            if (alwaysHear()) "Always hearing — just say something"
-            else "Listening for \"x\"… say x now", 8000)
-        handler.postDelayed({ startWakeListen() }, 400)
+        showCaption("Say: open WhatsApp", 0)
+        handler.postDelayed({
+            if (!destroyed && testHearingPending) startCommandListen()
+        }, 400)
     }
 
     override fun onDestroy() {
@@ -316,7 +358,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         recognizer = null
         recognizerBusy = false
-        voiceCapture.discard()
         if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
         if (::googleTts.isInitialized) googleTts.stop()
@@ -346,7 +387,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     // ---------- floating cat (the only UI) ----------
     private fun showCat() {
-        catView = SiriCatView(this).apply { setPose(R.drawable.pose_wave) }
+        catView = SiriCatView(this).apply { this.setPose(R.drawable.pose_wave) }
         catParams = WindowManager.LayoutParams(
             360, 360,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -385,7 +426,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPressRunnable)
                     if (!moved && !longPressed && e.action == MotionEvent.ACTION_UP) onTap()
-                    armSleep()
                     true
                 }
                 else -> false
@@ -394,17 +434,72 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         wm.addView(catView, catParams)
     }
 
-    /** Tap = talk / stop talking. That's the whole interface. */
+    /**
+     * Tap behaviour:
+     *  - ambient listening (always-hear / wake-x): tap = STOP
+     *    listening (caption says so), tap again = resume instantly.
+     *  - spoken "sleep" pause: tap wakes him sooner.
+     *  - while he is speaking: tap interrupts and listens.
+     *  - tap-only: tap = talk, tap again = stop.
+     */
     private fun onTap() {
-        if (listeningForCommand) {
-            stopListening()
-            catView.state = CatState.IDLE
-            catView.setPose(R.drawable.pose_idle)
-            hideCaption()
-        } else {
+        val now = SystemClock.elapsedRealtime()
+        if (manualListeningPaused) {
+            manualListeningPaused = false
+            wakePausedUntil = 0L
+            stopSpeaking()
+            if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+                startCommandListen()
+            } else {
+                resumeListeningNow(showCaption = true)
+            }
+            return
+        }
+        if (wakePausedUntil > now) {
+            // "Sleep" pause: tap wakes him sooner, straight to listening.
+            wakePausedUntil = 0L
             stopSpeaking()
             startCommandListen()
+            return
         }
+        if (speaking) {
+            stopSpeaking()
+            startCommandListen()
+            return
+        }
+        if (listeningForCommand) {
+            if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+                stopListening(resumeAmbient = false)
+                refreshListeningVisual()
+                hideCaption()
+            } else {
+                // Tap-stop: stay stopped until Isaac taps again.
+                manualListeningPaused = true
+                stopListening(resumeAmbient = false)
+                handler.removeCallbacks(wakeRunnable)
+                catView.micLevel = 0f
+                setPose(R.drawable.pose_idle)
+                catView.state = CatState.IDLE
+                showCaption("Paused — tap me to listen again.", 4000)
+            }
+            return
+        }
+        if (listenMode() != Prefs.ListenMode.TAP_ONLY &&
+            (recognizerBusy || shouldAmbientListen())
+        ) {
+            // He is already listening because the screen is on;
+            // this tap is the explicit stop.
+            manualListeningPaused = true
+            handler.removeCallbacks(wakeRunnable)
+            cancelWakeSession()
+            catView.micLevel = 0f
+            setPose(R.drawable.pose_idle)
+            catView.state = CatState.IDLE
+            showCaption("Paused — tap me to listen again.", 4000)
+            return
+        }
+        stopSpeaking()
+        startCommandListen()
     }
 
     private fun openSettings() {
@@ -415,12 +510,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun setPose(resId: Int) {
+        currentPoseRes = resId
         if (::catView.isInitialized) catView.setPose(resId)
-    }
-
-    private fun armSleep() {
-        handler.removeCallbacks(sleepRunnable)
-        handler.postDelayed(sleepRunnable, 5 * 60 * 1000L)
     }
 
     private fun backToIdle(delayMs: Long) {
@@ -564,16 +655,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         setPose(R.drawable.pose_angry)
         say(
             "Battery is $pct percent, Isaac. Plug me in soon — " +
-                "always-hear pauses at 25 unless charging."
+                "listening only pauses at 10 percent or less."
         )
         backToIdle(8000)
     }
 
-    /** After opening another app, don't reopen the mic over it. */
+    /**
+     * Opening another app does NOT pause listening. Isaac's rule:
+     * while the screen is on he keeps listening; only screen-off,
+     * tap-stop, spoken "sleep", and his own speaking stop the mic.
+     * The "Opening …" speech blocks the loop while it plays, and
+     * onVoiceDone + the watchdog restart it right after.
+     */
     private fun markAppOpened() {
-        wakePausedUntil = SystemClock.elapsedRealtime() + APP_OPEN_PAUSE_MS
-        handler.removeCallbacks(wakeRunnable)
-        scheduleWake(APP_OPEN_PAUSE_MS)
+        if (!speaking && !thinking) scheduleWake(WAKE_RESTART_MS)
     }
 
     private fun openAnime() {
@@ -608,7 +703,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * extraction) when learning is on; secrets are never stored.
      */
     private fun handleUserText(raw: String, heardOriginal: String = raw) {
-        armSleep()
         // Comprehension: mishearing dictionary first, so he acts
         // on what Isaac meant, not recognizer noise.
         var text = Comprehension.normalize(this, raw)
@@ -627,9 +721,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // "stop" interrupts speech (also caught mid-speech in onHeard).
         if (lower in STOP_PHRASES) {
             stopSpeaking()
-            catView.state = CatState.IDLE
             setPose(R.drawable.pose_idle)
-            showCaption("Stopped.", 2500)
+            showCaption("Stopped. Listening…", 2500)
+            refreshListeningVisual()
             scheduleWake(WAKE_RESTART_MS)
             return
         }
@@ -996,11 +1090,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
         if (lower == "sleep" || lower == "go to sleep") {
+            // One of the only stops: spoken sleep, 5 minutes.
+            // Tap wakes sooner; watchdog respects the pause.
             setPose(R.drawable.pose_sleep)
             catView.state = CatState.SLEEP
-            wakePausedUntil = SystemClock.elapsedRealtime() + 5 * 60 * 1000L
+            wakePausedUntil = SystemClock.elapsedRealtime() + SLEEP_PAUSE_MS
             handler.removeCallbacks(wakeRunnable)
-            scheduleWake(5 * 60 * 1000L)
+            cancelWakeSession()
             say("Okay, sleeping 5 minutes. Tap me to wake me sooner.")
             return
         }
@@ -1185,9 +1281,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun onVoiceDone(gen: Int) {
         if (gen != speechGen) return // replaced; not ours
         speaking = false
-        if (!listeningForCommand && catView.state == CatState.SPEAKING) {
-            catView.state = CatState.IDLE
-        }
+        // Speaking was the only pause: straight back to listening.
+        refreshListeningVisual()
         scheduleWake(WAKE_RESTART_MS)
     }
 
@@ -1273,9 +1368,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             VoiceHelper.speak(engine, text, "xs-$gen")
         } else {
             speaking = false
-            if (!listeningForCommand && catView.state == CatState.SPEAKING) {
-                catView.state = CatState.IDLE
-            }
+            refreshListeningVisual()
             scheduleWake(WAKE_RESTART_MS)
         }
     }
@@ -1299,9 +1392,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     if (gen == speechGen && engine.isSpeaking.not()) {
                         handler.post {
                             speaking = false
-                            if (!listeningForCommand && catView.state == CatState.SPEAKING) {
-                                catView.state = CatState.IDLE
-                            }
+                            refreshListeningVisual()
                             scheduleWake(WAKE_RESTART_MS)
                         }
                     }
@@ -1313,7 +1404,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     if (gen != speechGen) return
                     handler.post {
                         speaking = false
-                        if (!listeningForCommand) catView.state = CatState.IDLE
+                        refreshListeningVisual()
                         scheduleWake(WAKE_RESTART_MS)
                     }
                 }
@@ -1436,13 +1527,95 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         listenMode() == Prefs.ListenMode.ALWAYS_HEAR
     private fun lowBatteryMode(): Boolean =
         listenMode() != Prefs.ListenMode.TAP_ONLY
-    private fun wakeMaxMs(): Long = WAKE_MAX_MS
 
     /**
-     * Battery gate (always-hear + wake-x): listen only while
-     * charging, or battery above 25%. Tap-only is not gated.
-     * Reads the sticky battery intent, so it
-     * costs nothing when checked.
+     * Should ambient listening be running right now? Isaac's rule
+     * (2026-12-18): listen as long as the screen is on. The only
+     * stops are screen-off, tap-stop, spoken "sleep" (5 min), his
+     * own speaking (checked by callers/watchdog), tap-only mode,
+     * voice enrollment holding the mic, and battery <=10% unplugged.
+     * No idle timeout exists anywhere in this loop.
+     */
+    private fun shouldAmbientListen(): Boolean {
+        if (destroyed || manualListeningPaused) return false
+        if (listenMode() == Prefs.ListenMode.TAP_ONLY) return false
+        if (!screenOn) return false
+        if (wakePausedUntil > SystemClock.elapsedRealtime()) return false
+        if (Prefs.enrollPauseUntil(this) > System.currentTimeMillis()) return false
+        return batteryGateOk()
+    }
+
+    /**
+     * Rings always tell the truth: LISTENING pulse whenever ambient
+     * listening should run (even between recognizer sessions, in
+     * the 800ms restart gap), SPEAKING/THINKING while busy, SLEEP
+     * only for the spoken-sleep pause, IDLE for tap-stop/screen-off/
+     * tap-only/battery pause.
+     */
+    private fun refreshListeningVisual() {
+        if (!::catView.isInitialized || destroyed) return
+        catView.state = when {
+            speaking -> CatState.SPEAKING
+            thinking -> CatState.THINKING
+            listeningForCommand -> CatState.LISTENING
+            wakePausedUntil > SystemClock.elapsedRealtime() &&
+                !manualListeningPaused -> CatState.SLEEP
+            shouldAmbientListen() -> CatState.LISTENING
+            else -> CatState.IDLE
+        }
+        if (catView.state == CatState.LISTENING &&
+            currentPoseRes == R.drawable.pose_sleep
+        ) {
+            setPose(R.drawable.pose_idle)
+        }
+    }
+
+    /** Resume ambient listening NOW (screen-on, settings, charge). */
+    private fun resumeListeningNow(showCaption: Boolean = false) {
+        if (destroyed) return
+        handler.removeCallbacks(wakeRunnable)
+        refreshListeningVisual()
+        if (!shouldAmbientListen() || speaking || thinking ||
+            listeningForCommand || recognizerBusy
+        ) return
+        if (showCaption) {
+            showCaption(
+                if (alwaysHear()) "Listening… always hearing you"
+                else "Listening for \"x\"…",
+                3000
+            )
+        }
+        startWakeListen()
+    }
+
+    /**
+     * 5-second watchdog. Refreshes the real screen state (in case a
+     * broadcast was missed), clears stuck speaking/thinking/session
+     * flags, and if ambient listening should run but no recognizer
+     * session is active, restarts it immediately. While the screen
+     * stays on, he can never idle-stop.
+     */
+    private fun watchdogTick() {
+        if (destroyed) return
+        try {
+            screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+        } catch (_: Exception) {}
+        clearStuckFlags()
+        if (shouldAmbientListen() && !speaking && !thinking &&
+            !listeningForCommand && !recognizerBusy
+        ) {
+            handler.removeCallbacks(wakeRunnable)
+            startWakeListen()
+        }
+        refreshListeningVisual()
+    }
+
+    /**
+     * Battery gate: while the screen is on he listens down to 10%.
+     * Only <=10% unplugged pauses ambient listening (charging or
+     * back above 10% resumes instantly via the battery receiver +
+     * watchdog). Tap-to-talk is never gated. Reads the sticky
+     * battery intent, so checking costs nothing.
      */
     private fun batteryGateOk(): Boolean {
         if (listenMode() == Prefs.ListenMode.TAP_ONLY) return true
@@ -1461,30 +1634,31 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * The ONLY way the wake loop restarts. NEVER a dead end: if a
-     * guard blocks right now (busy/speaking/thinking/screen/battery),
-     * we still post a re-check, because a single missed callback used
-     * to kill wake forever while tap-to-talk kept working. Only
-     * tap-only / destroyed stop the loop. Restart gap is 800ms.
+     * The ONLY way the ambient loop restarts. NEVER a dead end:
+     * guards re-check via the watchdog, and every error/no-match
+     * lands back here with an 800ms restart. Tap-stop, tap-only,
+     * screen-off and spoken sleep are respected by
+     * shouldAmbientListen() inside startWakeListen().
      */
     private fun scheduleWake(delayMs: Long = WAKE_RESTART_MS) {
         handler.removeCallbacks(wakeRunnable)
-        if (destroyed) return
+        if (destroyed || manualListeningPaused) return
         if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
-            cancelWakeSession() // tap-only: wake loop must never run
+            cancelWakeSession() // tap-only: ambient loop must never run
+            refreshListeningVisual()
             return
         }
         val pauseLeft = wakePausedUntil - SystemClock.elapsedRealtime()
         val wait = maxOf(delayMs, pauseLeft).coerceAtLeast(0L)
         handler.postDelayed(wakeRunnable, wait)
+        refreshListeningVisual()
     }
 
-    /** REAL recognizer error: back off 2s -> 4s -> 8s cap.
-     *  Silent cycles (NO_MATCH / SPEECH_TIMEOUT) are normal and
-     *  restart in 800ms with no backoff growth (see onError). */
+    /** Any recognizer error: restart in 800ms, no backoff growth.
+     *  (Backoff was deafness: "xs" landed in the growing gap.) */
     private fun scheduleWakeAfterFailure() {
-        scheduleWake(wakeBackoffMs)
-        wakeBackoffMs = (wakeBackoffMs * 2).coerceAtMost(wakeMaxMs())
+        wakeBackoffMs = WAKE_RESTART_MS
+        scheduleWake(WAKE_RESTART_MS)
     }
 
     private fun markSuppressError() {
@@ -1498,8 +1672,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
-            voiceCapture.discard()
-        }
+            }
     }
 
     /** Watchdogs: a stuck flag must never silence wake forever. */
@@ -1523,15 +1696,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    /** Tap the cat: listen for one command, Siri glow + waveform. */
+    /** Explicit command listen (tap-only, bare "x", clarification). */
     private fun startCommandListen() {
+        manualListeningPaused = false
         handler.removeCallbacks(wakeRunnable)
         stopSpeaking()
         listeningForCommand = true
         setPose(R.drawable.pose_idle)
         catView.state = CatState.LISTENING
         catView.micLevel = 0f
-        showCaption("Listening…", 0)
+        showCaption(
+            if (testHearingPending) "Say: open WhatsApp" else "Listening…", 0)
         if (recognizerBusy) {
             // Wake session still holding the mic: cancel it, start fresh.
             markSuppressError()
@@ -1558,12 +1733,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
             recognizerBusy = false
             listeningForCommand = false
-            catView.state = CatState.IDLE
+            refreshListeningVisual()
             say("Mic is busy. Tap me and try again.")
+            scheduleWake(WAKE_RESTART_MS)
         }
     }
 
-    private fun stopListening() {
+    private fun stopListening(resumeAmbient: Boolean = true) {
+        testHearingPending = false
         listeningForCommand = false
         catView.micLevel = 0f
         if (recognizerBusy) {
@@ -1572,25 +1749,33 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
         }
-        scheduleWake(WAKE_RESTART_MS)
+        if (resumeAmbient) scheduleWake(WAKE_RESTART_MS)
     }
 
-    /** Wake-listen for "xs" (low-battery always-listen by default,
-     *  online recognizer, 800ms restart). Beep muted at start/end.
-     *  Guard failures re-check instead of dying. */
+    /**
+     * Ambient listen session (always-hear / wake-x). Screen on =
+     * listening: this is called on start, screen-on, after every
+     * phrase/error (800ms), after speaking, and by the 5s watchdog
+     * if a session ever dies. Beep muted at start/end; the rings
+     * show LISTENING the whole time, including restart gaps.
+     */
     private fun startWakeListen() {
-        if (destroyed || listenMode() == Prefs.ListenMode.TAP_ONLY) return
+        if (destroyed) return
         clearStuckFlags()
-        val pauseLeft = wakePausedUntil - SystemClock.elapsedRealtime()
-        if (pauseLeft > 0) { scheduleWake(pauseLeft); return }
+        if (!shouldAmbientListen()) {
+            // Screen-off / tap-stop / sleep / tap-only / battery
+            // <=10% / enrollment: a real stop. Watchdog + receivers
+            // resume the moment the stop clears.
+            refreshListeningVisual()
+            return
+        }
         if (listeningForCommand || speaking || thinking || recognizerBusy) {
-            scheduleWake(WAKE_RECHECK_MS); return
+            // Busy is a pause, not a stop: re-check in 800ms, and
+            // the watchdog backs that up every 5s.
+            scheduleWake(WAKE_RECHECK_MS)
+            refreshListeningVisual()
+            return
         }
-        if (!screenOn || !batteryGateOk()) {
-            scheduleWake(15000L); return // screen/battery receivers also wake us
-        }
-        val enrollLeft = Prefs.enrollPauseUntil(this) - System.currentTimeMillis()
-        if (enrollLeft > 0) { scheduleWake(enrollLeft.coerceAtMost(15000L)); return }
         try {
             val r = ensureRecognizer() ?: run {
                 Prefs.setWakeError(this, "no speech recognizer on phone",
@@ -1603,12 +1788,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             if (System.currentTimeMillis() - Prefs.wakeSessionAt(this) > 30000L) {
                 Prefs.setWakeSessionAt(this, System.currentTimeMillis())
             }
-            // Speaker check capture runs beside the recognizer only
-            // when Isaac turned "Only my voice" on. If the phone
-            // will not share the mic it returns silent and the
-            // command is allowed anyway (see onHeard).
-            if (Prefs.onlyMyVoice(this)) voiceCapture.start()
-            startListeningQuietly(r, listenIntent(wake = true)) // fast phrase-end for the loop
+            refreshListeningVisual() // rings = listening pulse
+            // SpeechRecognizer owns the mic alone. Never start a
+            // parallel AudioRecord here: on the S9 that conflict
+            // broke hearing/answering.
+            startListeningQuietly(r, listenIntent(wake = true))
         } catch (e: Exception) {
             recognizerBusy = false
             Prefs.setWakeError(this, "mic start failed: ${e.message}",
@@ -1637,23 +1821,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
-            val voiceFeatures =
-                if (!listeningForCommand && Prefs.onlyMyVoice(this@OverlayService))
-                    voiceCapture.stopAndAnalyze() else null
             val heard = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
             val scores = results
                 ?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                 ?.toList().orEmpty()
-            onHeard(heard, voiceFeatures, scores)
+            onHeard(heard, scores)
         }
         override fun onError(error: Int) {
             muteBeepBriefly() // silence the end-of-listen beep too
             catView.micLevel = 0f
             recognizerBusy = false
-            voiceCapture.discard()
-            val suppressed = suppressNextError &&
+                val suppressed = suppressNextError &&
                 SystemClock.elapsedRealtime() <= suppressErrorUntil
             suppressNextError = false
             if (suppressed) {
@@ -1664,10 +1844,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 return
             }
             if (listeningForCommand) {
+                val wasTest = testHearingPending
+                testHearingPending = false
                 listeningForCommand = false
-                catView.state = CatState.IDLE
                 setPose(R.drawable.pose_idle)
-                showCaption("I did not catch that. Tap me and try again.", 4000)
+                showCaption(
+                    if (wasTest) "Test hearing: heard nothing. " +
+                        "Tap Test hearing and say: open WhatsApp"
+                    else "I did not catch that — still listening, say it again.",
+                    6000)
+                refreshListeningVisual()
                 scheduleWake(WAKE_RESTART_MS)
                 return
             }
@@ -1734,9 +1920,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     try { recognizer?.cancel() } catch (_: Exception) {}
                     recognizerBusy = false
                     stopSpeaking()
-                    catView.state = CatState.IDLE
                     setPose(R.drawable.pose_idle)
-                    showCaption("Stopped.", 2500)
+                    showCaption("Stopped. Listening…", 2500)
+                    refreshListeningVisual()
                     scheduleWake(WAKE_RESTART_MS)
                     return
                 }
@@ -1818,30 +2004,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * Speaker check verdict. True = act on the phrase.
-     * Never blocks when the check cannot run (no enrollment, toggle
-     * off, silent/conflicting capture, phrase too short) — caption
-     * explains once. Only a clear mismatch is ignored.
-     */
-    private fun voiceCheckOk(features: VoicePrint.Features?): Boolean {
-        if (!Prefs.onlyMyVoice(this)) return true
-        val enrolled = VoicePrint.Features.parse(Prefs.voicePrint(this))
-        if (enrolled == null) return true
-        if (features == null || features.voicedSeconds < 0.6f) {
-            if (!voiceCheckUnavailableShown) {
-                voiceCheckUnavailableShown = true
-                showCaption(
-                    "Voice check unavailable (mic busy?) — answering anyway.", 5000)
-            }
-            return true
-        }
-        val score = VoicePrint.similarity(enrolled, features)
-        if (score >= VoicePrint.MATCH_THRESHOLD) return true
-        showCaption("Heard a voice — not sure it is you, Isaac. Ignored.", 4000)
-        return false
-    }
-
-    /**
      * Comprehension gate for every heard phrase: alternatives +
      * confidence scores go through Comprehension.judge (intent
      * router + mishearing dictionary). Clear -> act. Alternatives
@@ -1850,10 +2012,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      */
     private fun onHeard(
         alternatives: List<String>,
-        voiceFeatures: VoicePrint.Features? = null,
         scores: List<Float> = emptyList()
     ) {
         val heard = bestAlternative(alternatives)
+        if (testHearingPending) {
+            testHearingPending = false
+            if (heard.isNotBlank()) {
+                lastHeardText = heard
+                lastHeardAt = SystemClock.elapsedRealtime()
+                showCaption("Heard: “$heard”", 6000)
+            }
+        }
         val heardLower = heard.lowercase(Locale.US).trim('.', '!', '?')
         // "stop" interrupts him mid-speech, Siri-style.
         if (heardLower in STOP_PHRASES && !isOwnEcho(heard)) {
@@ -1861,9 +2030,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             thinking = false
             listeningForCommand = false
             pendingClarifyCandidate = ""
-            catView.state = CatState.IDLE
             setPose(R.drawable.pose_idle)
-            showCaption("Heard: “$heard” → Stopped.", 3000)
+            showCaption("Heard: “$heard” → Stopped. Listening…", 3000)
+            refreshListeningVisual()
             scheduleWake(WAKE_RESTART_MS)
             return
         }
@@ -1878,9 +2047,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (heard.isEmpty()) {
             if (listeningForCommand) {
                 listeningForCommand = false
-                catView.state = CatState.IDLE
                 setPose(R.drawable.pose_idle)
-                showCaption("I did not catch that. Tap me and try again.", 4000)
+                showCaption("I did not catch that — still listening.", 4000)
+                refreshListeningVisual()
             }
             scheduleWake(WAKE_RESTART_MS)
             return
@@ -1949,9 +2118,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
         val wasTap = listeningForCommand
         if (!wasTap) {
-            if (!voiceCheckOk(voiceFeatures)) {
-                scheduleWake(WAKE_RESTART_MS); return
-            }
             if (!alwaysHear() && !anyWake) {
                 // Wake-x mode: only react to "x …" / "xs …"
                 scheduleWake(WAKE_RESTART_MS); return
