@@ -38,6 +38,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.provider.AlarmClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -148,6 +149,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var controlFlowGen = 0
     private var lastHeardText = ""
     private var lastHeardAt = 0L
+    private var lastUnderstoodText = ""
+    private var prevHeardText = ""
+    // Recognizer language auto-rotation (AUTO): index into
+    // en-US -> en-GB -> ar-MA -> fr-FR, advanced only when a
+    // session heard real speech (RMS) but matched nothing.
+    private var autoLangIndex = 0
+    private var sessionMaxRms = -10f
+    // Accent training: targets queued, Isaac repeats each,
+    // recognizer output vs target is learned as a mapping.
+    private var accentTrainTargets = listOf<String>()
+    private var accentTrainIndex = 0
+    private var accentTrainCorrect = 0
     // Free-talk human mode: "let's talk" / "free talk" enters
     // chat focus (conversation first, topic kept, human replies);
     // "command mode" leaves it. Clear commands (open/tap/timer…)
@@ -334,7 +347,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "command mode", "commands mode", "back to commands",
             "normal mode", "stop free talk", "end free talk"
         )
-        private const val FILLER_DELAY_MS = 2200L
+        private const val FILLER_DELAY_MS = 1200L // filler sooner: silence feels dead
         // Notification answer window + queue freshness.
         private const val NOTIF_ANSWER_MS = 90000L
         private const val NOTIF_QUEUE_MS = 5 * 60 * 1000L
@@ -848,8 +861,25 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // on what Isaac meant, not recognizer noise.
         var text = Comprehension.normalize(this, raw)
         var lower = text
+        if (lastHeardText.isNotBlank() &&
+            lastHeardText != heardOriginal.trim()
+        ) prevHeardText = lastHeardText
         lastHeardText = heardOriginal.trim()
         lastHeardAt = SystemClock.elapsedRealtime()
+        lastUnderstoodText = text
+        // Passive accent learning: a fuzzy/dictionary fix that
+        // landed on a real command reinforces heard -> meant,
+        // stronger every repeat. Secrets never stored.
+        if (Prefs.learningOn(this) &&
+            Comprehension.clean(heardOriginal) != text &&
+            Comprehension.classify(text, lastTopic) !in setOf(
+                Comprehension.Intent.CHAT,
+                Comprehension.Intent.QUESTION,
+                Comprehension.Intent.COMMAND_UNKNOWN
+            )
+        ) {
+            Comprehension.learnCorrection(this, heardOriginal, text)
+        }
         // Caption always shows Heard: "…" (and what he understood
         // when the dictionary changed it) before acting.
         showCaption(
@@ -872,6 +902,72 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             showCaption("Stopped. Listening…", 2500)
             refreshListeningVisual()
             scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+
+        // ---- recognizer language + accent learning ----
+        val langMatch = Regex(
+            "^listen in (arabic|french|english|auto)$"
+        ).find(lower)
+        if (langMatch != null) {
+            val lang = when (langMatch.groupValues[1]) {
+                "arabic" -> Prefs.ListenLanguage.ARABIC
+                "french" -> Prefs.ListenLanguage.FRENCH
+                "auto" -> Prefs.ListenLanguage.AUTO
+                else -> Prefs.ListenLanguage.EN_US
+            }
+            Prefs.setListenLanguage(this, lang)
+            autoLangIndex = 0
+            say("Okay, Isaac. Listening in ${lang.label} now.")
+            showCaption(
+                "Heard: “$lastHeardText” → understood: “$text”\n" +
+                    "Listening language: ${lang.label}", 7000)
+            backToIdle(7000)
+            return
+        }
+        if (lower in setOf(
+                "train my accent", "accent training",
+                "train accent", "learn my accent"
+            )
+        ) {
+            startAccentTraining()
+            return
+        }
+        if (lower in setOf(
+                "accent progress", "my accent progress",
+                "how is my accent"
+            )
+        ) {
+            val (count, sessions, best, last) =
+                Comprehension.accentStats(this)
+            val msg = if (count == 0 && sessions == 0) {
+                "No accent training yet, Isaac. Say train my " +
+                    "accent and repeat 10 commands after me."
+            } else {
+                "Accent memory: $count learned phrases. " +
+                    "Training sessions: $sessions. " +
+                    "Best score $best percent, last score " +
+                    "$last percent. I keep learning every " +
+                    "correction you give me."
+            }
+            say(msg)
+            captionAction("Accent: $count phrases, best $best%.")
+            backToIdle(9000)
+            return
+        }
+        // "no i said X": learn previous heard -> X, then do X.
+        val saidMatch = Regex(
+            "^(?:no )?(?:i said|i meant) (.+)$"
+        ).find(lower)
+        if (saidMatch != null && prevHeardText.isNotBlank()) {
+            val meant = Comprehension.normalize(
+                this, saidMatch.groupValues[1])
+            if (Prefs.learningOn(this)) {
+                Comprehension.learnCorrection(
+                    this, prevHeardText, meant)
+            }
+            say("Got it, Isaac. I learned that.")
+            handleUserText(meant, heardOriginal)
             return
         }
 
@@ -1024,6 +1120,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Eyes.parse(lower)?.let { command ->
             lastCommandText = text
             handleEyes(command)
+            return
+        }
+
+        // ---- direct do-anything commands ----
+        Agent.parseDirect(lower)?.let { direct ->
+            lastCommandText = text
+            handleDirect(direct)
             return
         }
 
@@ -1447,15 +1550,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     askBrain(text)
                     return
                 }
-                setPose(R.drawable.pose_think)
-                say("I heard \"$text\", Isaac, but I do not know that " +
-                    "command yet. Say it another way — like open, " +
-                    "call, search, timer or weather.")
-                showCaption(
-                    "Heard: “$lastHeardText” → unknown command, " +
-                        "asked instead of guessing.", 7000)
-                backToIdle(8000)
-                scheduleWake(WAKE_RESTART_MS)
+                if (!Prefs.agentOn(this)) {
+                    say("I heard \"$text\", Isaac, but I do " +
+                        "not know that command. Agent mode is " +
+                        "off in settings.")
+                    backToIdle(8000)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
+                // Generic agent fallback: Gemini plans steps
+                // with his tools and xs executes them, instead
+                // of "unknown command". Dangerous steps still
+                // need Isaac's spoken yes; stop cancels.
+                runAgentFallback(text)
                 return
             }
             else -> Unit
@@ -1486,9 +1593,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val memoryBlock =
             if (Prefs.learningOn(this)) LearnedMemory.promptBlock(this, text) else ""
         val historySnapshot = history.toList()
-        val human = Prefs.replyStyle(this) == Prefs.ReplyStyle.HUMAN
         val focus = chatFocus
-        if (human && key.isNotBlank()) {
+        // Fast answers default in command mode: short prompt,
+        // fastest model first. Free talk stays human/smart.
+        val fast = !focus &&
+            Prefs.brainSpeed(this) == Prefs.BrainSpeed.FAST
+        val human = !fast &&
+            Prefs.replyStyle(this) == Prefs.ReplyStyle.HUMAN
+        if (key.isNotBlank()) {
             val fillers = listOf("Hmm…", "Let me think…", "One sec…")
             val filler = fillers[fillerIndex++ % fillers.size]
             handler.postDelayed({
@@ -1500,7 +1612,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Thread {
             val answer = GeminiClient.ask(
                 key, text, notes, memoryBlock, historySnapshot,
-                human = human, chatFocus = focus
+                human = human, chatFocus = focus, fast = fast
             )
             handler.post {
                 thinking = false
@@ -1776,8 +1888,721 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     backToIdle(6000)
                 }
             }
+            is PhoneControl.Command.CloseApp ->
+                handleCloseApp(command, control)
             PhoneControl.Command.TurnOnControl -> Unit // handled above
         }
+    }
+
+    /**
+     * "close instagram" / "force close tiktok" / "close this
+     * app". Foreground app: back, then home if still in front —
+     * and he says honestly it may still run in background,
+     * never claims force-closed. Not in front, or "force":
+     * spoken-yes confirm, then app settings Force stop + OK.
+     * If the taps fail he opens recents and guides the swipe.
+     */
+    private fun handleCloseApp(
+        command: PhoneControl.Command.CloseApp,
+        control: XsAccessibilityService
+    ) {
+        val foreground = control.foregroundPackage()
+        val resolved = if (command.app.isBlank()) {
+            foreground?.let { it to "this app" }
+        } else AppCommands.packageForApp(this, command.app)
+        if (resolved == null) {
+            say("I could not find ${command.app} installed, Isaac.")
+            captionAction("Close ${command.app}: not found.")
+            backToIdle(6000)
+            return
+        }
+        val (pkg, display) = resolved
+        if (pkg == packageName || pkg == "com.android.settings") {
+            say("I will not close $display, Isaac — that one " +
+                "keeps me or the phone working.")
+            captionAction("Refused: close $display.")
+            backToIdle(6000)
+            return
+        }
+        if (!command.force && foreground == pkg) {
+            val gen = ++controlFlowGen
+            control.pressBack()
+            captionAction("Closing $display…")
+            handler.postDelayed({
+                if (destroyed || gen != controlFlowGen) return@postDelayed
+                if (XsAccessibilityService.instance
+                        ?.foregroundPackage() == pkg
+                ) {
+                    XsAccessibilityService.instance?.pressHome()
+                }
+                setPose(R.drawable.pose_happy)
+                say("Closed $display from the screen, Isaac. " +
+                    "It may still run in the background — say " +
+                    "force close $display to kill it fully.")
+                captionAction(
+                    "Closed $display (home; may run in background).")
+                recordHistory(lastCommandText, "Closed $display.")
+                backToIdle(7000)
+            }, 700)
+            return
+        }
+        // Not in front, or force asked: settings force-stop,
+        // only after his spoken yes.
+        askConfirm("force stop $display in app settings") {
+            forceStopFlow(pkg, display)
+        }
+    }
+
+    private fun forceStopFlow(pkg: String, display: String) {
+        val gen = ++controlFlowGen
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$pkg")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {
+            say("I could not open app settings for $display, Isaac.")
+            backToIdle(6000)
+            return
+        }
+        captionAction("Opening $display settings — force stop…")
+        say("Opening $display settings.")
+        handler.postDelayed({
+            if (destroyed || gen != controlFlowGen) return@postDelayed
+            val control = XsAccessibilityService.instance
+            val tapped = control?.clickText("force stop") != null ||
+                control?.clickDescription("force stop") == true
+            if (!tapped) {
+                // Honest fallback: recents + swipe guidance.
+                control?.pressRecents()
+                say("I could not find Force stop, Isaac. " +
+                    "Recent apps are open — swipe $display " +
+                    "away to close it.")
+                captionAction(
+                    "Force stop not found → recents, swipe $display.")
+                backToIdle(9000)
+                return@postDelayed
+            }
+            handler.postDelayed({
+                if (destroyed || gen != controlFlowGen) {
+                    return@postDelayed
+                }
+                val c = XsAccessibilityService.instance
+                val ok = c?.clickText("ok") != null ||
+                    c?.clickText("force stop") != null
+                setPose(R.drawable.pose_happy)
+                if (ok) {
+                    say("Force stopped $display, Isaac. " +
+                        "It is fully closed now.")
+                    captionAction("Force stopped $display.")
+                } else {
+                    say("I tapped Force stop for $display, " +
+                        "Isaac. Tap OK on screen to finish.")
+                    captionAction("Force stop tapped — tap OK.")
+                }
+                recordHistory(
+                    lastCommandText, "Force stopped $display.")
+                backToIdle(8000)
+            }, 900)
+        }, 1800)
+    }
+
+    // ---------- accent training ----------
+    private fun startAccentTraining() {
+        accentTrainTargets = listOf(
+            "open whatsapp", "open instagram", "weather",
+            "timer 5 minutes", "briefing", "prayer times",
+            "flashlight on", "translate hello to french",
+            "german drill", "close instagram"
+        )
+        accentTrainIndex = 0
+        accentTrainCorrect = 0
+        say("Accent training, Isaac. Repeat after me, " +
+            "10 commands. First: ${accentTrainTargets[0]}")
+        showCaption(
+            "Accent training 1/10 — say: " +
+                accentTrainTargets[0], 10000)
+        handler.postDelayed({
+            if (!destroyed && accentTrainTargets.isNotEmpty()) {
+                startCommandListen()
+            }
+        }, 3200)
+    }
+
+    /** One training repeat: learn heard -> target, score, next. */
+    private fun handleAccentTrainRepeat(heard: String) {
+        val target = accentTrainTargets[accentTrainIndex]
+        val understood = Comprehension.normalize(this, heard)
+        val exact = understood == target
+        if (exact) accentTrainCorrect++
+        if (Prefs.learningOn(this) &&
+            Comprehension.clean(heard) != target
+        ) {
+            // The core accent lesson: this sound = that command.
+            Comprehension.learnCorrection(this, heard, target)
+        }
+        accentTrainIndex++
+        if (accentTrainIndex >= accentTrainTargets.size) {
+            val pct = accentTrainCorrect * 100 /
+                accentTrainTargets.size
+            Comprehension.recordTraining(this, pct)
+            accentTrainTargets = emptyList()
+            val (count, _, best, _) =
+                Comprehension.accentStats(this)
+            say("Training done, Isaac. Score $pct percent. " +
+                "I learned your accent for $count phrases. " +
+                "Best score so far $best percent. " +
+                "Say train my accent anytime to improve.")
+            showCaption(
+                "Accent training done: $pct% · $count phrases " +
+                    "learned · best $best%", 12000)
+            backToIdle(12000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        val next = accentTrainTargets[accentTrainIndex]
+        say(
+            (if (exact) "Perfect. " else
+                "I heard $heard — learned it. ") +
+                "Next: $next"
+        )
+        showCaption(
+            "Accent training ${accentTrainIndex + 1}/" +
+                "${accentTrainTargets.size} — say: $next " +
+                "(heard: “$heard”)", 10000)
+        handler.postDelayed({
+            if (!destroyed && accentTrainTargets.isNotEmpty()) {
+                startCommandListen()
+            }
+        }, 3000)
+    }
+
+    // ---------- do-anything: direct commands + agent ----------
+    private fun handleDirect(direct: Agent.Direct) {
+        val control = XsAccessibilityService.instance
+        fun needControl(): Boolean {
+            if (control != null &&
+                XsAccessibilityService.isEnabled(this)) return false
+            say("Phone control is off, Isaac. Long-press me, " +
+                "tap Turn on phone control, switch on xs " +
+                "phone control. Then I can do that.")
+            backToIdle(8000)
+            return true
+        }
+        when (direct) {
+            Agent.Direct.WhatCanYouDo -> {
+                say("I can do a lot, Isaac. Apps: open, close, " +
+                    "force close, tap, type, scroll. Messages: " +
+                    "I announce WhatsApp and Instagram and ask " +
+                    "reply, open or ignore. Eyes: what is this, " +
+                    "read this, explain this screen. Day: " +
+                    "briefing, weather, prayer times, timer, " +
+                    "reminder, focus, money diary, shopping. " +
+                    "Phone: lock screen, screenshot, volume, " +
+                    "flashlight, wifi, directions, translate, " +
+                    "german drill, news, madrid score. And " +
+                    "anything else: just say it — I plan the " +
+                    "steps and do them, asking your yes before " +
+                    "anything dangerous.")
+                showCaption(
+                    "Apps · messages · eyes · briefing/weather/" +
+                        "prayer · timer/focus/money · lock/volume/" +
+                        "flashlight/wifi · translate/German · " +
+                        "news/Madrid · or just say anything.",
+                    12000)
+                backToIdle(12000)
+            }
+            Agent.Direct.LockScreen -> {
+                if (needControl()) return
+                captionAction("Locking screen.")
+                say("Locking, Isaac.")
+                handler.postDelayed({ control?.lockScreen() }, 900)
+            }
+            Agent.Direct.Screenshot -> {
+                if (needControl()) return
+                val ok = control?.systemScreenshot() == true
+                captionAction(
+                    if (ok) "Screenshot taken."
+                    else "Screenshot failed (needs Android 9+).")
+                say(if (ok) "Screenshot taken, Isaac."
+                    else "I could not take a screenshot, Isaac.")
+                backToIdle(5000)
+            }
+            is Agent.Direct.Volume -> {
+                val am = getSystemService(AUDIO_SERVICE)
+                    as AudioManager
+                when (direct.action) {
+                    "up" -> am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_RAISE,
+                        AudioManager.FLAG_SHOW_UI)
+                    "down" -> am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI)
+                    "mute" -> am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_MUTE,
+                        AudioManager.FLAG_SHOW_UI)
+                    else -> am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_UNMUTE,
+                        AudioManager.FLAG_SHOW_UI)
+                }
+                captionAction("Volume ${direct.action}.")
+                if (direct.action != "mute") {
+                    say("Volume ${direct.action}, Isaac.")
+                }
+                backToIdle(4000)
+            }
+            is Agent.Direct.Toggle -> handleToggle(direct)
+            is Agent.Direct.Clipboard -> {
+                if (direct.action == "share") {
+                    val cm = getSystemService(CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    val clip = cm.primaryClip
+                        ?.getItemAt(0)?.text?.toString().orEmpty()
+                    try {
+                        startActivity(Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT,
+                                    clip.ifBlank { lastCommandText })
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }, "Share via").addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK))
+                        captionAction("Share sheet open.")
+                        say("Share sheet open, Isaac. Pick where.")
+                    } catch (_: Exception) {
+                        say("I could not open sharing, Isaac.")
+                    }
+                    backToIdle(6000)
+                    return
+                }
+                if (needControl()) return
+                val ok = control?.clipboardAction(
+                    direct.action) == true
+                val label = direct.action.replace("_", " ")
+                captionAction(
+                    if (ok) "$label done."
+                    else "$label failed — tap a text box first.")
+                say(if (ok) "Done, Isaac."
+                    else "Tap a text box first, Isaac, " +
+                        "then say $label.")
+                backToIdle(5000)
+            }
+            is Agent.Direct.Directions -> {
+                val uri = Uri.parse(
+                    "geo:0,0?q=" + Uri.encode(direct.place))
+                try {
+                    startActivity(Intent(
+                        Intent.ACTION_VIEW, uri).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK))
+                    captionAction(
+                        "Directions to ${direct.place}.")
+                    say("Directions to ${direct.place}, Isaac.")
+                } catch (_: Exception) {
+                    AppCommands.webSearch(
+                        this, "directions to ${direct.place}")
+                    say("Opening directions search, Isaac.")
+                }
+                backToIdle(6000)
+            }
+            is Agent.Direct.Currency -> {
+                setPose(R.drawable.pose_think)
+                Thread {
+                    val rate = fetchRate(direct.from, direct.to)
+                    handler.post {
+                        if (destroyed) return@post
+                        if (rate == null) {
+                            say("I cannot reach the exchange " +
+                                "rate, Isaac. Check internet.")
+                        } else {
+                            val total = direct.amount * rate
+                            say("${direct.amount} ${direct.from} " +
+                                "is about " +
+                                String.format("%.2f", total) +
+                                " ${direct.to}, Isaac.")
+                            captionAction(
+                                "${direct.amount} ${direct.from} " +
+                                    "≈ ${String.format("%.2f", total)}" +
+                                    " ${direct.to}")
+                        }
+                        backToIdle(8000)
+                    }
+                }.start()
+            }
+            is Agent.Direct.Define -> {
+                if (direct.spell) {
+                    val letters = direct.word.uppercase()
+                        .filter { it.isLetter() }
+                        .joinToString("-")
+                    say("${direct.word}: $letters")
+                    captionAction("Spell: $letters")
+                    backToIdle(7000)
+                } else {
+                    askBrain("Define the word " +
+                        "\"${direct.word}\" simply, with one " +
+                        "example sentence.")
+                }
+            }
+            is Agent.Direct.CalendarEvent -> {
+                try {
+                    startActivity(Intent(Intent.ACTION_INSERT)
+                        .setData(Uri.parse(
+                            "content://com.android.calendar/events"))
+                        .putExtra("title", direct.title)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    captionAction("Calendar event ready to save.")
+                    say("Calendar open with \"${direct.title}\", " +
+                        "Isaac. Set the time and tap save.")
+                } catch (_: Exception) {
+                    say("I could not open the calendar, Isaac.")
+                }
+                backToIdle(7000)
+            }
+            is Agent.Direct.EmailDraft -> {
+                val uri = Uri.parse(
+                    "mailto:" + Uri.encode(direct.to))
+                try {
+                    startActivity(Intent(
+                        Intent.ACTION_SENDTO, uri).apply {
+                        if (direct.subject.isNotBlank()) {
+                            putExtra(Intent.EXTRA_SUBJECT,
+                                direct.subject)
+                        }
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    captionAction("Email draft open.")
+                    say("Email draft open, Isaac. " +
+                        "Write it and tap send yourself.")
+                } catch (_: Exception) {
+                    AppCommands.openApp(this, "gmail")
+                    say("Opening Gmail, Isaac.")
+                }
+                backToIdle(7000)
+            }
+            is Agent.Direct.RecordNote -> {
+                Prefs.addNote(this, direct.text)
+                captionAction("Note saved.")
+                say("Note saved, Isaac.")
+                backToIdle(5000)
+            }
+            is Agent.Direct.PlaySong -> {
+                val opened = try {
+                    startActivity(Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://www.youtube.com/" +
+                            "results?search_query=" +
+                            Uri.encode(direct.query + " song"))
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                } catch (_: Exception) { false }
+                captionAction("Playing search: ${direct.query}")
+                say(if (opened)
+                    "Opening ${direct.query} on YouTube, Isaac. " +
+                        "Tap the song to play."
+                    else "I could not open YouTube, Isaac.")
+                backToIdle(7000)
+            }
+            Agent.Direct.Wallpaper -> {
+                try {
+                    startActivity(Intent.createChooser(
+                        Intent(Intent.ACTION_SET_WALLPAPER),
+                        "Set wallpaper").addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK))
+                    say("Pick a wallpaper, Isaac. " +
+                        "Tap the picture, then Set.")
+                } catch (_: Exception) {
+                    say("Long-press the home screen, Isaac, " +
+                        "then Wallpapers.")
+                }
+                captionAction("Wallpaper picker.")
+                backToIdle(7000)
+            }
+            is Agent.Direct.Uninstall -> {
+                val resolved = AppCommands.packageForApp(
+                    this, direct.app)
+                if (resolved == null) {
+                    say("I could not find ${direct.app} " +
+                        "installed, Isaac.")
+                    backToIdle(6000)
+                    return
+                }
+                val (pkg, display) = resolved
+                if (pkg == packageName) {
+                    say("I will not uninstall myself, Isaac.")
+                    backToIdle(5000)
+                    return
+                }
+                askConfirm("uninstall $display") {
+                    try {
+                        startActivity(Intent(
+                            Intent.ACTION_DELETE,
+                            Uri.parse("package:$pkg")).addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK))
+                        captionAction(
+                            "Uninstall $display — tap OK.")
+                        say("Tap OK to uninstall $display, " +
+                            "Isaac. Android asks you last.")
+                    } catch (_: Exception) {
+                        say("I could not open uninstall " +
+                            "for $display, Isaac.")
+                    }
+                    backToIdle(8000)
+                }
+            }
+            Agent.Direct.ClearNotifications -> {
+                if (needControl()) return
+                val gen = ++controlFlowGen
+                control?.openNotifications()
+                captionAction("Clearing notifications…")
+                handler.postDelayed({
+                    if (destroyed || gen != controlFlowGen) {
+                        return@postDelayed
+                    }
+                    val c = XsAccessibilityService.instance
+                    val ok = c?.clickText("clear all") != null ||
+                        c?.clickText("clear") != null ||
+                        c?.clickDescription("clear all") == true
+                    say(if (ok) "Notifications cleared, Isaac."
+                        else "Shade open, Isaac — tap Clear all.")
+                    captionAction(
+                        if (ok) "Notifications cleared."
+                        else "Tap Clear all in the shade.")
+                    backToIdle(7000)
+                }, 1200)
+            }
+            Agent.Direct.SplitScreen -> {
+                if (needControl()) return
+                val ok = control?.toggleSplitScreen() == true
+                if (ok) {
+                    say("Split screen, Isaac. Pick the " +
+                        "second app.")
+                    captionAction("Split screen on.")
+                } else {
+                    control?.pressRecents()
+                    say("Recent apps open, Isaac. Long-press " +
+                        "an app card and tap Split screen.")
+                    captionAction(
+                        "Recents — long-press app → Split screen.")
+                }
+                backToIdle(8000)
+            }
+        }
+    }
+
+    private fun handleToggle(direct: Agent.Direct.Toggle) {
+        val (action, label) = when (direct.what) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS to "Wi-Fi"
+            "bluetooth" ->
+                Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth"
+            "airplane mode" ->
+                Settings.ACTION_AIRPLANE_MODE_SETTINGS to
+                    "Airplane mode"
+            "do not disturb" ->
+                Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS to
+                    "Do not disturb"
+            else -> Settings.ACTION_DISPLAY_SETTINGS to "Auto rotate"
+        }
+        val openSettings = {
+            try {
+                startActivity(Intent(action).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK))
+                captionAction("$label settings open.")
+                say("$label settings open, Isaac." +
+                    if (direct.on != null) {
+                        " Tap the switch to turn it " +
+                            if (direct.on) "on." else "off."
+                    } else " Tap the switch.")
+            } catch (_: Exception) {
+                say("I could not open $label settings, Isaac.")
+            }
+            backToIdle(8000)
+        }
+        // Changing a radio/DND is consequential: confirm first
+        // when he named on/off; plain open needs no confirm.
+        if (direct.on != null) {
+            askConfirm(
+                "open $label settings to turn it " +
+                    if (direct.on) "on" else "off"
+            ) { openSettings() }
+        } else {
+            openSettings()
+        }
+    }
+
+    /** Free no-key exchange rate (open.er-api.com). */
+    private fun fetchRate(from: String, to: String): Double? {
+        if (from == to) return 1.0
+        return try {
+            val url = java.net.URL(
+                "https://open.er-api.com/v6/latest/$from")
+            val conn = url.openConnection()
+                as java.net.HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = 10000
+            val text = conn.inputStream.bufferedReader()
+                .use { it.readText() }
+            conn.disconnect()
+            org.json.JSONObject(text)
+                .optJSONObject("rates")?.optDouble(to)
+                ?.takeIf { !it.isNaN() && it > 0 }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Generic agent: unknown command -> Gemini plan -> execute
+     * step by step. Captions each step, confirms dangerous
+     * taps, "stop" cancels (controlFlowGen), max steps capped
+     * in Agent.parsePlan, honest fail per step.
+     */
+    private fun runAgentFallback(goal: String) {
+        val key = Prefs.geminiKey(this)
+        if (key.isBlank()) {
+            say("I heard \"$goal\", Isaac, but I need your " +
+                "free Gemini key to plan that. Paste it in " +
+                "xs settings, or say it as open, tap, timer, " +
+                "weather.")
+            backToIdle(9000)
+            return
+        }
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        showCaption(
+            "Heard: “$lastHeardText” → planning: “$goal”…", 8000)
+        val screen = XsAccessibilityService.instance
+            ?.readScreenTexts(30).orEmpty()
+            .map { Eyes.maskSecrets(it) }
+        Thread {
+            val steps = GeminiClient.planSteps(key, goal, screen)
+            handler.post {
+                thinking = false
+                if (destroyed) return@post
+                if (steps.isEmpty()) {
+                    say("I heard \"$goal\", Isaac, but I could " +
+                        "not plan that. Say it another way — " +
+                        "like open, tap, search or timer.")
+                    backToIdle(9000)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return@post
+                }
+                val gen = ++controlFlowGen
+                captionAction(
+                    "Plan: " + steps.joinToString(" → ") {
+                        it.tool + if (it.arg.isNotBlank())
+                            " ${it.arg}" else ""
+                    })
+                executeAgentStep(steps, 0, gen, goal)
+            }
+        }.start()
+    }
+
+    private fun executeAgentStep(
+        steps: List<Agent.Step>, index: Int, gen: Int, goal: String
+    ) {
+        if (destroyed || gen != controlFlowGen) return
+        if (index >= steps.size) {
+            setPose(R.drawable.pose_happy)
+            say("Done, Isaac.")
+            captionAction("Done: $goal")
+            recordHistory(goal, "Agent completed plan.")
+            backToIdle(7000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        val step = steps[index]
+        val label = "Step ${index + 1}/${steps.size}: " +
+            step.tool.replace("_", " ") +
+            if (step.arg.isNotBlank()) " ${step.arg}" else ""
+        showCaption("Heard: “$lastHeardText” → $label", 9000)
+        if (Agent.stepIsDangerous(step)) {
+            askConfirm("tap \"${step.arg}\"") {
+                if (gen == controlFlowGen) {
+                    doAgentStep(step, steps, index, gen, goal)
+                }
+            }
+            return
+        }
+        doAgentStep(step, steps, index, gen, goal)
+    }
+
+    private fun doAgentStep(
+        step: Agent.Step, steps: List<Agent.Step>,
+        index: Int, gen: Int, goal: String
+    ) {
+        val control = XsAccessibilityService.instance
+        var ok = true
+        var waitMs = 1400L
+        when (step.tool) {
+            "open_app" -> {
+                ok = AppCommands.openApp(this, step.arg) != null
+                waitMs = 2200L
+            }
+            "close_app" -> {
+                if (control == null) {
+                    ok = false
+                } else {
+                    handleCloseApp(
+                        PhoneControl.Command.CloseApp(
+                            step.arg, force = false), control)
+                    // Close flow speaks for itself; end plan.
+                    return
+                }
+            }
+            "tap" -> {
+                ok = control?.clickText(step.arg) != null ||
+                    control?.clickDescription(step.arg) == true
+            }
+            "type" -> {
+                ok = control?.typeText(step.arg) == "ok"
+            }
+            "scroll_down" -> ok = control?.scroll(true) == true
+            "scroll_up" -> ok = control?.scroll(false) == true
+            "back" -> ok = control?.pressBack() == true
+            "home" -> ok = control?.pressHome() == true
+            "recents" -> ok = control?.pressRecents() == true
+            "search" -> {
+                AppCommands.webSearch(this, step.arg)
+                waitMs = 2000L
+            }
+            "wait" -> waitMs = 2000L
+            "read_screen" -> {
+                val texts = control?.readScreenTexts().orEmpty()
+                if (texts.isNotEmpty()) {
+                    say("On screen: " +
+                        texts.take(10).joinToString(". "))
+                    waitMs = 4000L
+                } else ok = false
+            }
+            "say" -> {
+                say(step.arg)
+                waitMs = 3000L
+            }
+            else -> ok = false
+        }
+        if (!ok) {
+            setPose(R.drawable.pose_angry)
+            say("I got stuck at step ${index + 1}, Isaac: " +
+                "${step.tool.replace("_", " ")} ${step.arg}. " +
+                "I stopped there — nothing else was done.")
+            captionAction(
+                "Agent stopped at step ${index + 1}: " +
+                    "${step.tool} ${step.arg} failed.")
+            backToIdle(9000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        handler.postDelayed({
+            executeAgentStep(steps, index + 1, gen, goal)
+        }, waitMs)
     }
 
     private fun captionAction(text: String) {
@@ -3812,8 +4637,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val heardRecent = lastHeardText.isNotBlank() &&
             SystemClock.elapsedRealtime() - lastHeardAt < 20000L &&
             !text.startsWith("Heard:")
+        val understoodDiffers = lastUnderstoodText.isNotBlank() &&
+            Comprehension.clean(lastHeardText) != lastUnderstoodText
         showCaption(
-            if (heardRecent) "Heard: “$lastHeardText”\n$text" else text,
+            if (heardRecent && understoodDiffers) {
+                "Heard: “$lastHeardText” → understood: " +
+                    "“$lastUnderstoodText”\n$text"
+            } else if (heardRecent) {
+                "Heard: “$lastHeardText”\n$text"
+            } else text,
             8000)
         speaking = true
         speakingSince = SystemClock.elapsedRealtime()
@@ -4097,10 +4929,43 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * instantly and never heard anything, while tap-to-talk (online)
      * worked — exactly Isaac's "only hears me if I tap him".
      */
+    private val autoLangTags =
+        listOf("en-US", "en-GB", "ar-MA", "fr-FR")
+
+    private fun currentListenTag(): String {
+        val lang = Prefs.listenLanguage(this)
+        return if (lang == Prefs.ListenLanguage.AUTO) {
+            autoLangTags[autoLangIndex % autoLangTags.size]
+        } else lang.tag
+    }
+
+    /** AUTO only: speech was heard but nothing matched, so try
+     *  the next language next session. Silent cycles (low RMS)
+     *  never rotate — always-hear must stay stable. */
+    private fun rotateListenLanguageIfAuto(reason: String) {
+        if (Prefs.listenLanguage(this) != Prefs.ListenLanguage.AUTO) return
+        autoLangIndex = (autoLangIndex + 1) % autoLangTags.size
+        showCaption(
+            "Trying listening in ${autoLangTags[autoLangIndex]} " +
+                "($reason). Say listen in english to pin it.", 4000)
+    }
+
     private fun listenIntent(wake: Boolean = false): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            // Isaac's accent: language from settings / voice
+            // ("listen in arabic"), AUTO rotates on failure.
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentListenTag())
+            if (Prefs.listenLanguage(this@OverlayService) ==
+                Prefs.ListenLanguage.AUTO
+            ) {
+                putExtra(
+                    "android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES",
+                    autoLangTags.filter { it != currentListenTag() }
+                        .toTypedArray()
+                )
+            }
+            sessionMaxRms = -10f
             // Partial ON even for wake: catch "xs" early instead of
             // waiting for the recognizer to finish the whole phrase.
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -4441,6 +5306,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 return
             }
             if (listeningForCommand) {
+                // Heard speech but no match in this language:
+                // AUTO tries the next language next time.
+                if (sessionMaxRms > 3f) {
+                    rotateListenLanguageIfAuto("no match")
+                }
                 val wasTest = testHearingPending
                 testHearingPending = false
                 listeningForCommand = false
@@ -4457,6 +5327,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    // Speech heard but unmatched (accent/language):
+                    // AUTO rotates language. Silence never does.
+                    if (sessionMaxRms > 3f) {
+                        rotateListenLanguageIfAuto("no match")
+                    }
                     // Normal silent cycle, not a failure: restart fast,
                     // reset backoff. (Doubling backoff here was what
                     // stretched gaps to 15s of deafness.)
@@ -4476,6 +5351,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         try { recognizer?.destroy() } catch (_: Exception) {}
                         recognizer = null
                     }
+                    if (error ==
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        error ==
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                    ) {
+                        rotateListenLanguageIfAuto("language missing")
+                    }
                     scheduleWakeAfterFailure()
                 }
             }
@@ -4487,6 +5369,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {
+            if (rmsdB > sessionMaxRms) sessionMaxRms = rmsdB
             // Wake-x mode: stay visually quiet until "x" is heard.
             // Always-hear shows the waveform so Isaac sees he hears.
             if (!listeningForCommand && !alwaysHear()) return
@@ -4576,7 +5459,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "weather", "timer", "remind", "alarm", "battery", "time",
             "stop", "forget", "calculate", "tap", "click", "type",
             "write", "scroll", "send", "saying", "back", "home",
-            "recents", "screen", "reply", "ignore", "snooze")
+            "recents", "screen", "reply", "ignore", "snooze",
+            "close", "briefing", "prayer", "flashlight",
+            "translate", "german", "madrid", "listen", "accent")
         return alts.maxByOrNull { alt ->
             val lower = alt.lowercase(Locale.US)
             var score = 0
@@ -4794,6 +5679,25 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         if (commandAlts.isEmpty()) {
             scheduleWake(WAKE_RESTART_MS); return
+        }
+
+        // Accent training repeat: learn it raw, never route it
+        // as a command (saying "open whatsapp" in training must
+        // not open WhatsApp). Stop/cancel ends training.
+        if (accentTrainTargets.isNotEmpty()) {
+            listeningForCommand = false
+            if (Comprehension.clean(heard) in setOf(
+                    "stop", "cancel", "stop training", "enough"
+                )
+            ) {
+                accentTrainTargets = emptyList()
+                say("Accent training stopped, Isaac. " +
+                    "What I learned stays saved.")
+                scheduleWake(WAKE_RESTART_MS)
+                return
+            }
+            handleAccentTrainRepeat(commandAlts[0])
+            return
         }
 
         val wasTap = listeningForCommand

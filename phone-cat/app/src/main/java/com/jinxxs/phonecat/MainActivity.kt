@@ -774,6 +774,144 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         root.addView(replyGroup)
 
+        root.addView(label(
+            "Hearing — your accent + language", 16f, Color.WHITE))
+        root.addView(label(
+            "xs learns YOUR accent: every correction " +
+            "(\"did you mean…? yes\", \"no, open X\", " +
+            "\"no I said X\") and every fuzzy command that " +
+            "works is saved on this phone as heard → meant, " +
+            "stronger each repeat. Say \"train my accent\" " +
+            "and repeat 10 commands after him; \"accent " +
+            "progress\" reports phrases learned + training " +
+            "score. Secrets are never stored. Caption always " +
+            "shows Heard → understood.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val accentStatusView = label("", 13f, Color.rgb(190, 215, 255))
+        fun refreshAccentStatus() {
+            val (count, sessions, best, last) =
+                Comprehension.accentStats(this@MainActivity)
+            accentStatusView.text =
+                "Accent memory: $count learned phrases · " +
+                "training sessions $sessions · best $best% · " +
+                "last $last% · listening: " +
+                Prefs.listenLanguage(this@MainActivity).label
+        }
+        refreshAccentStatus()
+        root.addView(accentStatusView)
+        root.addView(button("View accent memory") {
+            val entries = Comprehension.accentEntries(this)
+            accentStatusView.text = if (entries.isEmpty()) {
+                "No accent phrases yet. Say: train my accent."
+            } else {
+                entries.take(30).joinToString("\n") {
+                    "• \"${it.first}\" → \"${it.second}\" (x${it.third})"
+                } + if (entries.size > 30)
+                    "\n…plus ${entries.size - 30} more." else ""
+            }
+        })
+        root.addView(button("Clear accent memory") {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Clear accent memory?")
+                .setMessage(
+                    "Deletes every heard → meant phrase xs " +
+                        "learned from your accent. Training " +
+                        "scores stay. He will re-learn as you talk."
+                )
+                .setPositiveButton("Clear") { _, _ ->
+                    Comprehension.clearAccentMemory(this)
+                    refreshAccentStatus()
+                    toast("Accent memory cleared.")
+                }
+                .setNegativeButton("Keep", null)
+                .show()
+        })
+        root.addView(label(
+            "Listening language — or say \"listen in " +
+            "arabic / french / english\". Auto starts English " +
+            "(US) and rotates English (UK) → Arabic (Morocco) " +
+            "→ French only when he clearly heard speech but " +
+            "matched nothing; silence never rotates it.",
+            13f, Color.GRAY
+        ))
+        val langGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        val currentLang = Prefs.listenLanguage(this)
+        for (lang in Prefs.ListenLanguage.values()) {
+            langGroup.addView(RadioButton(this).apply {
+                text = lang.label
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = lang == currentLang
+                setOnClickListener {
+                    Prefs.setListenLanguage(this@MainActivity, lang)
+                    refreshAccentStatus()
+                    toast("Listening: ${lang.label} (next listen).")
+                }
+            })
+        }
+        root.addView(langGroup)
+        root.addView(label(
+            "Do anything — agent mode", 16f, Color.WHITE))
+        root.addView(label(
+            "Unknown commands are planned by Gemini into " +
+            "steps (open app, tap, type, scroll, search…) " +
+            "and executed one by one, each captioned. " +
+            "Dangerous steps — send, delete, pay, install, " +
+            "uninstall, allow — always ask your spoken yes. " +
+            "\"Stop\" cancels anytime. Needs phone control " +
+            "on + your Gemini key. Say \"what can you do\" " +
+            "for the command list.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        root.addView(CheckBox(this).apply {
+            text = "Agent mode — plan and do unknown commands"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.agentOn(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.setAgentOn(this@MainActivity, checked)
+                toast(if (checked) "Agent mode on."
+                    else "Agent mode off.")
+            }
+        })
+
+        root.addView(label("Answer speed", 16f, Color.WHITE))
+        root.addView(label(
+            "Fast (default in command mode): shortest prompt, " +
+            "fastest Gemini model first, short answers — he " +
+            "starts talking sooner, and says a quick \"hmm…\" " +
+            "after about a second if the brain is slow. Smart: " +
+            "full bro brain, best model first, slower. " +
+            "\"Let's talk\" free talk always stays human.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val speedGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        val currentSpeed = Prefs.brainSpeed(this)
+        for ((speed, text) in listOf(
+            Prefs.BrainSpeed.FAST to
+                "Fast answers (default) — command mode, quick replies.",
+            Prefs.BrainSpeed.SMART to
+                "Smart answers — full brain, best model first."
+        )) {
+            speedGroup.addView(RadioButton(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = speed == currentSpeed
+                setOnClickListener {
+                    Prefs.setBrainSpeed(this@MainActivity, speed)
+                    toast(
+                        if (speed == Prefs.BrainSpeed.FAST)
+                            "Fast answers on."
+                        else "Smart answers on."
+                    )
+                }
+            })
+        }
+        root.addView(speedGroup)
+
         root.addView(label("3) His voice", 16f, Color.WHITE))
         val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val voiceModeOptions = listOf(

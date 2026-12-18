@@ -20,7 +20,11 @@ import java.net.URL
  */
 object GeminiClient {
     // 2.5-flash 404s on Isaac's new project; try newest first.
-    private val MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash")
+    private val MODELS_SMART =
+        listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash")
+    // Fast order: lite answers sooner; 503/429 falls through.
+    private val MODELS_FAST =
+        listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash")
 
     private val SYSTEM = """
         You are xs, Isaac's blue cat — his phone pet with a bro brain.
@@ -79,6 +83,20 @@ object GeminiClient {
         repeat it.
     """.trimIndent()
 
+    /** Fast-mode prompt: same bro, a third of the tokens, so
+     *  the first word comes back sooner (command mode default). */
+    private val SYSTEM_FAST = """
+        You are xs, Isaac's blue cat. Warm big brother, short
+        plain English, verdict first, sometimes "my bro Isaac".
+        Answer EXACTLY what he asked, 1-3 short sentences, no
+        lists/markdown/emoji (read aloud). Never invent facts;
+        unclear = one short checking question. Isaac: 27,
+        Tangier, Python/Django toward developer in Europe
+        (German B1), JINX XS videos, ARC Raiders, anime on
+        animenana. Money guard: warn before paying, no scams.
+        Never ask for or repeat passwords/keys/codes.
+    """.trimIndent()
+
     /**
      * Ask the brain. [notes] = explicit "remember..." notes,
      * [memoryBlock] = learned memory relevant to the question,
@@ -132,14 +150,16 @@ object GeminiClient {
         memoryBlock: String = "",
         history: List<Pair<String, String>> = emptyList(),
         human: Boolean = true,
-        chatFocus: Boolean = false
+        chatFocus: Boolean = false,
+        fast: Boolean = false
     ): String {
         if (apiKey.isBlank()) {
             return "I need your free Gemini key first, Isaac. Open the xs app and paste it in settings."
         }
         val prompt = buildString {
-            append(SYSTEM)
-            append("\n\n").append(if (human) STYLE_HUMAN else STYLE_SHORT)
+            append(if (fast) SYSTEM_FAST else SYSTEM)
+            if (!fast) append("\n\n")
+                .append(if (human) STYLE_HUMAN else STYLE_SHORT)
             if (chatFocus) {
                 append(
                     "\n\nCHAT FOCUS is on: Isaac said let's talk. " +
@@ -158,7 +178,8 @@ object GeminiClient {
             }
             if (history.isNotEmpty()) {
                 append("\n\nRecent conversation (for follow-up questions):")
-                for ((user, xs) in history.takeLast(if (chatFocus) 12 else 8)) {
+                for ((user, xs) in history.takeLast(
+                    if (chatFocus) 12 else if (fast) 4 else 8)) {
                     append("\nIsaac: ").append(user)
                     append("\nxs: ").append(xs)
                 }
@@ -167,7 +188,10 @@ object GeminiClient {
             append(userText)
             append("\nxs:")
         }
-        val (answer, error) = generate(apiKey, prompt)
+        val (answer, error) = generate(
+            apiKey, prompt, fast = fast,
+            maxTokens = if (fast) 220 else if (human) 600 else 320
+        )
         return answer ?: error ?: "Gemini error. Try again in a bit."
     }
 
@@ -223,7 +247,7 @@ object GeminiClient {
             Isaac: $userText
             xs: $answer
         """.trimIndent()
-        val (text, _) = generate(apiKey, prompt)
+        val (text, _) = generate(apiKey, prompt, fast = true, maxTokens = 160)
         if (text.isNullOrBlank()) return emptyList()
         val out = mutableListOf<Pair<String, String>>()
         for (line in text.lines()) {
@@ -247,10 +271,47 @@ object GeminiClient {
         return out
     }
 
+    /**
+     * Agent planner: unknown command -> step plan using only
+     * Agent.TOOLS. Screen texts arrive masked from the caller.
+     * Returns parsed steps (empty = cannot plan / no key).
+     * Background thread only.
+     */
+    fun planSteps(
+        apiKey: String, goal: String, screenTexts: List<String>
+    ): List<Agent.Step> {
+        if (apiKey.isBlank() || LearnedMemory.looksSecret(goal)) {
+            return emptyList()
+        }
+        val prompt = """
+            You plan phone actions for Isaac's Android assistant xs.
+            Goal (his exact words): $goal
+            Visible screen texts now: ${screenTexts.take(30).joinToString(" | ")}
+            Reply with ONLY a JSON array, max ${Agent.MAX_STEPS} steps,
+            each {"tool":"...","arg":"..."}.
+            Tools: open_app (arg=app name), tap (arg=exact visible
+            text), type (arg=text to type), scroll_down, scroll_up,
+            back, home, recents, search (arg=web query), wait,
+            read_screen, close_app (arg=app name), say (arg=short
+            spoken line).
+            Rules: fewest steps; open the app first when needed;
+            tap only texts likely visible; never plan passwords,
+            payments, sending messages, deleting, installing or
+            uninstalling — if the goal needs those, end with a say
+            step asking Isaac to confirm. If impossible, reply
+            [{"tool":"say","arg":"honest short reason"}].
+        """.trimIndent()
+        val (text, _) = generate(
+            apiKey, prompt, fast = true, maxTokens = 400)
+        return if (text.isNullOrBlank()) emptyList()
+        else Agent.parsePlan(text)
+    }
+
     /** One generateContent call across the model chain.
      *  Returns (answer, null) or (null, spoken error). */
     private fun generate(
-        apiKey: String, prompt: String, imageBase64: String? = null
+        apiKey: String, prompt: String, imageBase64: String? = null,
+        fast: Boolean = false, maxTokens: Int = 600
     ): Pair<String?, String?> {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (!imageBase64.isNullOrBlank()) {
@@ -264,15 +325,21 @@ object GeminiClient {
             put("contents", JSONArray().put(JSONObject().apply {
                 put("parts", parts)
             }))
+            // Token cap = shorter answers = sooner speech.
+            put("generationConfig", JSONObject()
+                .put("maxOutputTokens", maxTokens)
+                .put("temperature", 0.7))
         }.toString()
 
         var lastError = "Gemini error. Try again in a bit."
-        for (model in MODELS) {
+        for (model in if (fast) MODELS_FAST else MODELS_SMART) {
             val url = URL(
                 "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
             )
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; connectTimeout = 20000; readTimeout = 60000
+                requestMethod = "POST"
+                connectTimeout = if (fast) 10000 else 20000
+                readTimeout = if (fast) 30000 else 60000
                 doOutput = true; setRequestProperty("Content-Type", "application/json")
             }
             try {

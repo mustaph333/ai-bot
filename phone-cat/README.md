@@ -113,8 +113,54 @@ long-press for settings.
   is garbled, he asks **"I heard X — did you mean Y? Say yes or
   no"** or "say it again" instead of guessing. A command-looking
   phrase is never answered with chat. Caption always shows
-  **Heard: "…"** then the action/answer (plus "understood: …"
-  when the dictionary changed it).
+  **Heard: "…" → understood: "…"** then the action/answer.
+- **Accent learning — he masters YOUR accent:** every
+  correction ("did you mean…? yes", "no, open X",
+  "no I said X"), every training repeat and every fuzzy
+  command that works is stored on the phone as
+  heard → meant with a count, applied before routing and
+  stronger each repeat. Say **"train my accent"**: he
+  prompts 10 common commands one by one, you repeat, he
+  learns recognizer-output vs target and scores you %.
+  **"accent progress"** reports phrases learned + best/last
+  training score. Settings → **Hearing** shows the count,
+  **View accent memory** lists heard → meant (xN),
+  **Clear accent memory** wipes it. Secrets never stored.
+  Mishearing dictionary covers Moroccan-accent English
+  (obin/oppin → open, wether → weather, watsap → WhatsApp,
+  taimer, brefing, clothes/claus instagram → close…),
+  edit-distance fuzzy matching fixes near-miss command
+  verbs/apps (unique match only — ambiguous = he asks),
+  and basic Darija/Arabic commands work: "aftah whatsapp",
+  "chno l jaw" (weather), "sedd instagram" (close),
+  "افتح واتساب", "شنو الجو", "ذكرني".
+- **Listening language:** settings → Hearing, or say
+  **"listen in arabic / french / english"**. Auto (default)
+  starts English (US) and rotates English (UK) → Arabic
+  (Morocco) → French only when a session clearly heard
+  speech but matched nothing — silent cycles never rotate,
+  so always-hear stays stable. English (UK), Arabic and
+  French can be pinned.
+- **Fast answers (default in command mode):** shortest
+  brain prompt, fastest model first (gemini-3.5-flash-lite,
+  busy/503 falls through to 3.8-flash), low token cap,
+  filler "hmm…" after ~1.2s, weather cached 30 minutes,
+  local commands instant, TTS speaks sentence-by-sentence
+  with next-sentence prefetch. Settings → **Answer speed**
+  can switch to Smart (full brain, best model first).
+  "Let's talk" free talk always stays human.
+- **Do anything — agent mode:** an unknown command is no
+  longer "I don't know": Gemini plans max 8 steps using
+  only open app / tap text / type / scroll / back / home /
+  recents / search / wait / read screen / close app / say,
+  and xs executes them one by one through phone control,
+  captioning each step. Dangerous taps (send/delete/pay/
+  install/uninstall/allow) always ask your spoken **yes**
+  first, **"stop"** cancels anytime, and a failed step
+  stops honestly saying where. Needs phone control on +
+  Gemini key; switch in settings → **Do anything**.
+  Screen texts sent to the planner are masked (codes
+  hidden), passwords never planned or typed.
 - **Proactive, light:** morning first unlock (5:00–12:00) he greets
   once a day with Tangier weather + today's reminders + anime drop
   (Black Clover Sat 16:30, Tokyo Revengers Fri 19:30) + your usual
@@ -276,12 +322,33 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `sos` | **Emergency:** asks your yes, then opens the dialer with your saved SOS number (settings → Jarvis wave 2) — you tap call; he never auto-calls. Morocco: 19 police, 15 ambulance. |
 | `what should I wear` | **Outfit weather:** Tangier temperature/rain/wind turned into jacket-or-t-shirt advice. |
 | `suggestion` | One proactive idea from reminders/shopping/birthdays/spending/mood/German. He also offers one by himself each morning and evening (switch in settings). |
+| `close Instagram` / `close this app` | Closes it from the screen (back, then home). Honest: it may still run in background — he says so, never claims force-closed. Mishearings `clothes/claus instagram` work. |
+| `force close TikTok` | Asks your **yes**, then app settings → Force stop → OK. If the button is not found he opens recents and guides the swipe. |
+| `train my accent` / `accent progress` | **Accent training:** repeat 10 commands after him; he learns your accent per phrase and scores %. Progress = phrases learned + best/last score. |
+| `listen in arabic` / `french` / `english` | Switch recognizer language by voice (Auto rotates on failure — see Hearing above). |
+| `what can you do` | Command categories spoken + captioned. |
+| `lock screen` / `screenshot` | Phone-control global actions (Android 9+). |
+| `volume up/down/mute` | Media volume with on-screen slider. |
+| `wifi on` / `bluetooth off` / `airplane mode` / `do not disturb` / `auto rotate` | Opens that settings page; on/off asks your **yes** first, then you tap the switch (Android does not let apps flip these directly). |
+| `copy` / `paste` / `select all` / `share` | Clipboard in the focused text box (password fields refused); share opens the share sheet. |
+| `directions to <place>` | Maps directions intent. |
+| `100 dollars in dirham` | Live currency conversion (free rate API, no key). |
+| `define <word>` / `spell <word>` | Simple meaning + example (Gemini) / letters spelled out locally. |
+| `add event <title>` | Calendar insert screen, title filled — you set time and save. |
+| `email <name> about <subject>` | Email draft intent — you write and send yourself. |
+| `record note <text>` | Saves a note on the phone (`my notes` reads back). |
+| `play <song>` | YouTube search for the song — tap to play. |
+| `set wallpaper` | Wallpaper picker guidance/chooser. |
+| `uninstall <app>` | Asks your **yes**, then Android's uninstall screen — you tap OK last. Never uninstalls xs. |
+| `clear notifications` | Opens shade, taps Clear all if found. |
+| `split screen` | Split-screen toggle, or recents guidance to long-press an app card. |
+| *(any other command)* | **Agent mode:** Gemini plans ≤8 tool steps, xs executes + captions each, dangerous steps ask your yes, `stop` cancels, honest fail. |
 | `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
 | `command mode` | Back to command-first behaviour. |
 | `stop` | Cuts him off mid-speech; also cancels phone-control confirmations/flows. |
 | `go to sleep` | Sleep pose + listening paused 5 minutes (tap wakes sooner). |
 
-Anything else you say goes to his Gemini brain as chat — in **Human** reply style by default (natural conversation, see Free talk above); switch to **Short** in settings for quick answers.
+Anything else you say: command-looking phrases go to **agent mode** (planned + executed, above); true questions/chat go to his Gemini brain — **Fast** short answers by default in command mode, **Human** free-talk in chat focus (settings → Answer speed / Free talk).
 
 ## Get the APK (no PC needed)
 The APK is built by GitHub Actions, free:

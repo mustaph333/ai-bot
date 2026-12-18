@@ -26,6 +26,9 @@ object PhoneControl {
         /** Tap the send button of the current chat/app (confirm first). */
         object SendCurrent : Command()
         object TurnOnControl : Command()
+        /** Close an app. [app] empty = the foreground app.
+         *  [force] = force-stop via app settings (confirm yes). */
+        data class CloseApp(val app: String, val force: Boolean) : Command()
     }
 
     // Taps that must never happen without Isaac's spoken yes.
@@ -97,6 +100,27 @@ object PhoneControl {
                 "read this screen", "read my screen"
             ) || t.startsWith("read the screen")
         ) return Command.ReadScreen
+
+        // Close app: "close instagram", "force close tiktok",
+        // "close this app". Mishearings clothes/claus are fixed
+        // in Comprehension.normalize before this runs. Excluded:
+        // stop talking/learning/translating/interview/cooking/
+        // ringing/notifications are other features, not apps.
+        Regex(
+            """^(force )?(?:close|exit|quit|kill|stop) (?:the )?(.+?)(?: app)?$"""
+        ).find(t)?.let { m ->
+            val app = m.groupValues[2].trim()
+            val excluded = setOf(
+                "talking", "learning", "translating", "interview",
+                "cooking", "ringing", "notifications", "it now",
+                "focus", "game mode", "music", "song"
+            )
+            if (app !in excluded && app.isNotBlank()) {
+                val name = if (app in setOf("this", "it", "this app")) ""
+                    else AppCommands.normalizeAppName(app)
+                return Command.CloseApp(name, m.groupValues[1].isNotBlank())
+            }
+        }
 
         // Navigation.
         if (t in setOf("back", "go back", "press back")) return Command.Back

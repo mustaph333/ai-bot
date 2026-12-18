@@ -395,7 +395,16 @@ object LocalAbilities {
      * [tomorrow] = tomorrow's outlook instead of now/today.
      * Returns null on any failure — caller says so honestly.
      */
+    // 30-minute in-memory weather cache: repeat asks answer
+    // instantly instead of a fresh network round trip.
+    private val weatherCache = mutableMapOf<Boolean, Pair<Long, String>>()
+
     fun weather(tomorrow: Boolean): String? {
+        weatherCache[tomorrow]?.let { (at, text) ->
+            if (System.currentTimeMillis() - at < 30 * 60 * 1000L) {
+                return text
+            }
+        }
         val url = URL(
             "https://api.open-meteo.com/v1/forecast" +
                 "?latitude=35.7595&longitude=-5.8340" +
@@ -423,7 +432,7 @@ object LocalAbilities {
             val dayCode = daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1
             if (max == null || max.isNaN() || min == null || min.isNaN()) return null
             val rainText = if (rain >= 0) " Rain chance $rain percent." else ""
-            return if (tomorrow) {
+            val result = if (tomorrow) {
                 "Tomorrow in Tangier: ${weatherWords(dayCode)}, " +
                     "${min.roundToInt()} to ${max.roundToInt()} degrees.$rainText"
             } else {
@@ -442,6 +451,9 @@ object LocalAbilities {
                 "$nowText Today ${min.roundToInt()} to " +
                     "${max.roundToInt()} degrees.$rainText$windText"
             }
+            weatherCache[tomorrow] =
+                System.currentTimeMillis() to result
+            return result
         } catch (_: Exception) {
             return null
         } finally {

@@ -298,6 +298,11 @@ class XsAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Package of the app currently in front, or null. */
+    fun foregroundPackage(): String? =
+        try { rootInActiveWindow?.packageName?.toString() }
+        catch (_: Exception) { null }
+
     fun pressBack(): Boolean =
         performGlobalAction(GLOBAL_ACTION_BACK)
 
@@ -306,6 +311,56 @@ class XsAccessibilityService : AccessibilityService() {
 
     fun pressRecents(): Boolean =
         performGlobalAction(GLOBAL_ACTION_RECENTS)
+
+    /** Lock the screen (Android 9+ global action). */
+    fun lockScreen(): Boolean =
+        if (Build.VERSION.SDK_INT >= 28) {
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        } else false
+
+    /** System screenshot (Android 9+ global action). */
+    fun systemScreenshot(): Boolean =
+        if (Build.VERSION.SDK_INT >= 28) {
+            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+        } else false
+
+    /** Open the notification shade (for clear-all). */
+    fun openNotifications(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+
+    /** Split-screen / multi-window toggle (Android 7+). */
+    fun toggleSplitScreen(): Boolean =
+        if (Build.VERSION.SDK_INT >= 24) {
+            performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+        } else false
+
+    /** Clipboard action on the focused field:
+     *  copy / paste / select_all. Password fields refused. */
+    fun clipboardAction(action: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: firstEditable(root) ?: return false
+        if (focused.isPassword) return false
+        val code = when (action) {
+            "copy" -> AccessibilityNodeInfo.ACTION_COPY
+            "paste" -> AccessibilityNodeInfo.ACTION_PASTE
+            "select_all" -> {
+                val args = Bundle().apply {
+                    putInt(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_END_INT,
+                        focused.text?.length ?: 0)
+                }
+                return focused.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+            }
+            else -> return false
+        }
+        return focused.performAction(code)
+    }
 
     companion object {
         @Volatile

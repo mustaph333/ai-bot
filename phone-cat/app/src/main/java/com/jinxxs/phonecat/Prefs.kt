@@ -407,6 +407,56 @@ object Prefs {
         prefs(ctx).edit()
             .putString("sos_number", number.trim()).apply()
 
+    // ---- hearing language + brain speed (accent fix 2026-12-18) ----
+    /** Which language the recognizer listens in. AUTO (default):
+     *  starts English (US) and rotates English (UK) -> Arabic
+     *  (Morocco) -> French only when a session clearly heard
+     *  speech but matched nothing, or the language is missing —
+     *  silent cycles never rotate, so always-hear stays stable.
+     *  Voice: "listen in arabic/french/english". */
+    enum class ListenLanguage(val tag: String, val label: String) {
+        AUTO("en-US", "Auto (English, then UK/Arabic/French on failure)"),
+        EN_US("en-US", "English (US)"),
+        EN_UK("en-GB", "English (UK)"),
+        ARABIC("ar-MA", "Arabic (Morocco)"),
+        FRENCH("fr-FR", "French")
+    }
+
+    fun listenLanguage(ctx: Context): ListenLanguage {
+        val saved = prefs(ctx).getString("listen_language", null)
+            ?: return ListenLanguage.AUTO
+        return try { ListenLanguage.valueOf(saved) }
+        catch (_: Exception) { ListenLanguage.AUTO }
+    }
+
+    fun setListenLanguage(ctx: Context, lang: ListenLanguage) =
+        prefs(ctx).edit().putString("listen_language", lang.name).apply()
+
+    /** Brain speed. FAST (default in command mode): shortest
+     *  prompt, fastest model first (3.5-flash-lite), low token
+     *  cap — answers land sooner. SMART: full bro prompt,
+     *  3.8-flash first. Free talk ("let's talk") always uses
+     *  the human style either way. */
+    enum class BrainSpeed { FAST, SMART }
+
+    fun brainSpeed(ctx: Context): BrainSpeed {
+        val saved = prefs(ctx).getString("brain_speed", null)
+            ?: return BrainSpeed.FAST
+        return try { BrainSpeed.valueOf(saved) }
+        catch (_: Exception) { BrainSpeed.FAST }
+    }
+
+    fun setBrainSpeed(ctx: Context, speed: BrainSpeed) =
+        prefs(ctx).edit().putString("brain_speed", speed.name).apply()
+
+    /** Generic agent fallback: unknown commands are planned
+     *  by Gemini into tool steps and executed via phone
+     *  control, dangerous steps confirmed. Default on. */
+    fun agentOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("agent_on", true)
+    fun setAgentOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("agent_on", on).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

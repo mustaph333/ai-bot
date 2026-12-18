@@ -172,6 +172,25 @@ object AppCommands {
      * Try to open the named app. Returns the display name on success,
      * null if nothing installed matches.
      */
+    /** Resolve a spoken app name to (package, display name)
+     *  without launching — for close/force-stop. Known map
+     *  first (installed check), then fuzzy launcher label. */
+    fun packageForApp(context: Context, rawName: String): Pair<String, String>? {
+        val name = normalizeAppName(rawName)
+        if (name.isBlank()) return null
+        val pm = context.packageManager
+        for (pkg in KNOWN[name].orEmpty()) {
+            try {
+                pm.getPackageInfo(pkg, 0)
+                return pkg to (DISPLAY[name] ?: name)
+            } catch (_: Exception) { /* try next candidate */ }
+        }
+        val info = fuzzyLauncherApp(context, name) ?: return null
+        val pkg = info.activityInfo.packageName
+        val label = info.loadLabel(pm).toString()
+        return pkg to label
+    }
+
     fun openApp(context: Context, rawName: String): String? {
         val name = normalizeAppName(rawName)
         if (name.isEmpty()) return null
