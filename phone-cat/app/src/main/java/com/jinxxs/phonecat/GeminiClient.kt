@@ -33,6 +33,17 @@ object GeminiClient {
         If he is stuck, give the one fix first and ask ONE question, not
         several. If a useful next step is obvious, suggest it in one line.
         Remember his corrections and use what you learned about him.
+        COMPREHENSION RULES (Isaac: "know what i said, not reply
+        randomly"): answer EXACTLY what he asked, nothing else.
+        Never jump to a random topic, never answer a different
+        question than the one below, never lecture unasked. If his
+        words are unclear or could mean two things, ask ONE short
+        question to check instead of guessing. If he gave a command
+        you cannot do, say so plainly and name what you CAN do
+        (open apps, call dialer, search, weather, timer, reminder,
+        battery, time, notes) — never pretend, never chat around it.
+        Use the recent conversation only to resolve follow-ups
+        ("and tomorrow?", "what about him?").
         Spoken replies: English only (his voice has no Arabic), under
         60 words unless he asks for more. No markdown, links or emoji —
         your words are read aloud.
@@ -91,12 +102,13 @@ object GeminiClient {
             }
             if (history.isNotEmpty()) {
                 append("\n\nRecent conversation (for follow-up questions):")
-                for ((user, xs) in history.takeLast(6)) {
+                for ((user, xs) in history.takeLast(8)) {
                     append("\nIsaac: ").append(user)
                     append("\nxs: ").append(xs)
                 }
             }
-            append("\n\nIsaac: ").append(userText)
+            append("\n\nIsaac just said (answer exactly this): ")
+            append(userText)
             append("\nxs:")
         }
         val (answer, error) = generate(apiKey, prompt)

@@ -53,6 +53,25 @@ tap him and talk, tap again to stop, drag to move, long-press for settings.
   save there), calculations ("what is 12 times 8", "15 percent of
   200"), unit conversion ("10 kilometers in miles", "30 celsius in
   fahrenheit"). **"stop" interrupts him mid-speech.**
+
+- **Comprehension (no random replies):** every heard phrase goes
+  through an intent router before the brain — open app, call,
+  search, weather, timer, reminder, alarm, battery, time, date,
+  memory/notes, sleep, stop, greeting, maths — and only true
+  questions/chat reach Gemini (with the heard text + last 8
+  exchanges; prompt orders: answer exactly what was asked, ask
+  one short question if unclear, no random topic jumps).
+  A mishearing dictionary fixes accent/recognizer slips
+  ("whats app" → WhatsApp, "ark readers" → ARC Raiders,
+  "whether" → weather, "remind her" → remind me…), and
+  corrections you confirm ("did you mean…? yes", "no, open X")
+  are learned into it on the phone. Recognition alternatives +
+  confidence scores are checked: if they disagree or the phrase
+  is garbled, he asks **"I heard X — did you mean Y? Say yes or
+  no"** or "say it again" instead of guessing. A command-looking
+  phrase is never answered with chat. Caption always shows
+  **Heard: "…"** then the action/answer (plus "understood: …"
+  when the dictionary changed it).
 - **Proactive, light:** morning first unlock (5:00–12:00) he greets
   once a day with Tangier weather + today's reminders + anime drop
   (Black Clover Sat 16:30, Tokyo Revengers Fri 19:30) + your usual
@@ -146,7 +165,7 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 
 | Say | He does |
 |---|---|
-| `open WhatsApp` | Opens the app. Works for WhatsApp, Instagram, TikTok, YouTube, Telegram, Chrome, Gmail, Maps, Spotify, Facebook, Messenger, Camera, Settings, Play Store, Netflix, Discord, X/Twitter, Snapchat, Gallery/Photos, Clock, Calculator — and any other installed app, matched by its home-screen name. Not installed = he says so. |
+| `open WhatsApp` | Opens the app. Works for WhatsApp, Instagram, TikTok, YouTube, Telegram, Chrome, Gmail, Maps, Spotify, Facebook, Messenger, Camera, Settings, Play Store, Netflix, Discord, X/Twitter, Snapchat, Gallery/Photos, Clock, Calculator — and any other installed app, matched by its home-screen name. Not installed = he says so. App-open commands win over chat: `x open WhatsApp`, `open the WhatsApp app` and mishearings like `open whats app` all open it, and the caption shows what he heard. Questions (`how do I open WhatsApp?`) still go to the brain. |
 | `open anime` | Browser search for animenana. |
 | `call <name or number>` | Opens the **dialer only** (number pre-filled if you said one). He never places the call — you tap call yourself. |
 | `search <thing>` | Web search in the browser. |

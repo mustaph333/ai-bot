@@ -67,13 +67,105 @@ object AppCommands {
         "camera" to "Camera", "settings" to "Settings"
     )
 
+    /** Common recognizer mishearings -> canonical spoken name. */
+    private val MISHEARD: Map<String, String> = mapOf(
+        "whats app" to "whatsapp", "whatsap" to "whatsapp",
+        "what's app" to "whatsapp", "watsapp" to "whatsapp",
+        "you tube" to "youtube", "tik tok" to "tiktok",
+        "insta gram" to "instagram", "face book" to "facebook",
+        "tele gram" to "telegram", "snap chat" to "snapchat",
+        "playstore" to "play store", "google play store" to "play store",
+        "watch app" to "whatsapp", "u tube" to "youtube",
+        "tick tock" to "tiktok", "insta" to "instagram",
+        "messanger" to "messenger", "chrom" to "chrome",
+        "g mail" to "gmail", "spotifi" to "spotify",
+        "netflex" to "netflix"
+    )
+
     /** Clean a spoken app name: "the WhatsApp app please" -> "whatsapp". */
     fun normalizeAppName(raw: String): String {
         var name = raw.lowercase(Locale.US).trim().trim('.', '!', '?')
+            .replace(Regex("\\s+"), " ")
         name = name.removeSuffix(" please").trim()
-        name = name.removePrefix("the ").trim()
-        name = name.removeSuffix(" app").trim()
-        return name
+        name = name.removePrefix("the ").removePrefix("my ").trim()
+        // Mishearings BEFORE stripping " app": "whats app" must
+        // become "whatsapp", not lose its suffix to plain "whats".
+        MISHEARD[name]?.let { return it }
+        name = name.removeSuffix(" application").removeSuffix(" app").trim()
+        return MISHEARD[name] ?: name
+    }
+
+    /**
+     * Parse an app-open COMMAND, returning the app name to open, or
+     * null when the phrase is not one (question / chat / no verb) so
+     * the caller may route it to local abilities or the brain.
+     *
+     * Regression cases (bug 2026-12-18: "open WhatsApp" reached the
+     * Gemini brain, which answered about Python webbrowser):
+     *   "open whatsapp"            -> "whatsapp"
+     *   "x open whatsapp"          -> "whatsapp"   (wake prefix)
+     *   "xs, open whatsapp"        -> "whatsapp"
+     *   "open the whatsapp app"    -> "whatsapp"
+     *   "open whats app"           -> "whatsapp"   (mishearing)
+     *   "open whatsap please"      -> "whatsapp"   (mishearing)
+     *   "please open whatsapp"     -> "whatsapp"
+     *   "can you open whatsapp"    -> "whatsapp"   (polite command)
+     *   "how do i open whatsapp"   -> null         (question -> brain)
+     *   "can i open whatsapp"      -> null         (question -> brain)
+     *   "why open whatsapp"        -> null         (question -> brain)
+     *   "open whatsapp in python"  -> null         (extra context -> brain)
+     *   "what is whatsapp"         -> null         (question -> brain)
+     */
+    fun parseOpenCommand(raw: String): String? {
+        var text = raw.lowercase(Locale.US).trim()
+            .replace(Regex("[.,!?]+"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        if (text.isEmpty()) return null
+
+        // Questions go to the brain, never to the app launcher.
+        // "can you open X" is a polite command, "can i open X" is not.
+        val questionStarts = listOf(
+            "how ", "why ", "what ", "when ", "where ", "who ",
+            "which ", "can i ", "could i ", "is it ", "is there ",
+            "do you ", "does ", "should i ", "tell me how "
+        )
+        if (questionStarts.any { text.startsWith(it) }) return null
+
+        // Optional wake prefix, if it survived earlier stripping.
+        text = text.replace(
+            Regex("^(hey |ok |okay |yes )?(xs|x s|ex es|excess|exes|axis|eggs|iks|ex|x) "),
+            ""
+        ).trim()
+        // Optional correction / polite prefixes.
+        text = text.replace(
+            Regex("^(no|nope|not that|wrong) (i meant |i mean )?"), ""
+        ).trim()
+        text = text.replace(
+            Regex(
+                "^(please |can you |could you |will you |would you |" +
+                    "i want to |i wanna |i need to |let s |lets )"
+            ),
+            ""
+        ).trim()
+        text = text.removeSuffix(" please").trim()
+
+        val match = Regex("^(open|launch|start|run|go to) (.+)$")
+            .find(text) ?: return null
+        val appName = normalizeAppName(match.groupValues[2])
+        if (appName.isEmpty()) return null
+        // A known app followed by extra context ("open whatsapp in
+        // python", "open chrome and search cats") is a question/task
+        // for the brain, not a plain app-open. Unknown names are
+        // allowed up to 3 words so fuzzy home-screen labels still work.
+        val known = appName in KNOWN
+        if (!known) {
+            val knownPrefix = KNOWN.keys
+                .filter { appName.startsWith("$it ") }
+                .maxByOrNull { it.length }
+            if (knownPrefix != null) return null
+            if (appName.split(" ").size > 3) return null
+        }
+        return appName
     }
 
     /**

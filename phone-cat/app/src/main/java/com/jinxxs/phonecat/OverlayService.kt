@@ -108,6 +108,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private val history = mutableListOf<Pair<String, String>>()
     private var lastTopic = ""
     private var lastCommandText = ""
+    // Comprehension: pending "did you mean …?" clarification and
+    // the last heard phrase (caption always shows Heard: "…").
+    private var pendingClarifyHeard = ""
+    private var pendingClarifyCandidate = ""
+    private var pendingClarifyAt = 0L
+    private var lastHeardText = ""
+    private var lastHeardAt = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -590,18 +597,32 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     // ---------- voice commands / chat ----------
     /**
-     * Siri-like routing, local first (no key/quota), brain last:
-     * stop -> corrections/aliases -> memory -> time/date/battery ->
-     * weather -> timers/reminders/alarm -> calc/convert -> apps ->
-     * Gemini bro brain with learned memory + follow-up history.
+     * Siri-like routing, commands first, brain last:
+     * stop -> APP-OPEN (must win over local/brain, even in
+     * always-hear; questions like "how do i open X" are excluded
+     * by AppCommands.parseOpenCommand) -> corrections/aliases ->
+     * memory -> time/date/battery -> weather -> timers/reminders/
+     * alarm -> calc/convert -> Gemini bro brain with learned
+     * memory + follow-up history.
      * Every real exchange feeds learning (local rules + Gemini
      * extraction) when learning is on; secrets are never stored.
      */
-    private fun handleUserText(raw: String) {
+    private fun handleUserText(raw: String, heardOriginal: String = raw) {
         armSleep()
-        var text = raw.trim()
-        var lower = text.lowercase(Locale.US).trim('.', '!', '?')
-        showCaption("“$text”", 3500)
+        // Comprehension: mishearing dictionary first, so he acts
+        // on what Isaac meant, not recognizer noise.
+        var text = Comprehension.normalize(this, raw)
+        var lower = text
+        lastHeardText = heardOriginal.trim()
+        lastHeardAt = SystemClock.elapsedRealtime()
+        // Caption always shows Heard: "…" (and what he understood
+        // when the dictionary changed it) before acting.
+        showCaption(
+            if (Comprehension.clean(heardOriginal) == text) {
+                "Heard: “${heardOriginal.trim()}”"
+            } else {
+                "Heard: “${heardOriginal.trim()}” → understood: “$text”"
+            }, 5000)
 
         // "stop" interrupts speech (also caught mid-speech in onHeard).
         if (lower in STOP_PHRASES) {
@@ -610,6 +631,63 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             setPose(R.drawable.pose_idle)
             showCaption("Stopped.", 2500)
             scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+
+        // ---- app-open commands WIN over everything below ----
+        // "open WhatsApp" / "x open whats app" / "open the whatsapp
+        // app" must open the app, never reach local abilities or
+        // the Gemini brain (bug 2026-12-18: brain answered with a
+        // Python webbrowser explanation). Questions ("how do i
+        // open whatsapp") and extra context ("open whatsapp in
+        // python") parse to null and fall through to the brain.
+        AppCommands.parseOpenCommand(lower)?.let { appName ->
+            // "no, open X" correction: learn the previous phrase
+            // meant this, then open it.
+            if (Regex("^(no|nope|not that|wrong)\\b").containsMatchIn(lower) &&
+                Prefs.learningOn(this) && lastCommandText.isNotBlank()
+            ) {
+                LearnedMemory.learnAlias(this, lastCommandText, "open $appName")
+                Comprehension.learnCorrection(
+                    this, lastCommandText, "open $appName")
+            }
+            lastCommandText = text
+            when (appName) {
+                "anime", "animenana" -> {
+                    recordHistory(text, "Opening animenana.")
+                    openAnime()
+                }
+                "arc raiders" -> {
+                    recordHistory(text, "ARC Raiders is a PC game; opening Steam page.")
+                    openArcRaiders()
+                }
+                else -> {
+                    val opened = AppCommands.openApp(this, appName)
+                    if (opened != null) {
+                        markAppOpened()
+                        if (Prefs.learningOn(this)) {
+                            LearnedMemory.recordAppUse(this, opened)
+                        }
+                        setPose(R.drawable.pose_happy)
+                        say("Opening $opened.")
+                        // Keep the heard phrase visible with the
+                        // result (say() caption would replace it).
+                        showCaption("Heard: “$lastHeardText” → Opening $opened.", 6000)
+                        recordHistory(text, "Opening $opened.")
+                    } else {
+                        setPose(R.drawable.pose_angry)
+                        say(
+                            "I could not find " +
+                                "${AppCommands.normalizeAppName(appName)} installed, Isaac. " +
+                                "Say the app name exactly as it shows on your home screen."
+                        )
+                        showCaption(
+                            "Heard: “$lastHeardText” → app not found.", 6000
+                        )
+                    }
+                    backToIdle(5000)
+                }
+            }
             return
         }
 
@@ -640,6 +718,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             val command = "open ${correction.groupValues[2].trim()}"
             if (Prefs.learningOn(this) && lastCommandText.isNotBlank()) {
                 LearnedMemory.learnAlias(this, lastCommandText, command)
+                Comprehension.learnCorrection(this, lastCommandText, command)
             }
             text = command
             lower = command
@@ -898,26 +977,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        val openMatch = Regex("^(open|launch|start|run)\\s+(.+)$").find(lower)
-        if (openMatch != null) {
-            val appName = openMatch.groupValues[2]
-            val opened = AppCommands.openApp(this, appName)
-            if (opened != null) {
-                markAppOpened()
-                if (Prefs.learningOn(this)) {
-                    LearnedMemory.recordAppUse(this, opened)
-                }
-                setPose(R.drawable.pose_happy)
-                say("Opening $opened.")
-                recordHistory(text, "Opening $opened.")
-            } else {
-                setPose(R.drawable.pose_angry)
-                say("I could not find ${AppCommands.normalizeAppName(appName)} installed, Isaac. " +
-                    "Say the app name exactly as it shows on your home screen.")
-            }
-            backToIdle(5000)
-            return
-        }
+        // App-open is handled at the top of this function, before
+        // local abilities and the brain — see parseOpenCommand.
         val callMatch = Regex("^call\\s+(.+)$").find(lower)
         if (callMatch != null) {
             markAppOpened()
@@ -942,6 +1003,31 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             scheduleWake(5 * 60 * 1000L)
             say("Okay, sleeping 5 minutes. Tap me to wake me sooner.")
             return
+        }
+
+        // ---- comprehension gate: greeting local, commands never
+        // answered with chat, only true questions/chat reach brain
+        when (Comprehension.classify(lower, lastTopic)) {
+            Comprehension.Intent.GREETING -> {
+                setPose(R.drawable.pose_happy)
+                say("Hey, my bro Isaac. What do you need?")
+                recordHistory(text, "Hey, my bro Isaac. What do you need?")
+                backToIdle(6000)
+                return
+            }
+            Comprehension.Intent.COMMAND_UNKNOWN -> {
+                setPose(R.drawable.pose_think)
+                say("I heard \"$text\", Isaac, but I do not know that " +
+                    "command yet. Say it another way — like open, " +
+                    "call, search, timer or weather.")
+                showCaption(
+                    "Heard: “$lastHeardText” → unknown command, " +
+                        "asked instead of guessing.", 7000)
+                backToIdle(8000)
+                scheduleWake(WAKE_RESTART_MS)
+                return
+            }
+            else -> Unit
         }
 
         // ---- Gemini bro brain, with memory + follow-up history ----
@@ -1036,7 +1122,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // Single speech queue: new speech cancels previous (cloud + phone).
         stopSpeaking()
         val gen = ++speechGen
-        showCaption(text, 7000)
+        // Caption always Heard: "…" then the action/answer.
+        val heardRecent = lastHeardText.isNotBlank() &&
+            SystemClock.elapsedRealtime() - lastHeardAt < 20000L &&
+            !text.startsWith("Heard:")
+        showCaption(
+            if (heardRecent) "Heard: “$lastHeardText”\n$text" else text,
+            8000)
         speaking = true
         speakingSince = SystemClock.elapsedRealtime()
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
@@ -1551,7 +1643,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             val heard = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-            onHeard(heard, voiceFeatures)
+            val scores = results
+                ?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                ?.toList().orEmpty()
+            onHeard(heard, voiceFeatures, scores)
         }
         override fun onError(error: Int) {
             muteBeepBriefly() // silence the end-of-listen beep too
@@ -1693,12 +1788,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (alts.size <= 1) return alts.firstOrNull().orEmpty()
         val keywords = listOf("open", "call", "search", "google", "remember",
             "anime", "arc", "raiders", "sleep", "notes", "watch", "play",
-            "whatsapp", "youtube", "instagram", "tiktok", "telegram",
+            "whatsapp", "whats app", "whatsap", "youtube", "instagram",
+            "tiktok", "telegram",
             "weather", "timer", "remind", "alarm", "battery", "time",
             "stop", "forget", "calculate")
         return alts.maxByOrNull { alt ->
             val lower = alt.lowercase(Locale.US)
             var score = 0
+            // A clean app-open command beats a longer garbled
+            // alternative that would fall through to the brain.
+            if (AppCommands.parseOpenCommand(alt) != null) score += 30
             if (splitWake(alt).first) score += 10
             score += keywords.count { it in lower } * 4
             score += minOf(alt.split(" ").size, 8) // fuller phrase beats fragment
@@ -1742,26 +1841,35 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         return false
     }
 
+    /**
+     * Comprehension gate for every heard phrase: alternatives +
+     * confidence scores go through Comprehension.judge (intent
+     * router + mishearing dictionary). Clear -> act. Alternatives
+     * disagree -> "I heard X — did you mean Y?" (yes/no next).
+     * Garbled -> "say again", never a random chat answer.
+     */
     private fun onHeard(
         alternatives: List<String>,
-        voiceFeatures: VoicePrint.Features? = null
+        voiceFeatures: VoicePrint.Features? = null,
+        scores: List<Float> = emptyList()
     ) {
         val heard = bestAlternative(alternatives)
-        // "stop" interrupts him mid-speech, Siri-style. Exact stop
-        // phrases only, and not when the phrase is his own echo.
         val heardLower = heard.lowercase(Locale.US).trim('.', '!', '?')
+        // "stop" interrupts him mid-speech, Siri-style.
         if (heardLower in STOP_PHRASES && !isOwnEcho(heard)) {
             stopSpeaking()
             thinking = false
             listeningForCommand = false
+            pendingClarifyCandidate = ""
             catView.state = CatState.IDLE
             setPose(R.drawable.pose_idle)
-            showCaption("Stopped.", 2500)
+            showCaption("Heard: “$heard” → Stopped.", 3000)
             scheduleWake(WAKE_RESTART_MS)
             return
         }
-        // Never react to his own voice (exact or near-echo).
-        if ((speaking || thinking) && !listeningForCommand) {
+        if ((speaking || thinking) && !listeningForCommand &&
+            pendingClarifyCandidate.isEmpty()
+        ) {
             scheduleWake(WAKE_RESTART_MS); return
         }
         if (heard.isNotEmpty() && !listeningForCommand && isOwnEcho(heard)) {
@@ -1777,72 +1885,137 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             scheduleWake(WAKE_RESTART_MS)
             return
         }
-        val (startsWithWake, stripped) = splitWake(heard)
 
-        if (listeningForCommand) {
-            listeningForCommand = false
-            wakeBackoffMs = WAKE_RESTART_MS
-            val command = if (startsWithWake) stripped else heard
-            if (command.isEmpty()) {
-                setPose(R.drawable.pose_happy)
-                say("Yes, Isaac?")
-                handler.postDelayed({ startCommandListen() }, 1400)
-            } else {
-                handleUserText(command)
-                scheduleWake(WAKE_RESTART_MS)
-            }
-            return
-        }
-
-        // Continuous listening (always-hear or wake-x).
-        if (!voiceCheckOk(voiceFeatures)) {
-            scheduleWake(WAKE_RESTART_MS); return
-        }
-        if (alwaysHear()) {
-            // Every clear phrase is a command/question. A leading
-            // "x"/"xs" is stripped if present; bare "x" gets "Yes?".
-            val command = if (startsWithWake) stripped else heard
-            val words = command.split(" ").filter { it.isNotBlank() }
-            val oneWordCommands = setOf(
-                "sleep", "notes", "anime", "weather", "battery",
-                "time", "date", "reminders", "timers"
-            )
-            when {
-                command.isEmpty() -> {
-                    Prefs.setWakeHeardAt(this, System.currentTimeMillis())
-                    wakeBackoffMs = WAKE_RESTART_MS
-                    setPose(R.drawable.pose_happy)
-                    say("Yes, Isaac?")
-                    handler.postDelayed({ startCommandListen() }, 1400)
-                }
-                words.size >= 2 || command.lowercase(Locale.US) in oneWordCommands -> {
-                    Prefs.setWakeHeardAt(this, System.currentTimeMillis())
-                    wakeBackoffMs = WAKE_RESTART_MS
-                    handleUserText(command) // caption shows what he heard
+        // Pending clarification: yes = do the candidate (and learn
+        // the mishearing), no = ask him to say it again.
+        if (pendingClarifyCandidate.isNotEmpty() &&
+            SystemClock.elapsedRealtime() - pendingClarifyAt < 30000L
+        ) {
+            val answer = Comprehension.clean(heard)
+            val candidate = pendingClarifyCandidate
+            val wasHeard = pendingClarifyHeard
+            when (answer) {
+                "yes", "yeah", "yep", "ok", "okay", "correct", "right" -> {
+                    pendingClarifyCandidate = ""
+                    listeningForCommand = false
+                    if (Prefs.learningOn(this)) {
+                        Comprehension.learnCorrection(this, wasHeard, candidate)
+                    }
+                    handleUserText(candidate, wasHeard)
                     scheduleWake(WAKE_RESTART_MS)
-                }
-                else -> {
-                    // Single stray word / noise: show it, do not act.
-                    showCaption("“$heard”", 2000)
-                    scheduleWake(WAKE_RESTART_MS)
-                }
-            }
-        } else {
-            // Wake-x mode: only react to "x …" / "xs …"
-            if (startsWithWake) {
-                Prefs.setWakeHeardAt(this, System.currentTimeMillis())
-                wakeBackoffMs = WAKE_RESTART_MS
-                val command = stripped
-                if (command.isEmpty()) {
-                    setPose(R.drawable.pose_happy)
-                    say("Yes, Isaac?")
-                    handler.postDelayed({ startCommandListen() }, 1400)
                     return
                 }
-                handleUserText(command)
+                "no", "nope", "wrong", "not that" -> {
+                    pendingClarifyCandidate = ""
+                    listeningForCommand = false
+                    setPose(R.drawable.pose_think)
+                    lastHeardText = heard
+                    lastHeardAt = SystemClock.elapsedRealtime()
+                    say("Okay, say it again, Isaac — slow and clear.")
+                    handler.postDelayed({ startCommandListen() }, 1600)
+                    return
+                }
+                else -> pendingClarifyCandidate = "" // new phrase wins
+            }
+        }
+
+        // Strip wake prefix from every alternative, keep scores aligned.
+        val strippedAlts = mutableListOf<String>()
+        val strippedScores = mutableListOf<Float>()
+        var anyWake = false
+        alternatives.forEachIndexed { i, alt ->
+            val (isWake, cmd) = splitWake(alt)
+            if (isWake) anyWake = true
+            strippedAlts.add(if (isWake) cmd else alt.trim())
+            scores.getOrNull(i)?.let { strippedScores.add(it) }
+        }
+        val commandAlts = strippedAlts.filter { it.isNotBlank() }
+
+        // Bare "x"/"xs" -> "Yes, Isaac?" then listen for the command.
+        if (commandAlts.isEmpty() && anyWake) {
+            listeningForCommand = false
+            Prefs.setWakeHeardAt(this, System.currentTimeMillis())
+            wakeBackoffMs = WAKE_RESTART_MS
+            setPose(R.drawable.pose_happy)
+            lastHeardText = heard
+            lastHeardAt = SystemClock.elapsedRealtime()
+            say("Yes, Isaac?")
+            handler.postDelayed({ startCommandListen() }, 1400)
+            return
+        }
+        if (commandAlts.isEmpty()) {
+            scheduleWake(WAKE_RESTART_MS); return
+        }
+
+        val wasTap = listeningForCommand
+        if (!wasTap) {
+            if (!voiceCheckOk(voiceFeatures)) {
+                scheduleWake(WAKE_RESTART_MS); return
+            }
+            if (!alwaysHear() && !anyWake) {
+                // Wake-x mode: only react to "x …" / "xs …"
+                scheduleWake(WAKE_RESTART_MS); return
+            }
+            // Always-hear: single stray word = noise, show only.
+            val topWords = commandAlts[0].split(" ").filter { it.isNotBlank() }
+            val oneWordCommands = setOf(
+                "sleep", "notes", "anime", "weather", "battery",
+                "time", "date", "reminders", "timers", "hi", "hello"
+            )
+            if (alwaysHear() && !anyWake && topWords.size < 2 &&
+                Comprehension.clean(commandAlts[0]) !in oneWordCommands
+            ) {
+                showCaption("Heard: “$heard”", 2000)
                 scheduleWake(WAKE_RESTART_MS)
-            } else {
+                return
+            }
+        }
+        listeningForCommand = false
+        Prefs.setWakeHeardAt(this, System.currentTimeMillis())
+        wakeBackoffMs = WAKE_RESTART_MS
+
+        when (val verdict = Comprehension.judge(
+            this, commandAlts, strippedScores, lastTopic
+        )) {
+            is Comprehension.Verdict.Act -> {
+                handleUserText(verdict.text, heard)
                 scheduleWake(WAKE_RESTART_MS)
+            }
+            is Comprehension.Verdict.Clarify -> {
+                pendingClarifyHeard = verdict.heard
+                pendingClarifyCandidate = verdict.candidate
+                pendingClarifyAt = SystemClock.elapsedRealtime()
+                setPose(R.drawable.pose_think)
+                lastHeardText = verdict.heard
+                lastHeardAt = SystemClock.elapsedRealtime()
+                say("I heard \"${verdict.heard}\" — did you mean " +
+                    "\"${verdict.candidate}\"? Say yes or no.")
+                showCaption(
+                    "Heard: “${verdict.heard}” — did you mean " +
+                        "“${verdict.candidate}”? Yes / no.", 10000)
+                handler.postDelayed({
+                    if (pendingClarifyCandidate.isNotEmpty() && !destroyed) {
+                        startCommandListen()
+                    }
+                }, 2200)
+            }
+            is Comprehension.Verdict.SayAgain -> {
+                setPose(R.drawable.pose_think)
+                lastHeardText = verdict.heard.ifBlank { heard }
+                lastHeardAt = SystemClock.elapsedRealtime()
+                // Speak only when Isaac clearly addressed him (tap,
+                // wake word, or a multi-word phrase) — always-hear
+                // background noise gets a caption, not a voice.
+                val addressed = wasTap || anyWake ||
+                    verdict.heard.split(" ").size >= 2
+                if (addressed) {
+                    say("I heard \"${verdict.heard}\", Isaac, but I did " +
+                        "not understand. Say it again, slow and clear.")
+                    handler.postDelayed({ startCommandListen() }, 2200)
+                } else {
+                    showCaption("Heard: “${verdict.heard}” — not clear.", 3000)
+                    scheduleWake(WAKE_RESTART_MS)
+                }
             }
         }
     }
