@@ -125,7 +125,7 @@ object Agent {
 
         // Toggles: wifi/bluetooth/airplane/dnd/rotate on|off.
         Regex(
-            """^(?:turn )?(wifi|wi fi|bluetooth|airplane mode|flight mode|do not disturb|dnd|auto rotate|rotate)(?: (on|off))?$"""
+            pattern = """^(?:turn )?(wifi|wi fi|bluetooth|airplane mode|flight mode|do not disturb|dnd|auto rotate|rotate)(?: (on|off))?$"""
         ).find(t)?.let { m ->
             val what = when (m.groupValues[1]) {
                 "wi fi" -> "wifi"
@@ -142,7 +142,7 @@ object Agent {
             return Direct.Toggle(what, on)
         }
         Regex(
-            """^(?:turn )?(on|off) (wifi|wi fi|bluetooth|airplane mode|flight mode|do not disturb|dnd)$"""
+            pattern = """^(?:turn )?(on|off) (wifi|wi fi|bluetooth|airplane mode|flight mode|do not disturb|dnd)$"""
         ).find(t)?.let { m ->
             val what = when (m.groupValues[2]) {
                 "wi fi" -> "wifi"
@@ -171,7 +171,7 @@ object Agent {
 
         // Currency: "100 dollars in dirham", "convert 50 euro to mad"
         Regex(
-            """^(?:convert )?(\d+(?:\.\d+)?) (dollars?|usd|euros?|eur|dirhams?|mad|pounds?|gbp) (?:in|to) (dollars?|usd|euros?|eur|dirhams?|mad|pounds?|gbp)$"""
+            pattern = """^(?:convert )?(\d+(?:\.\d+)?) (dollars?|usd|euros?|eur|dirhams?|mad|pounds?|gbp) (?:in|to) (dollars?|usd|euros?|eur|dirhams?|mad|pounds?|gbp)$"""
         ).find(t)?.let { m ->
             return Direct.Currency(
                 m.groupValues[1].toDoubleOrNull() ?: return null,
@@ -197,7 +197,7 @@ object Agent {
         }
 
         Regex(
-            """^(?:add (?:a )?(?:calendar )?event|calendar event|add to calendar) (.+)$"""
+            pattern = """^(?:add (?:a )?(?:calendar )?event|calendar event|add to calendar) (.+)$"""
         ).find(t)?.let {
             return Direct.CalendarEvent(it.groupValues[1].trim())
         }
