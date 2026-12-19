@@ -21,7 +21,7 @@ long-press for settings.
   wake loop ignores his own voice.
   - Say **"watch anime"** → browser search for animenana.
   - Say **"ARC Raiders"** → he says honestly it's a PC game and opens its Steam page.
-- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-4-hydrogen` first (free tier only; thinking LOW in fast mode / MEDIUM smart, no temperature — Gemini 4 ignores sampling controls) → `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` on 400/403/404/410/429/503. Vision/eyes use the same chain. Exact Google error shown if all fail. Hearing: "x"-centred variants (x/ex/eggs/axis/hey x… plus xs), top-3 recognition alternatives, longer silence tolerance.
+- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-4-hydrogen` first (free tier only; thinking LOW fast / MEDIUM balanced / HIGH max-smart and hard questions, no temperature — Gemini 4 ignores sampling controls) → `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` on 400/403/404/410/429/503. Vision/eyes use the same chain. Exact Google error shown if all fail. Hearing: "x"-centred variants (x/ex/eggs/axis/hey x… plus xs), top-3 recognition alternatives, longer silence tolerance.
 - Memory: say `remember ...`, he saves it on the phone and uses it in answers. Say `my notes` to hear them.
 - **Learning (Siri-like, on by default):** after each chat he extracts
   durable facts, preferences, routines and corrections (local rules +
@@ -141,26 +141,57 @@ long-press for settings.
   speech but matched nothing — silent cycles never rotate,
   so always-hear stays stable. English (UK), Arabic and
   French can be pinned.
-- **Fast answers (default in command mode):** shortest
-  brain prompt, fastest model first (gemini-3.5-flash-lite,
-  busy/503 falls through to 3.8-flash), low token cap,
-  filler "hmm…" after ~1.2s, weather cached 30 minutes,
-  local commands instant, TTS speaks sentence-by-sentence
-  with next-sentence prefetch. Settings → **Answer speed**
-  can switch to Smart (full brain, best model first).
-  "Let's talk" free talk always stays human.
+- **Smart brain — reasoning budget (default Balanced):**
+  hard questions are detected automatically (why/how, plans,
+  compare, code, maths, money, multi-part) and get deeper
+  Hydrogen thinking (MEDIUM, HIGH when very hard or in
+  **Max smart**) plus a **critic self-check pass** — a second
+  Gemini call that checks the draft for wrong facts, maths,
+  money/code mistakes and invented numbers, and only the
+  corrected answer is spoken. **Fast** = LOW thinking, quick
+  answers, no critic (hard questions still think deeper).
+  Quota guard: self-checks are hard-questions-only, capped
+  per day in settings (default 20/day, switchable off), so
+  they cannot eat the free quota. Voice: `fast mode` /
+  `balanced mode` / `max smart mode`. **Grounding:** news,
+  scores and weather questions fetch live data (BBC /
+  TheSportsDB / Open-Meteo) into the prompt first; price and
+  latest-fact asks open a web search instead of inventing a
+  number or date, and the brain is ordered to state
+  uncertainty. The caption shows **confidence** (high /
+  medium / low + why) and whether he self-checked.
+  **Feedback learning:** say `good answer`, `bad answer`
+  (add "because too long" etc.) or `wrong` after an answer —
+  he saves a style/topic lesson on the phone and obeys it
+  later (settings → **Smart brain** shows lesson count,
+  clear button). **Memory retrieval** ranks learned facts by
+  relevance + type + freshness, contradictions replace the
+  old value ("actually I live in Agadir now"), and only the
+  relevant notes/history exchanges join the prompt.
+  **Ambiguous questions** ("what about him?" cold, "compare
+  X" with no second side) get one clarifying question
+  instead of a guess. Filler "hmm…" after ~1.2s, weather
+  cached 30 minutes, local commands instant, TTS speaks
+  sentence-by-sentence with next-sentence prefetch.
+  "Let's talk" free talk always stays human. All free —
+  same Gemini key, no paid anything.
 - **Do anything — agent mode:** an unknown command is no
   longer "I don't know": Gemini plans max 8 steps using
   only open app / tap text / type / scroll / back / home /
   recents / search / wait / read screen / close app / say,
   and xs executes them one by one through phone control,
-  captioning each step. Dangerous taps (send/delete/pay/
+  captioning each step. **Every step is verified** against
+  the screen afterwards (did it actually change? did the
+  typed text land?): a failed or no-change step triggers
+  **one replan** from the current screen — completed steps
+  are never repeated — and a second failure stops honestly
+  saying where. Dangerous taps (send/delete/pay/
   install/uninstall/allow) always ask your spoken **yes**
-  first, **"stop"** cancels anytime, and a failed step
-  stops honestly saying where. Needs phone control on +
-  Gemini key; switch in settings → **Do anything**.
-  Screen texts sent to the planner are masked (codes
-  hidden), passwords never planned or typed.
+  first and are never replanned around, **"stop"** cancels
+  anytime. Needs phone control on + Gemini key; switch in
+  settings → **Do anything**. Screen texts sent to the
+  planner are masked (codes hidden), passwords never
+  planned or typed.
 - **Proactive, light:** morning first unlock (5:00–12:00) he greets
   once a day with Tangier weather + today's reminders + anime drop
   (Black Clover Sat 16:30, Tokyo Revengers Fri 19:30) + your usual
@@ -367,7 +398,11 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `uninstall <app>` | Asks your **yes**, then Android's uninstall screen — you tap OK last. Never uninstalls xs. |
 | `clear notifications` | Opens shade, taps Clear all if found. |
 | `split screen` | Split-screen toggle, or recents guidance to long-press an app card. |
-| *(any other command)* | **Agent mode:** Gemini plans ≤8 tool steps, xs executes + captions each, dangerous steps ask your yes, `stop` cancels, honest fail. |
+| *(any other command)* | **Agent mode:** Gemini plans ≤8 tool steps, xs executes + captions + **verifies** each step on screen, one replan on failure, dangerous steps ask your yes, `stop` cancels, honest fail. |
+| `good answer` / `bad answer because too long` / `wrong` | **Feedback learning:** judges his last brain answer, saves a style/topic lesson on the phone, obeys it in later answers. |
+| `fast mode` / `balanced mode` / `max smart mode` | **Reasoning budget:** Fast = LOW thinking, quick; Balanced (default) = MEDIUM + self-check on hard questions; Max smart = HIGH thinking + self-check, slowest/most quota. |
+| *(hard question)* | Why/how, plan, compare, code, maths, money: deeper thinking + critic self-check before speaking (quota-capped), uncertainty stated, confidence captioned. |
+| *(price / latest fact)* | Opens a live web search instead of inventing a price/date; news/score/weather answers are grounded in live feeds first. |
 | `sentry mode on` / `sentry off` / `sentry status` | **Sentry guard:** armed + locked + sustained motion = alarm (switchable), front photo saved locally (needs camera permission in settings), coarse location logged, notification; Telegram photo/alert only if you saved your own bot token + chat id in settings (empty = local only). Disarm by voice, tap, settings, or unlocking. |
 | *(several commands, one breath)* | **Multi-task:** "flashlight on, add milk to shopping list and what is 20 percent of 140" runs in order, captioned Task 1/3…, dangerous steps ask your yes, `stop` cancels the rest. All segments must be commands or nothing splits. |
 | `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
@@ -375,7 +410,7 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `stop` | Cuts him off mid-speech; also cancels phone-control confirmations/flows. |
 | `go to sleep` | Sleep pose + listening paused 5 minutes (tap wakes sooner). |
 
-Anything else you say: command-looking phrases go to **agent mode** (planned + executed, above); true questions/chat go to his Gemini brain — **Fast** short answers by default in command mode, **Human** free-talk in chat focus (settings → Answer speed / Free talk).
+Anything else you say: command-looking phrases go to **agent mode** (planned + executed, above); true questions/chat go to his Gemini brain — **Balanced** reasoning by default (hard questions think deeper + self-check), **Human** free-talk in chat focus (settings → Smart brain / Free talk).
 
 ## Get the APK (no PC needed)
 The APK is built by GitHub Actions, free:
@@ -503,8 +538,13 @@ Stop him anytime: open the app → **Stop floating cat**.
   he can announce. Learning
   extraction can occasionally save something wrong — "forget that"
   and settings → Clear learned memory are the fix. Each brain chat
-  plus learning pass spends a little free Gemini quota; local
+  plus learning pass spends a little free Gemini quota; a
+  hard question's critic self-check is one extra call,
+  capped per day in settings (quota guard); local
   abilities (time, weather, timers, calc…) spend none.
+  Self-checking reduces mistakes, it does not make him
+  infallible — confidence captions say how sure he is, and
+  live prices/dates still need the search he opens.
 - Timers/reminders: exact timing on Android 12+ needs Settings →
   **Allow exact timers/reminders** for xs; without it they can land
   a few minutes late in deep sleep. The notification always lands;

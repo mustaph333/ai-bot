@@ -21,7 +21,8 @@ import java.net.URL
 object GeminiClient {
     // Gemini 4 Hydrogen first (free tier, generateContent).
     // Hydrogen: no temperature/topP/topK; thinkingLevel instead
-    // (LOW fast / MEDIUM smart; default HIGH is slow). Any
+    // (LOW fast / MEDIUM balanced / HIGH max-smart and hard
+    // questions; default HIGH is slow). Any
     // 400/403/404/410/429/503 falls through to the 3.x chain.
     private val MODELS_SMART = listOf(
         "gemini-4-hydrogen", "gemini-3.8-flash",
@@ -147,6 +148,26 @@ object GeminiClient {
         only when it really helps.
     """.trimIndent()
 
+    /** One brain answer + how much to trust it (caption). */
+    data class BrainAnswer(
+        val text: String,
+        val hard: Boolean,
+        val selfChecked: Boolean,
+        val confidenceLine: String
+    )
+
+    /**
+     * Ask the brain, smart layer edition. [budget] picks
+     * thinking depth; [assessment] (SmartBrain) flags hard
+     * questions and grounding needs; [groundingBlock] carries
+     * live tool results (weather/news/score) fetched BEFORE
+     * this call, or an honest "could not verify" note;
+     * [feedbackBlock] carries Isaac's good/bad-answer lessons;
+     * [selfCheckAllowed] is the quota-guard claim — when true
+     * and the question is hard, a critic pass re-checks the
+     * draft (facts, maths, money, code, uncertainty) and only
+     * the corrected answer is spoken.
+     */
     fun ask(
         apiKey: String,
         userText: String,
@@ -155,10 +176,35 @@ object GeminiClient {
         history: List<Pair<String, String>> = emptyList(),
         human: Boolean = true,
         chatFocus: Boolean = false,
-        fast: Boolean = false
-    ): String {
+        budget: Prefs.ReasoningBudget =
+            Prefs.ReasoningBudget.BALANCED,
+        assessment: SmartBrain.Assessment? = null,
+        groundingBlock: String = "",
+        feedbackBlock: String = "",
+        selfCheckAllowed: Boolean = false
+    ): BrainAnswer {
+        val hard = assessment?.hard == true
+        val groundingNeeded =
+            assessment != null &&
+                assessment.grounding != SmartBrain.Grounding.NONE
+        val grounded = groundingBlock.startsWith("LIVE DATA")
         if (apiKey.isBlank()) {
-            return "I need your free Gemini key first, Isaac. Open the xs app and paste it in settings."
+            return BrainAnswer(
+                "I need your free Gemini key first, Isaac. " +
+                    "Open the xs app and paste it in settings.",
+                hard, false,
+                "Confidence: low — no Gemini key saved.")
+        }
+        // Fast budget + easy question = short prompt, LOW
+        // thinking. Anything hard, Balanced or Max gets the
+        // full bro brain; Max/hard thinks HIGH.
+        val fast = budget == Prefs.ReasoningBudget.FAST && !hard
+        val thinking = when {
+            budget == Prefs.ReasoningBudget.MAX_SMART -> "HIGH"
+            hard && (assessment?.score ?: 0) >= 6 -> "HIGH"
+            hard -> "MEDIUM"
+            budget == Prefs.ReasoningBudget.BALANCED -> "MEDIUM"
+            else -> "LOW"
         }
         val prompt = buildString {
             append(if (fast) SYSTEM_FAST else SYSTEM)
@@ -174,16 +220,55 @@ object GeminiClient {
                     "commands again."
                 )
             }
+            if (hard) {
+                append(
+                    "\n\nHARD QUESTION mode (" +
+                    (assessment?.reasons?.joinToString(", ")
+                        ?: "complex") +
+                    "). Think it through silently first: split " +
+                    "the problem, check assumptions, redo any " +
+                    "maths, weigh trade-offs for Isaac in " +
+                    "Tangier with tight money. Answer verdict " +
+                    "first, then the why in plain words, then " +
+                    "the one next step. State uncertainty " +
+                    "plainly (\"I am not sure about X because…\") " +
+                    "instead of sounding certain. Never invent " +
+                    "a price, date, score or fact to fill a gap."
+                )
+            }
+            if (groundingBlock.isNotBlank()) {
+                append("\n\nGROUNDING — current facts:\n")
+                    .append(groundingBlock)
+                    .append(
+                        "\nUse ONLY this for current facts " +
+                        "(dates, prices, scores, news, weather). " +
+                        "If it says unverified, say you cannot " +
+                        "verify live and offer a web search — " +
+                        "never invent the number.")
+            } else if (groundingNeeded) {
+                append(
+                    "\n\nGROUNDING: this needs current facts " +
+                    "you cannot verify offline. Do not invent " +
+                    "dates, prices or scores; say what you " +
+                    "cannot verify and offer: say search, " +
+                    "then the thing.")
+            }
+            if (feedbackBlock.isNotBlank()) {
+                append("\n\nLessons from Isaac's feedback " +
+                    "on your past answers (obey them):\n")
+                    .append(feedbackBlock)
+            }
             if (notes.isNotBlank()) {
-                append("\n\nThings Isaac told you to remember:\n").append(notes)
+                append("\n\nThings Isaac told you to remember:\n")
+                    .append(notes)
             }
             if (memoryBlock.isNotBlank()) {
-                append("\n\nWhat you have learned about Isaac:\n").append(memoryBlock)
+                append("\n\nWhat you have learned about Isaac:\n")
+                    .append(memoryBlock)
             }
             if (history.isNotEmpty()) {
                 append("\n\nRecent conversation (for follow-up questions):")
-                for ((user, xs) in history.takeLast(
-                    if (chatFocus) 12 else if (fast) 4 else 8)) {
+                for ((user, xs) in history) {
                     append("\nIsaac: ").append(user)
                     append("\nxs: ").append(xs)
                 }
@@ -192,13 +277,112 @@ object GeminiClient {
             append(userText)
             append("\nxs:")
         }
-        val (answer, error) = generate(
-            apiKey, prompt, fast = fast,
-            maxTokens = if (fast) 220 else if (human) 600 else 320
+        val maxTokens = when {
+            hard && budget == Prefs.ReasoningBudget.MAX_SMART -> 1100
+            hard -> 900
+            fast -> 220
+            human -> 600
+            else -> 320
+        }
+        val (draft, error) = generate(
+            apiKey, prompt, thinking = thinking,
+            maxTokens = maxTokens
         )
-        return answer ?: error ?: "Gemini error. Try again in a bit."
+        if (draft.isNullOrBlank()) {
+            return BrainAnswer(
+                error ?: "Gemini error. Try again in a bit.",
+                hard, false,
+                "Confidence: low — Gemini did not answer.")
+        }
+        // Critic self-check: hard questions only, quota-guard
+        // claim already made by the caller, never in Fast.
+        val wantCheck = hard && selfCheckAllowed &&
+            budget != Prefs.ReasoningBudget.FAST
+        if (!wantCheck) {
+            return BrainAnswer(
+                draft, hard, false,
+                SmartBrain.confidenceLine(
+                    hard, false, grounded, groundingNeeded))
+        }
+        val criticPrompt = """
+            You are the critic for xs, Isaac's phone assistant.
+            Isaac asked: $userText
+            Draft answer: $draft
+            ${if (groundingBlock.isNotBlank())
+                "Live grounding data (only source for current " +
+                "facts): $groundingBlock" else
+                "No live data was fetched: any current date, " +
+                "price or score in the draft is unverified."}
+            ${if (feedbackBlock.isNotBlank())
+                "Isaac's feedback lessons: $feedbackBlock" else ""}
+            Check the draft hard: wrong facts, maths errors,
+            money/code mistakes, invented prices/dates/scores,
+            answering a different question, missing uncertainty,
+            unsafe advice. Fix every problem you find. Keep the
+            warm big-bro spoken style, verdict first, plain
+            English, no markdown/lists/emoji, similar length.
+            If unsure about a fact, say so in the answer.
+            Reply with ONLY the final corrected answer text.
+        """.trimIndent()
+        val (checked, _) = generate(
+            apiKey, criticPrompt,
+            thinking = if (budget ==
+                Prefs.ReasoningBudget.MAX_SMART) "HIGH" else "MEDIUM",
+            maxTokens = maxTokens
+        )
+        val finalText = checked?.takeIf { it.isNotBlank() } ?: draft
+        return BrainAnswer(
+            finalText, hard, checked != null,
+            SmartBrain.confidenceLine(
+                hard, checked != null, grounded, groundingNeeded))
     }
 
+
+    /**
+     * Raw prompt (Jarvis money/video/tutor/interview) with
+     * the same thinking depth + optional critic pass as hard
+     * chat questions, so specialised routes do not bypass
+     * the smart layer. Background thread only.
+     */
+    fun checkedPrompt(
+        apiKey: String, prompt: String,
+        budget: Prefs.ReasoningBudget,
+        selfCheckAllowed: Boolean
+    ): String {
+        if (apiKey.isBlank()) {
+            return "I need your free Gemini key first, Isaac. " +
+                "Open the xs app and paste it in settings."
+        }
+        val thinking = when (budget) {
+            Prefs.ReasoningBudget.MAX_SMART -> "HIGH"
+            Prefs.ReasoningBudget.BALANCED -> "MEDIUM"
+            Prefs.ReasoningBudget.FAST -> "LOW"
+        }
+        val (draft, error) = generate(
+            apiKey, prompt, thinking = thinking, maxTokens = 700)
+        if (draft.isNullOrBlank()) {
+            return error ?: "Gemini error. Try again in a bit."
+        }
+        if (!selfCheckAllowed ||
+            budget == Prefs.ReasoningBudget.FAST
+        ) return draft
+        val critic = """
+            You are the critic for xs, Isaac's phone assistant.
+            Original instruction: $prompt
+            Draft answer: $draft
+            Check hard: wrong facts, maths/money/code mistakes,
+            invented prices/dates, missing uncertainty, unsafe
+            advice, answering something else. Fix every problem.
+            Keep the spoken style and similar length, plain
+            English, no markdown/lists/emoji unless the
+            instruction asked for Arabic or a list. If unsure
+            about a fact, say so in the answer.
+            Reply with ONLY the final corrected answer text.
+        """.trimIndent()
+        val (checked, _) = generate(
+            apiKey, critic, thinking = thinking, maxTokens = 700)
+        return checked?.takeIf { it.isNotBlank() } ?: draft
+    }
 
     /**
      * Eyes: ask Gemini about an image (camera photo or screen
@@ -251,7 +435,7 @@ object GeminiClient {
             Isaac: $userText
             xs: $answer
         """.trimIndent()
-        val (text, _) = generate(apiKey, prompt, fast = true, maxTokens = 160)
+        val (text, _) = generate(apiKey, prompt, thinking = "LOW", maxTokens = 160)
         if (text.isNullOrBlank()) return emptyList()
         val out = mutableListOf<Pair<String, String>>()
         for (line in text.lines()) {
@@ -282,15 +466,28 @@ object GeminiClient {
      * Background thread only.
      */
     fun planSteps(
-        apiKey: String, goal: String, screenTexts: List<String>
+        apiKey: String, goal: String, screenTexts: List<String>,
+        failedStep: String = "",
+        completedSteps: List<String> = emptyList(),
+        verifyNote: String = ""
     ): List<Agent.Step> {
         if (apiKey.isBlank() || LearnedMemory.looksSecret(goal)) {
             return emptyList()
         }
+        val replan = failedStep.isNotBlank()
         val prompt = """
             You plan phone actions for Isaac's Android assistant xs.
             Goal (his exact words): $goal
             Visible screen texts now: ${screenTexts.take(30).joinToString(" | ")}
+            ${if (completedSteps.isNotEmpty())
+                "Already done (do NOT repeat): " +
+                completedSteps.joinToString("; ") else ""}
+            ${if (replan)
+                "REPLAN: the step \"$failedStep\" failed or " +
+                "changed nothing on screen. $verifyNote " +
+                "Plan a DIFFERENT way from the current screen; " +
+                "never repeat a dangerous tap that was not " +
+                "confirmed." else ""}
             Reply with ONLY a JSON array, max ${Agent.MAX_STEPS} steps,
             each {"tool":"...","arg":"..."}.
             Tools: open_app (arg=app name), tap (arg=exact visible
@@ -299,14 +496,18 @@ object GeminiClient {
             read_screen, close_app (arg=app name), say (arg=short
             spoken line).
             Rules: fewest steps; open the app first when needed;
-            tap only texts likely visible; never plan passwords,
-            payments, sending messages, deleting, installing or
-            uninstalling — if the goal needs those, end with a say
-            step asking Isaac to confirm. If impossible, reply
+            tap only texts likely visible; after each tap/type
+            the screen is verified, so prefer steps whose result
+            is visible; never plan passwords, payments, sending
+            messages, deleting, installing or uninstalling — if
+            the goal needs those, end with a say step asking
+            Isaac to confirm. If impossible, reply
             [{"tool":"say","arg":"honest short reason"}].
         """.trimIndent()
         val (text, _) = generate(
-            apiKey, prompt, fast = true, maxTokens = 400)
+            apiKey, prompt,
+            thinking = if (replan) "MEDIUM" else "LOW",
+            maxTokens = 400)
         return if (text.isNullOrBlank()) emptyList()
         else Agent.parsePlan(text)
     }
@@ -315,8 +516,9 @@ object GeminiClient {
      *  Returns (answer, null) or (null, spoken error). */
     private fun generate(
         apiKey: String, prompt: String, imageBase64: String? = null,
-        fast: Boolean = false, maxTokens: Int = 600
+        thinking: String = "MEDIUM", maxTokens: Int = 600
     ): Pair<String?, String?> {
+        val fast = thinking == "LOW"
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (!imageBase64.isNullOrBlank()) {
             parts.put(JSONObject().put(
@@ -333,9 +535,11 @@ object GeminiClient {
                 // Gemini 4 ignores/rejects sampling controls;
                 // thinking level is the latency knob.
                 genConfig.put("thinkingConfig", JSONObject()
-                    .put("thinkingLevel", if (fast) "LOW" else "MEDIUM"))
+                    .put("thinkingLevel", thinking))
             } else {
-                genConfig.put("temperature", 0.7)
+                // Deeper thinking = steadier sampling on 3.x.
+                genConfig.put("temperature",
+                    if (thinking == "LOW") 0.7 else 0.3)
             }
             val body = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {

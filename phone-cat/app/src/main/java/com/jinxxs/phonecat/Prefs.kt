@@ -432,22 +432,48 @@ object Prefs {
     fun setListenLanguage(ctx: Context, lang: ListenLanguage) =
         prefs(ctx).edit().putString("listen_language", lang.name).apply()
 
-    /** Brain speed. FAST (default in command mode): shortest
-     *  prompt, fastest model first (3.5-flash-lite), low token
-     *  cap — answers land sooner. SMART: full bro prompt,
-     *  3.8-flash first. Free talk ("let's talk") always uses
-     *  the human style either way. */
-    enum class BrainSpeed { FAST, SMART }
+    /** Reasoning budget (smart layer 2026-12-19). FAST:
+     *  shortest prompt, Hydrogen LOW thinking, no critic pass
+     *  — quickest, cheapest. BALANCED (default): full bro
+     *  brain, MEDIUM thinking, hard questions get deeper
+     *  thinking + a critic self-check pass. MAX_SMART: HIGH
+     *  thinking and the critic on every hard question —
+     *  smartest, slowest, most free-quota. Voice: "fast mode"
+     *  / "balanced mode" / "max smart mode". */
+    enum class ReasoningBudget { FAST, BALANCED, MAX_SMART }
 
-    fun brainSpeed(ctx: Context): BrainSpeed {
-        val saved = prefs(ctx).getString("brain_speed", null)
-            ?: return BrainSpeed.FAST
-        return try { BrainSpeed.valueOf(saved) }
-        catch (_: Exception) { BrainSpeed.FAST }
+    fun reasoningBudget(ctx: Context): ReasoningBudget {
+        val saved = prefs(ctx).getString("reasoning_budget", null)
+        if (saved != null) {
+            return try { ReasoningBudget.valueOf(saved) }
+            catch (_: Exception) { ReasoningBudget.BALANCED }
+        }
+        // Migrate the old Answer-speed choice once: an explicit
+        // old FAST stays FAST; old SMART becomes BALANCED (the
+        // critic is new quota spend, never silently MAX).
+        return when (prefs(ctx).getString("brain_speed", null)) {
+            "FAST" -> ReasoningBudget.FAST
+            else -> ReasoningBudget.BALANCED
+        }
     }
 
-    fun setBrainSpeed(ctx: Context, speed: BrainSpeed) =
-        prefs(ctx).edit().putString("brain_speed", speed.name).apply()
+    fun setReasoningBudget(ctx: Context, budget: ReasoningBudget) =
+        prefs(ctx).edit()
+            .putString("reasoning_budget", budget.name).apply()
+
+    /** Critic self-check on hard questions (default on). The
+     *  daily cap is the quota guard: each check is one extra
+     *  free-Gemini call, only ever on hard questions. */
+    fun smartSelfCheckOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("smart_self_check_on", true)
+    fun setSmartSelfCheckOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("smart_self_check_on", on).apply()
+    fun smartSelfCheckDailyCap(ctx: Context): Int =
+        prefs(ctx).getInt("smart_self_check_cap", 20)
+    fun setSmartSelfCheckDailyCap(ctx: Context, cap: Int) =
+        prefs(ctx).edit()
+            .putInt("smart_self_check_cap", cap).apply()
 
     /** Generic agent fallback: unknown commands are planned
      *  by Gemini into tool steps and executed via phone

@@ -171,6 +171,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // still work inside chat focus — routing order is unchanged.
     private var chatFocus = false
     private var fillerIndex = 0
+    // Smart layer: last brain exchange (for "good/bad
+    // answer" feedback) + a pending clarifying question.
+    private var lastBrainQuestion = ""
+    private var lastBrainAnswer = ""
+    private var lastBrainAt = 0L
+    private var pendingSmartClarify = ""
+    private var pendingSmartClarifyAt = 0L
     // Notification awareness: the message xs just announced and
     // is waiting on ("Reply, open, or ignore?"), plus a small
     // queue held while speaking / on a call / screen off.
@@ -1178,6 +1185,104 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
         }
 
+        // ---- smart layer: feedback + reasoning budget ----
+        // "good answer" / "bad answer because too long" /
+        // "wrong" judges the LAST brain answer and saves a
+        // style/topic lesson. Only when a brain answer is
+        // fresh, so ordinary chat is never eaten.
+        SmartBrain.parseFeedback(lower)?.let { feedback ->
+            val fresh = lastBrainAnswer.isNotBlank() &&
+                SystemClock.elapsedRealtime() - lastBrainAt < 600_000
+            if (fresh) {
+                lastCommandText = text
+                if (!Prefs.learningOn(this)) {
+                    say("Learning is off, Isaac, so I cannot " +
+                        "save that lesson. Turn learning on " +
+                        "in settings and I will remember it.")
+                } else if (SmartBrain.recordFeedback(
+                        this, feedback,
+                        lastBrainQuestion, lastBrainAnswer)) {
+                    setPose(R.drawable.pose_happy)
+                    say(if (feedback.positive) {
+                        "Saved, my bro Isaac. I will answer " +
+                            "like that again."
+                    } else {
+                        "Got it, Isaac — lesson saved. I will " +
+                            "double-check and fix that style."
+                    })
+                    captionAction(
+                        "Feedback lesson saved (" +
+                            SmartBrain.lessonCount(this) +
+                            " lessons).")
+                } else {
+                    say("I cannot save that, Isaac — it looks " +
+                        "like a secret, and secrets never " +
+                        "enter my memory.")
+                }
+                backToIdle(7000)
+                return
+            }
+            // No fresh answer: fall through as normal chat,
+            // unless it was clearly about an answer.
+            if ("answer" in lower ||
+                lower in setOf("wrong", "incorrect")) {
+                say("No fresh answer to judge, Isaac. Ask me " +
+                    "something first, then say good answer " +
+                    "or bad answer.")
+                backToIdle(7000)
+                return
+            }
+        }
+        // Reasoning budget by voice.
+        val budgetPhrase = when (lower) {
+            "fast mode", "fast answers", "be fast" ->
+                Prefs.ReasoningBudget.FAST
+            "balanced mode", "balanced answers" ->
+                Prefs.ReasoningBudget.BALANCED
+            "max smart mode", "maximum smart", "smartest mode",
+            "be smartest" -> Prefs.ReasoningBudget.MAX_SMART
+            else -> null
+        }
+        if (budgetPhrase != null) {
+            Prefs.setReasoningBudget(this, budgetPhrase)
+            lastCommandText = text
+            setPose(R.drawable.pose_happy)
+            say(when (budgetPhrase) {
+                Prefs.ReasoningBudget.FAST ->
+                    "Fast mode, Isaac. Quick answers, " +
+                        "hard questions still think deeper."
+                Prefs.ReasoningBudget.BALANCED ->
+                    "Balanced mode, Isaac. Hard questions " +
+                        "get deep thinking and a self-check."
+                Prefs.ReasoningBudget.MAX_SMART ->
+                    "Max smart, my bro Isaac. Deepest " +
+                        "thinking plus self-check on hard " +
+                        "questions — slower, more quota."
+            })
+            captionAction("Reasoning: ${budgetPhrase.name}")
+            backToIdle(7000)
+            return
+        }
+        // Answer to xs's clarifying question: combine with
+        // the original ambiguous phrase and answer properly.
+        // A clear new command always wins over the pending
+        // clarification.
+        if (pendingSmartClarify.isNotBlank() &&
+            SystemClock.elapsedRealtime() -
+                pendingSmartClarifyAt < 90_000 &&
+            Jarvis2.parse(lower) == null &&
+            Jarvis.parse(lower) == null &&
+            AppCommands.parseOpenCommand(lower) == null &&
+            PhoneControl.parse(lower) == null
+        ) {
+            val original = pendingSmartClarify
+            pendingSmartClarify = ""
+            lastCommandText = text
+            askBrain("$original — detail: $text")
+            return
+        }
+        pendingSmartClarify = ""
+
         // ---- Jarvis wave 2 commands ----
         Jarvis2.parse(lower)?.let { command ->
             lastCommandText = text
@@ -1661,49 +1766,202 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * not feel dead — the real answer replaces it via say().
      */
     private fun askBrain(text: String) {
+        val budget = Prefs.reasoningBudget(this)
+        val assessment = SmartBrain.assess(text, history.toList())
+        // Ambiguous: one clarifying question, never a guess.
+        assessment.clarify?.let { question ->
+            pendingSmartClarify = text
+            pendingSmartClarifyAt = SystemClock.elapsedRealtime()
+            setPose(R.drawable.pose_think)
+            say(question)
+            showCaption(
+                "Heard: \u201c$lastHeardText\u201d\n" +
+                    "Confidence: low \u2014 need one detail.\n" +
+                    question, 10000)
+            recordHistory(text, question)
+            backToIdle(10000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        // Current price / latest-fact asks with no local tool:
+        // open the web search BEFORE the brain, so no invented
+        // price or date is ever spoken. Money *advice* ("should
+        // I buy X for 300") still goes to the hard brain below.
+        if (assessment.grounding ==
+                SmartBrain.Grounding.PRICE ||
+            assessment.grounding ==
+                SmartBrain.Grounding.CURRENT
+        ) {
+            val query = if (assessment.grounding ==
+                SmartBrain.Grounding.PRICE
+            ) "$text prix maroc avito jumia" else text
+            markAppOpened()
+            setPose(R.drawable.pose_happy)
+            say("That needs live facts, Isaac \u2014 opening " +
+                "the search instead of guessing a price " +
+                "or date.")
+            showCaption(
+                "Heard: \u201c$lastHeardText\u201d \u2192 " +
+                    "grounding search: $query\n" +
+                    "Confidence: low until checked live.",
+                9000)
+            AppCommands.webSearch(this, query)
+            recordHistory(text, "Opened live search: $query")
+            lastTopic = "search"
+            backToIdle(8000)
+            return
+        }
         setPose(R.drawable.pose_think)
         catView.state = CatState.THINKING
         thinking = true
         thinkingSince = SystemClock.elapsedRealtime()
         handler.removeCallbacks(wakeRunnable)
         val key = Prefs.geminiKey(this)
-        val notes = Prefs.notes(this)
+        val notes = SmartBrain.relevantNotes(Prefs.notes(this), text)
         val memoryBlock =
-            if (Prefs.learningOn(this)) LearnedMemory.promptBlock(this, text) else ""
-        val historySnapshot = history.toList()
+            if (Prefs.learningOn(this)) {
+                LearnedMemory.promptBlock(this, text)
+            } else ""
+        val feedbackBlock =
+            if (Prefs.learningOn(this)) {
+                SmartBrain.feedbackBlock(this, text)
+            } else ""
+        val historySnapshot = SmartBrain.relevantHistory(
+            history.toList(), text,
+            max = when {
+                chatFocus -> 12
+                budget == Prefs.ReasoningBudget.FAST &&
+                    !assessment.hard -> 4
+                assessment.hard -> 10
+                else -> 8
+            })
         val focus = chatFocus
-        // Fast answers default in command mode: short prompt,
-        // fastest model first. Free talk stays human/smart.
-        val fast = !focus &&
-            Prefs.brainSpeed(this) == Prefs.BrainSpeed.FAST
-        val human = !fast &&
-            Prefs.replyStyle(this) == Prefs.ReplyStyle.HUMAN
+        val human = Prefs.replyStyle(this) ==
+            Prefs.ReplyStyle.HUMAN &&
+            !(budget == Prefs.ReasoningBudget.FAST &&
+                !assessment.hard && !focus)
+        // Quota guard: claim the critic pass up front, hard
+        // questions only, never in Fast mode.
+        val selfCheck = assessment.hard &&
+            budget != Prefs.ReasoningBudget.FAST &&
+            key.isNotBlank() && SmartBrain.claimSelfCheck(this)
+        if (assessment.hard) {
+            showCaption(
+                "Heard: \u201c$lastHeardText\u201d\n" +
+                    "Hard question (" +
+                    assessment.reasons.joinToString(", ") +
+                    ") \u2014 thinking deeper" +
+                    (if (selfCheck) " + self-check." else "."),
+                9000)
+        }
         if (key.isNotBlank()) {
-            val fillers = listOf("Hmm…", "Let me think…", "One sec…")
+            val fillers = listOf("Hmm\u2026", "Let me think\u2026",
+                "One sec\u2026")
             val filler = fillers[fillerIndex++ % fillers.size]
             handler.postDelayed({
-                // Only if the brain is still working and nothing
-                // else started speaking meanwhile.
                 if (!destroyed && thinking && !speaking) say(filler)
             }, FILLER_DELAY_MS)
         }
         Thread {
-            val answer = GeminiClient.ask(
+            // Grounding first: live tool data into the prompt,
+            // or an honest unverified note. Background thread.
+            val groundingBlock = fetchGrounding(assessment, text)
+            val result = GeminiClient.ask(
                 key, text, notes, memoryBlock, historySnapshot,
-                human = human, chatFocus = focus, fast = fast
+                human = human, chatFocus = focus,
+                budget = budget, assessment = assessment,
+                groundingBlock = groundingBlock,
+                feedbackBlock = feedbackBlock,
+                selfCheckAllowed = selfCheck
             )
             handler.post {
                 thinking = false
                 if (destroyed) return@post
                 setPose(R.drawable.pose_happy)
-                say(answer)
-                recordHistory(text, answer)
+                say(result.text)
+                // Confidence caption after say() so it is the
+                // visible one; answer stays in the heard line.
+                showCaption(
+                    "Heard: \u201c$lastHeardText\u201d\n" +
+                        result.text.take(280) + "\n" +
+                        result.confidenceLine +
+                        (if (result.hard) {
+                            " Reasoning: ${budget.name}" +
+                                (if (result.selfChecked)
+                                    ", self-checked." else ".")
+                        } else ""),
+                    12000)
+                lastBrainQuestion = text
+                lastBrainAnswer = result.text
+                lastBrainAt = SystemClock.elapsedRealtime()
+                recordHistory(text, result.text)
                 lastTopic = "chat"
                 backToIdle(9000)
             }
             // Learning pass after the exchange (background, silent).
-            learnAfterExchange(key, text, answer)
+            learnAfterExchange(key, text, result.text)
         }.start()
+    }
+
+    /**
+     * Live grounding for the brain prompt. Returns a block
+     * starting "LIVE DATA" on success, an honest unverified
+     * note when the tool fails, or "" when no grounding is
+     * needed. Background thread only (network).
+     */
+    private fun fetchGrounding(
+        assessment: SmartBrain.Assessment, text: String
+    ): String {
+        val today = LocalAbilities.dateToday() + " " +
+            LocalAbilities.timeNow() + " Tangier, Morocco."
+        return when (assessment.grounding) {
+            SmartBrain.Grounding.NONE ->
+                "Today: $today (use for any date maths; " +
+                    "do not invent other current facts)."
+            SmartBrain.Grounding.WEATHER -> {
+                val tomorrow = "tomorrow" in text.lowercase(
+                    Locale.US)
+                LocalAbilities.weather(tomorrow)?.let {
+                    "LIVE DATA (Open-Meteo, Tangier): $it " +
+                        "Today: $today"
+                } ?: "UNVERIFIED: weather service " +
+                    "unreachable. Today: $today"
+            }
+            SmartBrain.Grounding.NEWS -> {
+                val heads = Jarvis.newsHeadlines()
+                if (heads.isNotEmpty()) {
+                    "LIVE DATA (BBC world headlines): " +
+                        heads.joinToString(" | ") +
+                        ". Today: $today"
+                } else {
+                    "UNVERIFIED: news feed unreachable. " +
+                        "Today: $today"
+                }
+            }
+            SmartBrain.Grounding.ANIME_NEWS -> {
+                val heads = Jarvis.animeHeadlines()
+                if (heads.isNotEmpty()) {
+                    "LIVE DATA (Anime News Network): " +
+                        heads.joinToString(" | ") +
+                        ". Today: $today"
+                } else {
+                    "UNVERIFIED: anime news feed " +
+                        "unreachable. Today: $today"
+                }
+            }
+            SmartBrain.Grounding.SCORE -> {
+                Jarvis.madridLine()?.let {
+                    "LIVE DATA (TheSportsDB): $it Today: $today"
+                } ?: "UNVERIFIED: score feed unreachable; " +
+                    "do not invent a score. Today: $today"
+            }
+            // PRICE / CURRENT are search-routed before the
+            // brain; this is only a safety net.
+            SmartBrain.Grounding.PRICE,
+            SmartBrain.Grounding.CURRENT ->
+                "UNVERIFIED: no live price/fact fetched. " +
+                    "Today: $today"
+        }
     }
 
     // ---------- phone control (accessibility) ----------
@@ -2584,7 +2842,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun executeAgentStep(
-        steps: List<Agent.Step>, index: Int, gen: Int, goal: String
+        steps: List<Agent.Step>, index: Int, gen: Int, goal: String,
+        replanned: Boolean = false,
+        completed: List<String> = emptyList()
     ) {
         if (destroyed || gen != controlFlowGen) return
         if (index >= steps.size) {
@@ -2604,19 +2864,34 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (Agent.stepIsDangerous(step)) {
             askConfirm("tap \"${step.arg}\"") {
                 if (gen == controlFlowGen) {
-                    doAgentStep(step, steps, index, gen, goal)
+                    doAgentStep(step, steps, index, gen, goal,
+                        replanned, completed)
                 }
             }
             return
         }
-        doAgentStep(step, steps, index, gen, goal)
+        doAgentStep(step, steps, index, gen, goal,
+            replanned, completed)
+    }
+
+    /** Screen fingerprint for step verification (masked). */
+    private fun screenFingerprint(): String {
+        val control = XsAccessibilityService.instance
+            ?: return ""
+        val pkg = control.foregroundPackage().orEmpty()
+        val texts = control.readScreenTexts(30)
+            .map { Eyes.maskSecrets(it) }
+        return pkg + "|" + texts.joinToString("|")
     }
 
     private fun doAgentStep(
         step: Agent.Step, steps: List<Agent.Step>,
-        index: Int, gen: Int, goal: String
+        index: Int, gen: Int, goal: String,
+        replanned: Boolean = false,
+        completed: List<String> = emptyList()
     ) {
         val control = XsAccessibilityService.instance
+        val before = screenFingerprint()
         var ok = true
         var waitMs = 1400L
         when (step.tool) {
@@ -2666,21 +2941,129 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
             else -> ok = false
         }
+        val stepLabel = step.tool.replace("_", " ") +
+            if (step.arg.isNotBlank()) " ${step.arg}" else ""
         if (!ok) {
+            agentStepFailed(step, steps, index, gen, goal,
+                replanned, completed,
+                "the action itself failed")
+            return
+        }
+        // Verify: did the screen actually change the way the
+        // step intended? say/wait/read_screen need no proof.
+        handler.postDelayed({
+            if (destroyed || gen != controlFlowGen) {
+                return@postDelayed
+            }
+            val after = screenFingerprint()
+            val changed = after.isNotBlank() && after != before
+            val verified = when (step.tool) {
+                "say", "wait", "read_screen" -> true
+                "type" -> changed ||
+                    after.contains(step.arg.take(24),
+                        ignoreCase = true)
+                "tap" -> changed ||
+                    !after.contains(step.arg, ignoreCase = true)
+                else -> changed
+            }
+            if (!verified) {
+                agentStepFailed(step, steps, index, gen, goal,
+                    replanned, completed,
+                    "screen did not change after the step")
+                return@postDelayed
+            }
+            showCaption(
+                "Step ${index + 1}/${steps.size} verified: " +
+                    stepLabel, 5000)
+            executeAgentStep(steps, index + 1, gen, goal,
+                replanned, completed + stepLabel)
+        }, waitMs)
+    }
+
+    /**
+     * A step failed or verified as no-change: replan ONCE
+     * from the current screen (completed steps are not
+     * repeated, dangerous taps still need his yes). A second
+     * failure stops honestly where it stands.
+     */
+    private fun agentStepFailed(
+        step: Agent.Step, steps: List<Agent.Step>,
+        index: Int, gen: Int, goal: String,
+        replanned: Boolean, completed: List<String>,
+        why: String
+    ) {
+        val stepLabel = step.tool.replace("_", " ") +
+            if (step.arg.isNotBlank()) " ${step.arg}" else ""
+        if (replanned || Agent.stepIsDangerous(step)) {
             setPose(R.drawable.pose_angry)
             say("I got stuck at step ${index + 1}, Isaac: " +
-                "${step.tool.replace("_", " ")} ${step.arg}. " +
-                "I stopped there — nothing else was done.")
+                "$stepLabel. I stopped there — nothing " +
+                "else was done.")
             captionAction(
                 "Agent stopped at step ${index + 1}: " +
-                    "${step.tool} ${step.arg} failed.")
+                    "$stepLabel failed ($why).")
             backToIdle(9000)
             scheduleWake(WAKE_RESTART_MS)
             return
         }
-        handler.postDelayed({
-            executeAgentStep(steps, index + 1, gen, goal)
-        }, waitMs)
+        val key = Prefs.geminiKey(this)
+        if (key.isBlank()) {
+            setPose(R.drawable.pose_angry)
+            say("I got stuck at step ${index + 1}, Isaac: " +
+                "$stepLabel.")
+            backToIdle(9000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        setPose(R.drawable.pose_think)
+        catView.state = CatState.THINKING
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        showCaption(
+            "Step ${index + 1} did not verify ($why) — " +
+                "replanning once…", 9000)
+        val screen = XsAccessibilityService.instance
+            ?.readScreenTexts(30).orEmpty()
+            .map { Eyes.maskSecrets(it) }
+        Thread {
+            val newSteps = GeminiClient.planSteps(
+                key, goal, screen,
+                failedStep = stepLabel,
+                completedSteps = completed,
+                verifyNote = "Verification: $why.")
+            handler.post {
+                thinking = false
+                if (destroyed || gen != controlFlowGen) {
+                    return@post
+                }
+                val usable = newSteps.filter {
+                    it.tool != "say" || newSteps.size == 1
+                }
+                if (usable.isEmpty() ||
+                    (usable.size == 1 &&
+                        usable[0].tool == "say")
+                ) {
+                    setPose(R.drawable.pose_angry)
+                    say(usable.firstOrNull()?.arg
+                        ?: ("I got stuck at step " +
+                            "${index + 1}, Isaac: $stepLabel. " +
+                            "I stopped there."))
+                    captionAction(
+                        "Agent stopped: $stepLabel ($why), " +
+                            "replan found no safe way.")
+                    backToIdle(9000)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return@post
+                }
+                captionAction(
+                    "Replan: " + usable.joinToString(" → ") {
+                        it.tool + if (it.arg.isNotBlank())
+                            " ${it.arg}" else ""
+                    })
+                executeAgentStep(usable, 0, gen, goal,
+                    replanned = true, completed = completed)
+            }
+        }.start()
     }
 
     // ---------- sentry mode ----------
@@ -3581,8 +3964,24 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         thinkingSince = SystemClock.elapsedRealtime()
         handler.removeCallbacks(wakeRunnable)
         val key = Prefs.geminiKey(this)
+        val budget = Prefs.reasoningBudget(this)
+        // Money/video/tutor/interview/journal/people prompts
+        // are hard questions in disguise: same critic pass,
+        // same quota guard. Translate/cooking stay single-call.
+        val selfCheck = topic in setOf(
+            "money", "video", "tutor", "interview",
+            "journal", "people") &&
+            budget != Prefs.ReasoningBudget.FAST &&
+            key.isNotBlank() && SmartBrain.claimSelfCheck(this)
         Thread {
-            val answer = GeminiClient.vision(key, prompt, null)
+            val answer = if (topic == "translate" ||
+                topic == "cooking"
+            ) {
+                GeminiClient.vision(key, prompt, null)
+            } else {
+                GeminiClient.checkedPrompt(
+                    key, prompt, budget, selfCheck)
+            }
             handler.post {
                 thinking = false
                 if (destroyed) return@post
@@ -6177,9 +6576,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             val topWords = commandAlts[0].split(" ").filter { it.isNotBlank() }
             val oneWordCommands = setOf(
                 "sleep", "notes", "anime", "weather", "battery", "sentry",
-                "time", "date", "reminders", "timers", "hi", "hello"
+                "time", "date", "reminders", "timers", "hi", "hello",
+                // Feedback on the last brain answer.
+                "wrong", "incorrect"
             )
+            val answeringClarify = pendingSmartClarify.isNotBlank() &&
+                SystemClock.elapsedRealtime() -
+                    pendingSmartClarifyAt < 90_000
             if (alwaysHear() && !anyWake && topWords.size < 2 &&
+                !answeringClarify &&
                 Comprehension.clean(commandAlts[0]) !in oneWordCommands
             ) {
                 showCaption("Heard: “$heard”", 2000)

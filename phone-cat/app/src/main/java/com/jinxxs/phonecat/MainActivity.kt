@@ -1026,41 +1026,125 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
 
-        root.addView(label("Answer speed", 16f, Color.WHITE))
         root.addView(label(
-            "Fast (default in command mode): shortest prompt, " +
-            "fastest Gemini model first, short answers — he " +
-            "starts talking sooner, and says a quick \"hmm…\" " +
-            "after about a second if the brain is slow. Smart: " +
-            "full bro brain, best model first, slower. " +
-            "\"Let's talk\" free talk always stays human.",
+            "Smart brain — reasoning budget", 16f, Color.WHITE))
+        root.addView(label(
+            "Hard questions (why/how, plans, compare, code, " +
+            "maths, money) are detected automatically and get " +
+            "deeper Hydrogen thinking. Balanced (default): " +
+            "MEDIUM thinking, hard questions deeper + a critic " +
+            "self-check pass before he speaks. Max smart: HIGH " +
+            "thinking + critic on every hard question — " +
+            "smartest, slowest, most free quota. Fast: LOW " +
+            "thinking, quick answers, hard questions still " +
+            "think deeper but no critic. Current-fact questions " +
+            "(news, scores, weather) are grounded in live data " +
+            "first; price/latest asks open a web search instead " +
+            "of inventing a number. Caption shows his " +
+            "confidence. Say \"good answer\" / \"bad answer\" / " +
+            "\"wrong\" after an answer and he saves the lesson. " +
+            "Voice: \"fast mode\" / \"balanced mode\" / " +
+            "\"max smart mode\". All free — same Gemini key.",
             13f, Color.rgb(190, 215, 255)
         ))
-        val speedGroup = RadioGroup(this).apply {
+        val budgetGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
         }
-        val currentSpeed = Prefs.brainSpeed(this)
-        for ((speed, text) in listOf(
-            Prefs.BrainSpeed.FAST to
-                "Fast answers (default) — command mode, quick replies.",
-            Prefs.BrainSpeed.SMART to
-                "Smart answers — full brain, best model first."
+        val currentBudget = Prefs.reasoningBudget(this)
+        for ((budget, text) in listOf(
+            Prefs.ReasoningBudget.FAST to
+                "Fast — quick answers, LOW thinking, " +
+                "no self-check.",
+            Prefs.ReasoningBudget.BALANCED to
+                "Balanced (default) — MEDIUM thinking, " +
+                "hard questions deeper + self-check.",
+            Prefs.ReasoningBudget.MAX_SMART to
+                "Max smart — HIGH thinking + self-check " +
+                "on every hard question."
         )) {
-            speedGroup.addView(RadioButton(this).apply {
+            budgetGroup.addView(RadioButton(this).apply {
                 this.text = text
                 setTextColor(Color.rgb(190, 215, 255))
-                isChecked = speed == currentSpeed
+                isChecked = budget == currentBudget
                 setOnClickListener {
-                    Prefs.setBrainSpeed(this@MainActivity, speed)
-                    toast(
-                        if (speed == Prefs.BrainSpeed.FAST)
-                            "Fast answers on."
-                        else "Smart answers on."
-                    )
+                    Prefs.setReasoningBudget(
+                        this@MainActivity, budget)
+                    toast(when (budget) {
+                        Prefs.ReasoningBudget.FAST ->
+                            "Fast mode on."
+                        Prefs.ReasoningBudget.BALANCED ->
+                            "Balanced mode on."
+                        Prefs.ReasoningBudget.MAX_SMART ->
+                            "Max smart on — deepest thinking."
+                    })
                 }
             })
         }
-        root.addView(speedGroup)
+        root.addView(budgetGroup)
+        val smartStatusView = label("", 13f,
+            Color.rgb(190, 215, 255))
+        fun refreshSmartStatus() {
+            smartStatusView.text =
+                "Self-checks today: " +
+                SmartBrain.selfChecksToday(this@MainActivity) +
+                " / " +
+                Prefs.smartSelfCheckDailyCap(this@MainActivity) +
+                " · feedback lessons: " +
+                SmartBrain.lessonCount(this@MainActivity)
+        }
+        refreshSmartStatus()
+        root.addView(CheckBox(this).apply {
+            text = "Self-check hard answers (critic pass, " +
+                "one extra free-Gemini call each)"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.smartSelfCheckOn(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.setSmartSelfCheckOn(
+                    this@MainActivity, checked)
+                refreshSmartStatus()
+                toast(if (checked) {
+                    "Self-check on for hard questions."
+                } else {
+                    "Self-check off — draft answers spoken."
+                })
+            }
+        })
+        root.addView(label(
+            "Quota guard — max self-checks per day:",
+            13f, Color.GRAY))
+        val capGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+        }
+        val currentCap = Prefs.smartSelfCheckDailyCap(this)
+        for (cap in listOf(5, 20, 50)) {
+            capGroup.addView(RadioButton(this).apply {
+                text = "$cap/day"
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = cap == currentCap
+                setOnClickListener {
+                    Prefs.setSmartSelfCheckDailyCap(
+                        this@MainActivity, cap)
+                    refreshSmartStatus()
+                    toast("Self-check cap: $cap per day.")
+                }
+            })
+        }
+        root.addView(capGroup)
+        root.addView(smartStatusView)
+        root.addView(button("Clear feedback lessons") {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Clear feedback lessons?")
+                .setMessage(
+                    "Deletes every good/bad-answer lesson xs " +
+                        "learned. Learned memory stays.")
+                .setPositiveButton("Clear") { _, _ ->
+                    SmartBrain.clearLessons(this)
+                    refreshSmartStatus()
+                    toast("Feedback lessons cleared.")
+                }
+                .setNegativeButton("Keep", null)
+                .show()
+        })
 
         root.addView(label("3) His voice", 16f, Color.WHITE))
         val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }

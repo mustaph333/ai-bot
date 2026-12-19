@@ -85,6 +85,36 @@ object LearnedMemory {
             .replace(Regex("\\s+"), " ").trim()
 
     /**
+     * The "slot" a fact fills, for contradiction updates:
+     * "Isaac lives in Tangier" and later "Isaac lives in
+     * Agadir" share slot "lives"; likes/hates of the same
+     * thing share "taste:<thing>". Null = no slot, facts
+     * simply accumulate.
+     */
+    private fun slotOf(text: String): String? {
+        val t = normalize(text)
+        Regex("^isaac lives in ").find(t)?.let { return "lives" }
+        Regex("^isaac is from ").find(t)?.let { return "from" }
+        Regex("^call him ").find(t)?.let { return "call-name" }
+        Regex("^isaac works (as|at) ").find(t)?.let { return "works" }
+        Regex("^isaac s job is ").find(t)?.let { return "works" }
+        Regex("^isaac is (learning|studying) ").find(t)
+            ?.let { return "learning" }
+        Regex("^isaac s favourite (.+?) is ").find(t)?.let {
+            return "favourite:" + it.groupValues[1].trim()
+        }
+        Regex("^isaac (likes|loves|hates|dislikes|prefers) (.+)$")
+            .find(t)?.let {
+                return "taste:" + it.groupValues[2].trim()
+            }
+        Regex("^isaac (liked|disliked) answers about (.+)$")
+            .find(t)?.let {
+                return "feedback:" + it.groupValues[2].trim()
+            }
+        return null
+    }
+
+    /**
      * Save one learned item. Returns true only if it is new.
      * Refuses secrets, empties, over-long text and near-duplicates.
      */
@@ -94,6 +124,14 @@ object LearnedMemory {
         val entries = loadEntries(ctx)
         val norm = normalize(text)
         if (entries.any { normalize(it.text) == norm }) return false
+        // Contradiction update: a newer fact about the same
+        // slot (lives in / favourite X / call him / works /
+        // learning / likes-vs-hates) REPLACES the older one,
+        // so the prompt never carries both sides.
+        val slot = slotOf(text)
+        if (slot != null) {
+            entries.removeAll { slotOf(it.text) == slot }
+        }
         entries.add(Entry(type, text, System.currentTimeMillis()))
         saveEntries(ctx, entries)
         return true
@@ -133,13 +171,31 @@ object LearnedMemory {
     fun promptBlock(ctx: Context, query: String, max: Int = 12): String {
         val all = loadEntries(ctx)
         if (all.isEmpty()) return ""
-        val qWords = normalize(query).split(" ").filter { it.length > 2 }.toSet()
+        val qWords = SmartBrain.keywords(query)
+        val now = System.currentTimeMillis()
+        fun typeWeight(type: String): Double = when (type) {
+            "correction" -> 4.0
+            "feedback" -> 3.0
+            "preference" -> 2.0
+            "routine" -> 1.5
+            else -> 1.0
+        }
         val ranked = all.sortedWith(
             compareByDescending<Entry> { e ->
-                normalize(e.text).split(" ").count { it in qWords }
+                val overlap = SmartBrain.keywords(e.text)
+                    .count { it in qWords }
+                // Age in days, capped: fresh memories edge out
+                // stale ones at equal relevance, never dominate.
+                val ageDays = ((now - e.at) / 86_400_000L)
+                    .coerceIn(0L, 90L).toDouble()
+                overlap * 10.0 + typeWeight(e.type) +
+                    (90.0 - ageDays) / 90.0
             }.thenByDescending { it.at }
         ).take(max)
-        return ranked.joinToString("\n") { "- (${it.type}) ${it.text}" }
+        return ranked.joinToString("\n") {
+            "- (${it.type}) ${it.text}"
+        } + "\n(If two memories conflict, the newer " +
+            "correction wins; say what changed.)"
     }
 
     // ---------- local extraction rules (no key needed) ----------
@@ -192,6 +248,25 @@ object LearnedMemory {
             if (what.length in 2..30 && value.length in 1..60) {
                 learn("preference", "Isaac's favourite $what is $value")
             }
+        }
+        // Corrections replace the old slot value (slotOf):
+        // "actually i live in Agadir now", "i no longer like X".
+        after("actually i live in ")?.let {
+            learn("correction", "Isaac lives in " +
+                it.removeSuffix(" now").trim())
+        }
+        after("i moved to ")?.let {
+            learn("correction", "Isaac lives in $it")
+        }
+        after("i no longer like ")?.let {
+            learn("correction", "Isaac dislikes $it")
+        }
+        after("i no longer love ")?.let {
+            learn("correction", "Isaac dislikes $it")
+        }
+        after("i stopped learning ")?.let {
+            learn("correction", "Isaac is learning " +
+                "something else, not $it")
         }
         // "remember that ..." also becomes learned memory (the note
         // itself is saved by the remember command in OverlayService).
