@@ -31,7 +31,7 @@ object Comprehension {
         ALARM, BATTERY, TIME, DATE, MEMORY, NOTES, SLEEP,
         GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT,
         PHONE_CONTROL, NOTIFICATION, EYES, JARVIS, JARVIS2, AGENT,
-        SENTRY, MULTI_TASK
+        SENTRY, MULTI_TASK, USAGE_PATTERNS
     }
 
     /** What to do with a heard phrase. */
@@ -74,6 +74,7 @@ object Comprehension {
         "tokyo revengers" to "tokyo revengers",
         "tokyo revenger" to "tokyo revengers",
         // commands / abilities
+        "my usual app" to "my usual app", "usual aps" to "usual apps",
         "remind her" to "remind me", "remind air" to "remind me",
         "remainder" to "reminder", "reminders" to "reminders",
         "time her" to "timer", "timers" to "timers",
@@ -421,6 +422,9 @@ object Comprehension {
         // Before everything else so "sentry mode on" and
         // "flashlight on and weather" never become chat.
         if (Sentry.parse(t) != null) return Intent.SENTRY
+        if (UsagePatterns.parse(t) != null) {
+            return Intent.USAGE_PATTERNS
+        }
         if (MultiTask.segments(t).size >= 2) {
             return Intent.MULTI_TASK
         }

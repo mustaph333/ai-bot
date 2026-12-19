@@ -46,6 +46,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var jarvis2Status: TextView? = null
     private var sentryStatus: TextView? = null
     private var sentryArmBox: CheckBox? = null
+    private var usageStatus: TextView? = null
     private var voiceStatus: TextView? = null
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
@@ -688,6 +689,106 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 Prefs.setMultiTaskOn(this@MainActivity, on)
                 refreshSentryStatus()
             }
+        })
+
+                root.addView(label(
+            "Usage patterns — your usual apps", 16f,
+            Color.WHITE))
+        root.addView(label(
+            "xs watches which app is in front (name only, " +
+            "on this phone) and learns your routines: " +
+            "opens by hour and weekday, how long you stay, " +
+            "and what you open after what. Say \"my usual " +
+            "apps\", \"what do i normally open now\" or " +
+            "\"open my usual app\". At the usual time he " +
+            "suggests the app and opens it only after your " +
+            "yes — unless you switch auto-open on below. " +
+            "Banking, wallet, password and authenticator " +
+            "apps are never watched, suggested or opened. " +
+            "Nothing leaves the phone. Watching needs " +
+            "phone control (accessibility) on; allowing " +
+            "usage access also lets him learn the last " +
+            "7 days at once.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val usageStatusView = label(
+            "", 13f, Color.rgb(190, 215, 255))
+        usageStatus = usageStatusView
+        root.addView(usageStatusView)
+        fun usageCheck(
+            text: String, checked: Boolean,
+            save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on ->
+                    save(on)
+                    refreshUsageStatus()
+                }
+            })
+        }
+        usageCheck(
+            "Watch my apps to learn routines (local only)",
+            Prefs.usageWatchOn(this)) {
+            Prefs.setUsageWatchOn(this, it)
+        }
+        usageCheck(
+            "Suggest my usual app at the usual time " +
+                "(opens only after my yes)",
+            Prefs.usageSuggestOn(this)) {
+            Prefs.setUsageSuggestOn(this, it)
+        }
+        usageCheck(
+            "Speak the suggestion (off = caption only)",
+            Prefs.usageSuggestSpeak(this)) {
+            Prefs.setUsageSuggestSpeak(this, it)
+        }
+        usageCheck(
+            "Auto-open my usual app at the usual time " +
+                "(no yes needed — off by default)",
+            Prefs.usageAutoOpen(this)) {
+            Prefs.setUsageAutoOpen(this, it)
+            if (it) toast(
+                "Auto-open ON: xs will open your usual " +
+                    "app at its usual time.")
+        }
+        root.addView(button(
+            "Allow usage access (learn last 7 days + " +
+                "screen time)") {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } catch (_: Exception) {
+                toast("Open Settings > Apps > Special " +
+                    "access > Usage access, switch on " +
+                    "xs phone cat.")
+            }
+        })
+        root.addView(button(
+            "Turn on phone control (watching + tap/type)") {
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) {
+                toast("Open Settings > Accessibility > " +
+                    "Installed apps > xs phone control.")
+            }
+        })
+        root.addView(button("Clear usage memory") {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Clear usage memory?")
+                .setMessage(
+                    "xs forgets your app habits, routines " +
+                        "and sequences. This cannot be undone.")
+                .setPositiveButton("Clear") { _, _ ->
+                    UsagePatterns.clear(this)
+                    toast("Usage memory cleared.")
+                    refreshUsageStatus()
+                }
+                .setNegativeButton("Keep", null)
+                .show()
         })
 
         root.addView(label("How he listens", 16f, Color.WHITE))
@@ -1431,6 +1532,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshJarvisStatus()
         refreshJarvis2Status()
         refreshSentryStatus()
+        refreshUsageStatus()
     }
 
     private fun refreshSentryStatus() {
@@ -1459,6 +1561,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             ", last alert $lastText" +
             ", multi-task " +
             (if (Prefs.multiTaskOn(this)) "on" else "off") + "."
+    }
+
+    private fun refreshUsageStatus() {
+        val view = usageStatus ?: return
+        view.text = UsagePatterns.statusLine(this)
     }
 
     private fun refreshJarvis2Status() {

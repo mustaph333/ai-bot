@@ -308,6 +308,25 @@ long-press for settings.
   nothing splits, so chat/free text ("remember milk and
   eggs") and single flows ("open whatsapp and tap chats")
   are never chopped. Switch in settings → Sentry.
+- **Usage patterns — your usual apps:** xs watches which
+  app is in front (package name only, via phone control;
+  dialogs/keyboards debounced out) and learns opens by
+  hour/weekday, average session length, and A→B sequences
+  ("after WhatsApp he usually opens Instagram"). Allowing
+  **usage access** backfills the last 7 days once; older
+  "apps xs opened" counts import too. Say **"my usual
+  apps"**, **"what do i normally open now"** or **"open my
+  usual app"**. At the usual time, on the home screen, he
+  suggests the predicted app (spoken or caption-only,
+  switchable; once per app per hour, max 3/day) and opens
+  it **only after your yes** — unless you explicitly switch
+  **Auto-open my usual app** on in settings (off by
+  default). **Banking, wallet, password and authenticator
+  apps are never watched, suggested or auto-opened.**
+  Everything stays on the phone, never sent to Gemini;
+  settings → **Usage patterns** has status, switches and
+  **Clear usage memory** (voice: "clear usage memory"
+  asks your yes first).
 - Phone voice (fallback / offline option): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
@@ -405,6 +424,7 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | *(price / latest fact)* | Opens a live web search instead of inventing a price/date; news/score/weather answers are grounded in live feeds first. |
 | `sentry mode on` / `sentry off` / `sentry status` | **Sentry guard:** armed + locked + sustained motion = alarm (switchable), front photo saved locally (needs camera permission in settings), coarse location logged, notification; Telegram photo/alert only if you saved your own bot token + chat id in settings (empty = local only). Disarm by voice, tap, settings, or unlocking. |
 | *(several commands, one breath)* | **Multi-task:** "flashlight on, add milk to shopping list and what is 20 percent of 140" runs in order, captioned Task 1/3…, dangerous steps ask your yes, `stop` cancels the rest. All segments must be commands or nothing splits. |
+| `my usual apps` / `what do i normally open now` / `open my usual app` | **Usage patterns:** learned app routines (hour/weekday opens, session length, A→B sequences), local only, banking/password apps excluded. Prediction needs repeated evidence — never invented. Proactive suggestion at the usual time asks your yes; auto-open only if you switched it on in settings → Usage patterns. |
 | `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
 | `command mode` | Back to command-first behaviour. |
 | `stop` | Cuts him off mid-speech; also cancels phone-control confirmations/flows. |
@@ -446,6 +466,14 @@ The APK is built by GitHub Actions, free:
    pick it up and walk, wait 8 more — alarm + photo + notification;
    unlock to stand down. Multi-task test: "flashlight on,
    weather and battery".
+4h. **Usage patterns** (settings → **Usage patterns**):
+   watching is on by default but needs **phone control**
+   (4b) to see which app is in front; tap **Allow usage
+   access** there too and he learns the last 7 days at
+   once. Suggestions ask your yes; **auto-open is off**
+   unless you switch it on. Banking/password apps are
+   never watched. Test after a day of normal use: say
+   `my usual apps`, then `open my usual app`.
 5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or
@@ -514,6 +542,17 @@ Stop him anytime: open the app → **Stop floating cat**.
   send until it is back online. Multi-task only splits
   clean command lists (max 5); anything ambiguous runs as
   one normal phrase instead of guessing.
+- **Usage-pattern limits, honestly:** predictions need
+  repeated evidence (3+ opens at that hour, a repeated
+  A→B sequence, or similar) so the first day he may say
+  "still learning" — that is honesty, not a bug. Watching
+  needs phone control on (or usage access for the 7-day
+  backfill); with both off he only learns apps he opens
+  himself. Suggestions only appear on the home screen so
+  he never interrupts an app you are using, max 3 a day.
+  Excluded banking/password apps are matched by name —
+  an obscurely named finance app could slip through;
+  switch watching off or clear usage memory any time.
 - **Not real Siri, not literally bro.** The brain is Gemini (your free
   key/quota) + learned memory + a bro-style prompt. No access to
   bro's chats/accounts/files. Phone control (Accessibility, only if

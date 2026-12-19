@@ -41,10 +41,25 @@ class XsAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No event logging, no screen-content collection. xs only
-        // looks at the screen when Isaac gives a phone-control
-        // command ("tap …", "read screen", WhatsApp flow).
+        // No screen-content collection. xs only looks at the
+        // screen when Isaac gives a phone-control command
+        // ("tap …", "read screen", WhatsApp flow).
+        // Usage patterns (Isaac asked 2026-12-19): window-state
+        // events tell UsagePatterns which app came forward, so
+        // he learns routines. Package name only — no screen
+        // text, nothing leaves the phone, banking/password
+        // apps excluded there, switchable in settings.
         if (instance == null) instance = this
+        try {
+            if (event?.eventType ==
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            ) {
+                UsagePatterns.onForegroundSeen(
+                    this, event.packageName?.toString())
+            } else {
+                UsagePatterns.confirmPending(this)
+            }
+        } catch (_: Exception) { }
     }
 
     override fun onInterrupt() {}

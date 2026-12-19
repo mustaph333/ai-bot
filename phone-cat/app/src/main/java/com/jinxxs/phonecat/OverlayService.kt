@@ -239,6 +239,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 Intent.ACTION_SCREEN_OFF -> {
                     // One of the only stops: screen off.
                     screenOn = false
+                    UsagePatterns.onScreenOff(this@OverlayService)
                     // Sentry grace restarts at lock: 10s to
                     // put the phone down after locking it.
                     if (Prefs.sentryArmed(this@OverlayService)) {
@@ -829,9 +830,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     Calendar.FRIDAY ->
                         parts.add("Tokyo Revengers drops today at 19:30.")
                 }
-                LearnedMemory.usualAppNow(this)?.let { app ->
-                    parts.add("You usually open $app around now — say the word.")
-                }
+                (UsagePatterns.predict(this)?.label
+                    ?: LearnedMemory.usualAppNow(this))
+                    ?.let { app ->
+                        parts.add("You usually open $app " +
+                            "around now — say open my " +
+                            "usual app.")
+                    }
                 if (Prefs.jarvisBriefing(this)) {
                     LocalAbilities.batteryPercent(this)?.let { pct ->
                         parts.add("Battery $pct percent.")
@@ -1283,6 +1288,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         pendingSmartClarify = ""
 
+        // ---- usage patterns: usual apps / open predicted ----
+        UsagePatterns.parse(lower)?.let { command ->
+            lastCommandText = text
+            handleUsagePatterns(command)
+            return
+        }
+
         // ---- Jarvis wave 2 commands ----
         Jarvis2.parse(lower)?.let { command ->
             lastCommandText = text
@@ -1641,16 +1653,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (lower.contains("favourite app") || lower.contains("favorite app") ||
             lower.contains("most used app")
         ) {
-            val favourites = LearnedMemory.favouriteApps(this)
             answerLocal(
-                if (favourites.isEmpty()) {
-                    "Not enough yet, Isaac. Ask me to open apps and I learn."
-                } else {
-                    "Your most opened through me: " +
-                        favourites.joinToString(", ") {
-                            "${it.first} (${it.second})"
-                        } + "."
-                },
+                UsagePatterns.usualAppsLine(this),
                 "favourites"
             )
             return
@@ -4969,6 +4973,201 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ---------- usage patterns ----------
+    private var lastUsagePatternCheckAt = 0L
+
+    private fun openPredicted(pred: UsagePatterns.Prediction) {
+        val opened = pred.pkg?.let { pkg ->
+            try {
+                val intent = packageManager
+                    .getLaunchIntentForPackage(pkg)
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    pred.label
+                } else null
+            } catch (_: Exception) { null }
+        } ?: AppCommands.openApp(this, pred.label)
+        if (opened != null) {
+            markAppOpened()
+            setPose(R.drawable.pose_happy)
+            say("Opening $opened, your usual app now.")
+            showCaption("Opening $opened — ${pred.reason}.", 7000)
+            recordHistory(lastCommandText, "Opening $opened.")
+        } else {
+            setPose(R.drawable.pose_angry)
+            say("I could not open ${pred.label}, Isaac — " +
+                "maybe it was uninstalled.")
+            showCaption("${pred.label} not found.", 6000)
+        }
+        backToIdle(6000)
+    }
+
+    private fun handleUsagePatterns(
+        command: UsagePatterns.Command
+    ) {
+        when (command) {
+            UsagePatterns.Command.USUAL_APPS -> {
+                setPose(R.drawable.pose_happy)
+                val line = UsagePatterns.usualAppsLine(this)
+                say(line)
+                showCaption(line.take(300), 10000)
+                recordHistory(lastCommandText, line)
+                backToIdle(10000)
+            }
+            UsagePatterns.Command.USUAL_NOW -> {
+                val pred = UsagePatterns.predict(this)
+                if (pred == null) {
+                    say("No clear usual app at this hour yet, " +
+                        "Isaac. Keep using your phone and I " +
+                        "learn — say my usual apps to see " +
+                        "what I know so far.")
+                    showCaption(
+                        "No prediction yet — still learning.",
+                        7000)
+                } else {
+                    setPose(R.drawable.pose_happy)
+                    say("Around now you normally open " +
+                        "${pred.label} — ${pred.reason}. " +
+                        "Say open my usual app and I open it.")
+                    showCaption(
+                        "Usual now: ${pred.label} " +
+                            "(${pred.reason}).", 9000)
+                }
+                backToIdle(9000)
+            }
+            UsagePatterns.Command.OPEN_USUAL -> {
+                val pred = UsagePatterns.predict(this)
+                if (pred == null) {
+                    // Fall back to the all-time favourite only
+                    // when he explicitly asked to open it.
+                    val top = UsagePatterns.usualApps(this, 1)
+                        .firstOrNull()
+                    if (top == null) {
+                        say("I do not know your usual app " +
+                            "yet, Isaac. Use your phone " +
+                            "normally for a day and ask again.")
+                        showCaption(
+                            "Still learning your apps.", 7000)
+                        backToIdle(7000)
+                    } else {
+                        openPredicted(UsagePatterns.Prediction(
+                            top.label,
+                            top.pkg.takeUnless {
+                                it.startsWith("legacy:")
+                            },
+                            0.0, "your most used app"))
+                    }
+                } else {
+                    openPredicted(pred)
+                }
+            }
+            UsagePatterns.Command.CLEAR -> {
+                askConfirm("clear your usage memory") {
+                    UsagePatterns.clear(this)
+                    say("Usage memory cleared, Isaac. " +
+                        "I forgot your app habits.")
+                    showCaption("Usage memory cleared.", 6000)
+                    backToIdle(6000)
+                }
+            }
+            UsagePatterns.Command.WATCH_ON -> {
+                Prefs.setUsageWatchOn(this, true)
+                say("Watching your apps again, Isaac — " +
+                    "names only, on this phone, banking " +
+                    "and password apps never watched.")
+                backToIdle(7000)
+            }
+            UsagePatterns.Command.WATCH_OFF -> {
+                Prefs.setUsageWatchOn(this, false)
+                UsagePatterns.onScreenOff(this)
+                say("Stopped watching your apps, Isaac. " +
+                    "Say watch my apps to restart.")
+                backToIdle(6000)
+            }
+            UsagePatterns.Command.SUGGEST_ON -> {
+                Prefs.setUsageSuggestOn(this, true)
+                say("App suggestions on, Isaac. I suggest, " +
+                    "you say yes — I never open without it.")
+                backToIdle(7000)
+            }
+            UsagePatterns.Command.SUGGEST_OFF -> {
+                Prefs.setUsageSuggestOn(this, false)
+                say("App suggestions off, Isaac.")
+                backToIdle(5000)
+            }
+            UsagePatterns.Command.AUTO_OPEN_ON -> {
+                Prefs.setUsageAutoOpen(this, true)
+                say("Auto-open routine on, Isaac. At the " +
+                    "usual time I open your usual app " +
+                    "myself. Banking and password apps " +
+                    "never. Say auto open routine off " +
+                    "to stop.")
+                showCaption("Auto-open routine ON.", 8000)
+                backToIdle(9000)
+            }
+            UsagePatterns.Command.AUTO_OPEN_OFF -> {
+                Prefs.setUsageAutoOpen(this, false)
+                say("Auto-open routine off, Isaac. " +
+                    "Suggestions only, your yes opens.")
+                backToIdle(6000)
+            }
+            UsagePatterns.Command.STATUS -> {
+                val line = UsagePatterns.statusLine(this)
+                say(line)
+                showCaption(line.take(300), 10000)
+                backToIdle(10000)
+            }
+        }
+    }
+
+    /**
+     * Proactive usual-app suggestion, throttled to once a
+     * minute: only on the home screen (never interrupting an
+     * app he is using), only with a strong prediction, once
+     * per app per hour-slot, max 3 a day. Suggestion asks his
+     * yes; auto-open happens ONLY if he explicitly switched
+     * that on. Banking/password apps are never predicted.
+     */
+    private fun usagePatternsWatchdog() {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastUsagePatternCheckAt < 60_000) return
+        lastUsagePatternCheckAt = nowMs
+        try { UsagePatterns.confirmPending(this) }
+        catch (_: Exception) { }
+        if (!screenOn || speaking || thinking ||
+            manualListeningPaused ||
+            Prefs.gameModeQuiet(this)) return
+        if (!Prefs.usageWatchOn(this) ||
+            !Prefs.learningOn(this)) return
+        if (!Prefs.usageSuggestOn(this) &&
+            !Prefs.usageAutoOpen(this)) return
+        if (pendingConfirmAction != null) return
+        val fg = UsagePatterns.currentForeground(this)
+        if (!UsagePatterns.isHomeOrSelf(this, fg)) return
+        val pred = UsagePatterns.predict(this) ?: return
+        if (!UsagePatterns.claimSuggestionSlot(
+                this, pred.label)) return
+        if (Prefs.usageAutoOpen(this)) {
+            lastCommandText = "auto-open routine"
+            openPredicted(pred)
+        } else if (Prefs.usageSuggestSpeak(this)) {
+            askConfirm("open ${pred.label}") {
+                openPredicted(pred)
+            }
+            showCaption(
+                "You usually open ${pred.label} around " +
+                    "now (${pred.reason}). Say yes to open.",
+                12000)
+        } else {
+            setPose(R.drawable.pose_wave)
+            showCaption(
+                "You usually open ${pred.label} around " +
+                    "now. Say: open my usual app.", 12000)
+            backToIdle(12000)
+        }
+    }
+
     /**
      * Wave-2 watchdog work, throttled: prayer-time announce,
      * focus end, health reminders, anti-scroll nudge,
@@ -5927,6 +6126,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // allows; expiry keeps them from going stale.
         tryAnnounceQueuedNotif()
         checkLocationReminders()
+        usagePatternsWatchdog()
         jarvis2Watchdog()
         if (shouldAmbientListen() && !speaking && !thinking &&
             !listeningForCommand && !recognizerBusy

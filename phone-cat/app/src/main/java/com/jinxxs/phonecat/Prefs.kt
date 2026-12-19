@@ -525,6 +525,36 @@ object Prefs {
     fun setMultiTaskOn(ctx: Context, on: Boolean) =
         prefs(ctx).edit().putBoolean("multi_task_on", on).apply()
 
+    // ---- usage patterns (2026-12-19) ----
+    /** Watch foreground apps to learn routines. Default on
+     *  (Isaac asked for it); banking/password apps excluded,
+     *  everything local. Also respects the learning switch. */
+    fun usageWatchOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("usage_watch_on", true)
+    fun setUsageWatchOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("usage_watch_on", on).apply()
+    /** Proactive "you usually open X now" suggestion.
+     *  Default on, suggestion only — opening needs his yes. */
+    fun usageSuggestOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("usage_suggest_on", true)
+    fun setUsageSuggestOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("usage_suggest_on", on).apply()
+    /** Speak the suggestion (true) or caption only (false). */
+    fun usageSuggestSpeak(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("usage_suggest_speak", true)
+    fun setUsageSuggestSpeak(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("usage_suggest_speak", on).apply()
+    /** Auto-open the predicted usual app at its usual time.
+     *  Default OFF — only Isaac's explicit switch turns it on;
+     *  banking/password apps are never auto-opened. */
+    fun usageAutoOpen(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("usage_auto_open", false)
+    fun setUsageAutoOpen(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("usage_auto_open", on).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

@@ -311,6 +311,9 @@ object LearnedMemory {
     fun recordAppUse(ctx: Context, appDisplayName: String) {
         val app = appDisplayName.trim()
         if (app.isEmpty()) return
+        // Banking/password apps are never learned (usage
+        // patterns privacy rule, 2026-12-19).
+        if (UsagePatterns.isSensitive("", app)) return
         val usage = loadUsage(ctx)
         usage.put(app, usage.optInt(app, 0) + 1)
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -348,5 +351,33 @@ object LearnedMemory {
             if (score > bestScore) { bestScore = score; best = app }
         }
         return if (bestScore >= 6) best else null
+    }
+
+    /** Legacy usage export for UsagePatterns import:
+     *  label -> (hour -> opens); hour -1 = total-only. */
+    fun legacyUsage(ctx: Context): Map<String, Map<Int, Int>> {
+        val usage = loadUsage(ctx)
+        val out = mutableMapOf<String, MutableMap<Int, Int>>()
+        val keys = usage.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val at = key.lastIndexOf('@')
+            if (at > 0) {
+                val app = key.substring(0, at)
+                val hour = key.substring(at + 1).toIntOrNull()
+                    ?: continue
+                out.getOrPut(app) { mutableMapOf() }[hour] =
+                    usage.optInt(key, 0)
+            } else {
+                val m = out.getOrPut(key) { mutableMapOf() }
+                if (m.isEmpty()) m[-1] = usage.optInt(key, 0)
+            }
+        }
+        return out
+    }
+
+    /** Clear legacy app-usage counts (usage memory clear). */
+    fun clearUsage(ctx: Context) {
+        prefs(ctx).edit().remove("app_usage").apply()
     }
 }
