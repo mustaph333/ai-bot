@@ -21,7 +21,7 @@ long-press for settings.
   wake loop ignores his own voice.
   - Say **"watch anime"** → browser search for animenana.
   - Say **"ARC Raiders"** → he says honestly it's a PC game and opens its Steam page.
-- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` (2.5-flash 404s on new projects); exact Google error shown if all fail. Hearing: "x"-centred variants (x/ex/eggs/axis/hey x… plus xs), top-3 recognition alternatives, longer silence tolerance.
+- Brain: Gemini with **your own free key**, entered in the app, stored only on the phone. Model chain `gemini-4-hydrogen` first (free tier only; thinking LOW in fast mode / MEDIUM smart, no temperature — Gemini 4 ignores sampling controls) → `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` on 400/403/404/410/429/503. Vision/eyes use the same chain. Exact Google error shown if all fail. Hearing: "x"-centred variants (x/ex/eggs/axis/hey x… plus xs), top-3 recognition alternatives, longer silence tolerance.
 - Memory: say `remember ...`, he saves it on the phone and uses it in answers. Say `my notes` to hear them.
 - **Learning (Siri-like, on by default):** after each chat he extracts
   durable facts, preferences, routines and corrections (local rules +

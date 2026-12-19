@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v2.9.2 — your own free AI agent, like bro
+# Desktop Cat 💙 v2.9.3 — your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,10 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "xs, ...".
 Drag it anywhere. Right-click it for the menu.
 ```
+
+## What's new in v2.9.3 — Gemini 4 Hydrogen brain
+
+Brain upgraded to `gemini-4-hydrogen` first (free tier only), thinking MEDIUM, no temperature (Gemini 4 ignores it); falls back `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` on 400/403/404/410/429/503. Vision uses the same chain. Old config.py pinning 3.8 still gets Hydrogen first.
 
 ## What's new in v2.9.2 — Gemini model fix
 

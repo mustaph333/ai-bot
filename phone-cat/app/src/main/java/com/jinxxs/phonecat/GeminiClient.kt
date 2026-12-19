@@ -19,12 +19,16 @@ import java.net.URL
  * access to bro's chats, accounts, files or tools. README says so.
  */
 object GeminiClient {
-    // 2.5-flash 404s on Isaac's new project; try newest first.
-    private val MODELS_SMART =
-        listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash")
-    // Fast order: lite answers sooner; 503/429 falls through.
-    private val MODELS_FAST =
-        listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash")
+    // Gemini 4 Hydrogen first (free tier, generateContent).
+    // Hydrogen: no temperature/topP/topK; thinkingLevel instead
+    // (LOW fast / MEDIUM smart; default HIGH is slow). Any
+    // 400/403/404/410/429/503 falls through to the 3.x chain.
+    private val MODELS_SMART = listOf(
+        "gemini-4-hydrogen", "gemini-3.8-flash",
+        "gemini-3.5-flash-lite", "gemini-3.6-flash")
+    private val MODELS_FAST = listOf(
+        "gemini-4-hydrogen", "gemini-3.5-flash-lite",
+        "gemini-3.8-flash", "gemini-3.6-flash")
 
     private val SYSTEM = """
         You are xs, Isaac's blue cat — his phone pet with a bro brain.
@@ -321,18 +325,24 @@ object GeminiClient {
                     .put("data", imageBase64)
             ))
         }
-        val body = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().apply {
-                put("parts", parts)
-            }))
-            // Token cap = shorter answers = sooner speech.
-            put("generationConfig", JSONObject()
-                .put("maxOutputTokens", maxTokens)
-                .put("temperature", 0.7))
-        }.toString()
-
         var lastError = "Gemini error. Try again in a bit."
         for (model in if (fast) MODELS_FAST else MODELS_SMART) {
+            val genConfig = JSONObject()
+                .put("maxOutputTokens", maxTokens)
+            if (model == "gemini-4-hydrogen") {
+                // Gemini 4 ignores/rejects sampling controls;
+                // thinking level is the latency knob.
+                genConfig.put("thinkingConfig", JSONObject()
+                    .put("thinkingLevel", if (fast) "LOW" else "MEDIUM"))
+            } else {
+                genConfig.put("temperature", 0.7)
+            }
+            val body = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("parts", parts)
+                }))
+                put("generationConfig", genConfig)
+            }.toString()
             val url = URL(
                 "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
             )
@@ -353,7 +363,13 @@ object GeminiClient {
                     val candidates = JSONObject(text).optJSONArray("candidates")
                     val parts = candidates?.optJSONObject(0)
                         ?.optJSONObject("content")?.optJSONArray("parts")
-                    val answer = parts?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
+                    val answer = buildString {
+                        if (parts != null) for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (part.optBoolean("thought")) continue
+                            append(part.optString("text"))
+                        }
+                    }.trim()
                     if (answer.isNotEmpty()) return answer to null
                     lastError = "Empty answer from $model. Ask me again."
                     continue

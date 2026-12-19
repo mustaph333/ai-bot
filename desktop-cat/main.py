@@ -66,7 +66,7 @@ class DesktopCat:
         self.memory = memory_module.Memory()
         self.brain = brain_module.GeminiBrain(
             api_key=API_KEY,
-            model=getattr(config, "GEMINI_MODEL", "gemini-3.8-flash"),
+            model=getattr(config, "GEMINI_MODEL", "gemini-4-hydrogen"),
             user_name=getattr(config, "USER_NAME", "Isaac"),
         )
         self.ui = CatUI(

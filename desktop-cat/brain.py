@@ -110,13 +110,18 @@ class GeminiBrain(Brain):
         self.model = model
         self.user_name = user_name
 
-    # gemini-2.5-flash 404s on Isaac's new project; chain newest first.
-    MODEL_CHAIN = ["gemini-3.8-flash", "gemini-3.5-flash-lite",
-                   "gemini-3.6-flash"]
+    # Gemini 4 Hydrogen first (free tier). No temperature on
+    # Gemini 4; thinkingLevel MEDIUM (default HIGH is slow).
+    # 400/403/404/410/429/503 falls through to the 3.x chain.
+    MODEL_CHAIN = ["gemini-4-hydrogen", "gemini-3.8-flash",
+                   "gemini-3.5-flash-lite", "gemini-3.6-flash"]
 
     def _call(self, parts):
-        models = [self.model] + [m for m in self.MODEL_CHAIN
-                                 if m != self.model]
+        # Known models use chain order (Hydrogen first even if
+        # an old config.py pins 3.8); custom model goes first.
+        models = (list(self.MODEL_CHAIN)
+                  if self.model in self.MODEL_CHAIN
+                  else [self.model] + list(self.MODEL_CHAIN))
         last = None
         for model in models:
             response = requests.post(
@@ -124,10 +129,15 @@ class GeminiBrain(Brain):
                 headers={"x-goog-api-key": self.api_key,
                          "Content-Type": "application/json"},
                 json={"contents": [{"parts": parts}],
-                      "generationConfig": {"temperature": 0.8}},
+                      "generationConfig": (
+                          {"thinkingConfig":
+                           {"thinkingLevel": "MEDIUM"}}
+                          if model == "gemini-4-hydrogen"
+                          else {"temperature": 0.8})},
                 timeout=45,
             )
-            if response.status_code in (400, 403, 404, 410):
+            if response.status_code in (400, 403, 404, 410, 429,
+                                        500, 502, 503, 504):
                 try:
                     msg = response.json()["error"]["message"]
                 except Exception:
@@ -138,7 +148,10 @@ class GeminiBrain(Brain):
             response.raise_for_status()
             data = response.json()
             self.model = model  # stick with the one that works
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            parts_out = (data["candidates"][0]["content"]
+                         .get("parts", []))
+            return "".join(p.get("text", "") for p in parts_out
+                           if not p.get("thought"))
         raise last or RuntimeError("Gemini: no model answered")
 
     def think(self, user_text, memory_text, apps, folders,
