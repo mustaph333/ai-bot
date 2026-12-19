@@ -327,6 +327,29 @@ long-press for settings.
   settings → **Usage patterns** has status, switches and
   **Clear usage memory** (voice: "clear usage memory"
   asks your yes first).
+- **Offline-first (2026-12-19):** local commands never need
+  internet — time/date/battery, flashlight, volume/brightness,
+  open/close apps, timers/reminders, notes, shopping, money
+  diary, calculator/convert, spell any word, **define** from a
+  built-in dictionary, **joke/fact/coin/dice/random number**
+  packs, German phrase/drill, **cached prayer times**, **cached
+  weather** (says how old), music controls, phone control,
+  sentry, multi-task, usual apps, memory recall, accent
+  training. Internet is only for **research + learning**: hard
+  questions, fresh news/prices/scores, unknown translations,
+  eyes, agent planning. Offline — forced with **"offline mode
+  on"** or auto-detected no-network — research questions are
+  **queued** (spoken confirmation, caption shows offline + why)
+  and answered automatically when internet returns; recent
+  brain answers are **cached on-phone** (cap 100, secrets
+  refused) and reused for exact/similar questions. Say
+  **"offline status"**, **"research queue"**, **"what works
+  offline"**. Settings → **Offline-first** has status, the
+  offline command list, toggles and clear buttons. Honest:
+  hearing your voice uses Google's recognizer — download
+  offline English in phone speech settings for full offline
+  hearing; Fenrir voice is offline after its download; Edge/
+  Gemini voices need internet and fall back to phone voice.
 - Phone voice (fallback / offline option): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
@@ -423,6 +446,7 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | *(hard question)* | Why/how, plan, compare, code, maths, money: deeper thinking + critic self-check before speaking (quota-capped), uncertainty stated, confidence captioned. |
 | *(price / latest fact)* | Opens a live web search instead of inventing a price/date; news/score/weather answers are grounded in live feeds first. |
 | `sentry mode on` / `sentry off` / `sentry status` | **Sentry guard:** armed + locked + sustained motion = alarm (switchable), front photo saved locally (needs camera permission in settings), coarse location logged, notification; Telegram photo/alert only if you saved your own bot token + chat id in settings (empty = local only). Disarm by voice, tap, settings, or unlocking. |
+| `offline status` / `research queue` / `offline mode on/off` | **Offline-first:** local commands work with no internet; research/hard questions queue offline and answer automatically when internet returns; cached answers reused. `tell me a joke`, `fact`, `define algorithm`, `spell ...`, `flip a coin` are built-in offline packs. |
 | *(several commands, one breath)* | **Multi-task:** "flashlight on, add milk to shopping list and what is 20 percent of 140" runs in order, captioned Task 1/3…, dangerous steps ask your yes, `stop` cancels the rest. All segments must be commands or nothing splits. |
 | `my usual apps` / `what do i normally open now` / `open my usual app` | **Usage patterns:** learned app routines (hour/weekday opens, session length, A→B sequences), local only, banking/password apps excluded. Prediction needs repeated evidence — never invented. Proactive suggestion at the usual time asks your yes; auto-open only if you switched it on in settings → Usage patterns. |
 | `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
@@ -474,6 +498,12 @@ The APK is built by GitHub Actions, free:
    unless you switch it on. Banking/password apps are
    never watched. Test after a day of normal use: say
    `my usual apps`, then `open my usual app`.
+4i. **Offline-first** (settings → **Offline-first**): nothing
+   to allow. Test: turn on airplane mode, say `tell me a
+   joke`, `weather`, `define algorithm`, then ask a hard
+   question — he queues it; turn airplane mode off and he
+   answers it by himself. For full offline hearing, download
+   offline English in phone speech settings.
 5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or

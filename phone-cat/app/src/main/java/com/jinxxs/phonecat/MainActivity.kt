@@ -47,6 +47,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var sentryStatus: TextView? = null
     private var sentryArmBox: CheckBox? = null
     private var usageStatus: TextView? = null
+    private var offlineStatus: TextView? = null
     private var voiceStatus: TextView? = null
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
@@ -791,6 +792,76 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 .show()
         })
 
+
+        root.addView(label(
+            "Offline-first — internet only for research",
+            16f, Color.WHITE))
+        root.addView(label(
+            "Local commands never need internet: time, " +
+            "battery, flashlight, apps, timers, notes, " +
+            "shopping, money diary, calculator, spell, " +
+            "dictionary, jokes, facts, German, cached " +
+            "prayer + weather, music, phone control, " +
+            "sentry, multi-task, usual apps, memory. " +
+            "Internet is only for research + learning: " +
+            "hard questions, fresh news/prices, unknown " +
+            "translations, eyes. Offline, those queue and " +
+            "he answers them automatically when internet " +
+            "returns; recent answers are cached on-phone " +
+            "and reused. Say \"offline status\", " +
+            "\"research queue\", \"offline mode on/off\", " +
+            "\"tell me a joke\". Note: hearing your voice " +
+            "uses Google's recognizer — download offline " +
+            "English in phone speech settings for full " +
+            "offline hearing; Fenrir voice is offline " +
+            "after its download.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val offlineStatusView = label(
+            "", 13f, Color.rgb(190, 215, 255))
+        offlineStatus = offlineStatusView
+        root.addView(offlineStatusView)
+        fun offlineCheck(
+            text: String, checked: Boolean,
+            save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on ->
+                    save(on)
+                    refreshOfflineStatus()
+                }
+            })
+        }
+        offlineCheck(
+            "Offline mode (force local only, queue research)",
+            Prefs.offlineMode(this)) {
+            Prefs.setOfflineMode(this, it)
+        }
+        offlineCheck(
+            "Queue research questions offline, answer " +
+                "when internet returns",
+            Prefs.queueResearch(this)) {
+            Prefs.setQueueResearch(this, it)
+        }
+        offlineCheck(
+            "Reuse cached answers offline",
+            Prefs.answerCacheOn(this)) {
+            Prefs.setAnswerCacheOn(this, it)
+        }
+        root.addView(button("Clear research queue") {
+            val n = Offline.clearQueue(this)
+            toast("Cleared $n queued question(s).")
+            refreshOfflineStatus()
+        })
+        root.addView(button("Clear cached answers") {
+            Offline.clearCache(this)
+            toast("Cached answers cleared.")
+            refreshOfflineStatus()
+        })
+
         root.addView(label("How he listens", 16f, Color.WHITE))
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val modeOptions = listOf(
@@ -1533,6 +1604,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshJarvis2Status()
         refreshSentryStatus()
         refreshUsageStatus()
+        refreshOfflineStatus()
     }
 
     private fun refreshSentryStatus() {
@@ -1566,6 +1638,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun refreshUsageStatus() {
         val view = usageStatus ?: return
         view.text = UsagePatterns.statusLine(this)
+    }
+
+    private fun refreshOfflineStatus() {
+        val view = offlineStatus ?: return
+        view.text = Offline.statusLine(this) +
+            "\nWorks offline: " +
+            Offline.OFFLINE_COMMANDS.joinToString(", ") + "."
     }
 
     private fun refreshJarvis2Status() {

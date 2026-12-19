@@ -399,6 +399,40 @@ object LocalAbilities {
     // instantly instead of a fresh network round trip.
     private val weatherCache = mutableMapOf<Boolean, Pair<Long, String>>()
 
+    // Persistent weather cache (offline-first): last good
+    // forecast survives restarts; offline answers say how
+    // old it is instead of failing.
+    private var appCtx: Context? = null
+    fun init(ctx: Context) { appCtx = ctx.applicationContext }
+
+    private fun saveWeatherCache(tomorrow: Boolean, text: String) {
+        val ctx = appCtx ?: return
+        ctx.getSharedPreferences("xs_offline", Context.MODE_PRIVATE)
+            .edit()
+            .putString("weather_$tomorrow", text)
+            .putLong("weather_at_$tomorrow",
+                System.currentTimeMillis())
+            .apply()
+    }
+
+    /** Last cached forecast with its age, or null. */
+    fun cachedWeather(tomorrow: Boolean): String? {
+        val ctx = appCtx ?: return null
+        val prefs = ctx.getSharedPreferences(
+            "xs_offline", Context.MODE_PRIVATE)
+        val text = prefs.getString("weather_$tomorrow", null)
+            ?: return null
+        val at = prefs.getLong("weather_at_$tomorrow", 0L)
+        val ageMin = (System.currentTimeMillis() - at) / 60000
+        val age = when {
+            ageMin < 2 -> "just now"
+            ageMin < 60 -> "$ageMin minutes ago"
+            ageMin < 60 * 24 -> "${ageMin / 60} hours ago"
+            else -> "${ageMin / (60 * 24)} days ago"
+        }
+        return "$text (cached, from $age — offline)"
+    }
+
     fun weather(tomorrow: Boolean): String? {
         weatherCache[tomorrow]?.let { (at, text) ->
             if (System.currentTimeMillis() - at < 30 * 60 * 1000L) {
@@ -418,7 +452,7 @@ object LocalAbilities {
             setRequestProperty("User-Agent", "xs-phone-cat")
         }
         try {
-            if (conn.responseCode !in 200..299) return null
+            if (conn.responseCode !in 200..299) return cachedWeather(tomorrow)
             val text = BufferedReader(
                 InputStreamReader(conn.inputStream, Charsets.UTF_8)
             ).use { it.readText() }
@@ -453,9 +487,10 @@ object LocalAbilities {
             }
             weatherCache[tomorrow] =
                 System.currentTimeMillis() to result
+            saveWeatherCache(tomorrow, result)
             return result
         } catch (_: Exception) {
-            return null
+            return cachedWeather(tomorrow)
         } finally {
             conn.disconnect()
         }

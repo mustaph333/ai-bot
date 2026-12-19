@@ -555,6 +555,26 @@ object Prefs {
         prefs(ctx).edit()
             .putBoolean("usage_auto_open", on).apply()
 
+    // ---- offline-first (2026-12-19) ----
+    /** Forced offline: local commands only, research queued
+     *  even if internet exists. Default OFF — auto-detect
+     *  no-network already queues. */
+    fun offlineMode(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("offline_mode", false)
+    fun setOfflineMode(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("offline_mode", on).apply()
+    /** Queue research questions while offline and answer
+     *  them automatically when internet returns. */
+    fun queueResearch(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("queue_research", true)
+    fun setQueueResearch(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("queue_research", on).apply()
+    /** Reuse cached brain answers offline. */
+    fun answerCacheOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("answer_cache_on", true)
+    fun setAnswerCacheOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("answer_cache_on", on).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

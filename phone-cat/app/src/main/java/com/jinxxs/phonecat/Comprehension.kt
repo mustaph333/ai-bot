@@ -31,7 +31,7 @@ object Comprehension {
         ALARM, BATTERY, TIME, DATE, MEMORY, NOTES, SLEEP,
         GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT,
         PHONE_CONTROL, NOTIFICATION, EYES, JARVIS, JARVIS2, AGENT,
-        SENTRY, MULTI_TASK, USAGE_PATTERNS
+        SENTRY, MULTI_TASK, USAGE_PATTERNS, OFFLINE
     }
 
     /** What to do with a heard phrase. */
@@ -421,6 +421,7 @@ object Comprehension {
         // Sentry guard + multi-task one-breath commands.
         // Before everything else so "sentry mode on" and
         // "flashlight on and weather" never become chat.
+        if (Offline.parse(t) != null) return Intent.OFFLINE
         if (Sentry.parse(t) != null) return Intent.SENTRY
         if (UsagePatterns.parse(t) != null) {
             return Intent.USAGE_PATTERNS

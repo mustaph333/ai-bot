@@ -25,6 +25,8 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
@@ -93,6 +95,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var thinkingSince = 0L          // watchdog: stuck thinking flag
     private var speaking = false            // TTS is talking
     private var thinking = false            // waiting on Gemini
+    // Offline-first: network callback flushes queued research.
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var flushingQueue = false
     private var screenOn = true
     private var wakeBackoffMs = WAKE_RESTART_MS // legacy reset value; errors restart in 800ms
     private var wakePausedUntil = 0L // only the spoken "sleep" command sets this
@@ -463,6 +468,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             if (!destroyed) NotificationHub.drain()
                 .forEach { onNotificationEvent(it) }
         }, 4000)
+        LocalAbilities.init(this)
+        registerNetworkCallback()
         syncSentry() // re-arm motion guard if it was on
         resumeListeningNow()
         if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
@@ -548,6 +555,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         multiQueue.clear()
         handler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        try {
+            networkCallback?.let {
+                (getSystemService(CONNECTIVITY_SERVICE)
+                    as ConnectivityManager)
+                    .unregisterNetworkCallback(it)
+            }
+        } catch (_: Exception) {}
         try { wm.removeView(catView) } catch (_: Exception) {}
         caption?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         muteBeepBriefly() // cover the recognizer end beep; restore is posted
@@ -1295,6 +1309,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
+        // ---- offline-first local pack ----
+        // Joke/fact/define(dictionary)/spell/coin/dice/
+        // offline status/queue: answered on-phone, no
+        // internet, no quota. Unknown define falls through
+        // to online research (or the queue when offline).
+        Offline.parse(lower)?.let { command ->
+            lastCommandText = text
+            handleOffline(command)
+            return
+        }
+
         // ---- Jarvis wave 2 commands ----
         Jarvis2.parse(lower)?.let { command ->
             lastCommandText = text
@@ -1682,6 +1707,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
         val searchMatch = Regex("^(search|google)\\s+(.+)$").find(lower)
+        if (searchMatch != null &&
+            Offline.offlineReason(this) != null) {
+            offlineGate(text)
+            return
+        }
         if (searchMatch != null) {
             markAppOpened()
             setPose(R.drawable.pose_happy)
@@ -1769,7 +1799,163 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * style he says a short filler ("Hmm…") so the silence does
      * not feel dead — the real answer replaces it via say().
      */
+
+    // ---------- offline-first ----------
+    private fun handleOffline(command: Offline.Command) {
+        when (command) {
+            Offline.Command.Joke -> answerLocal(Offline.joke(), "joke")
+            Offline.Command.Fact -> answerLocal(Offline.fact(), "fact")
+            is Offline.Command.Define ->
+                answerLocal(Offline.define(command.word), "define")
+            is Offline.Command.Spell ->
+                answerLocal(Offline.spell(command.word), "spell")
+            Offline.Command.Coin -> answerLocal(Offline.coin(), "coin")
+            Offline.Command.Dice -> answerLocal(Offline.dice(), "dice")
+            is Offline.Command.RandomNumber ->
+                answerLocal(Offline.randomNumber(command.max), "random")
+            Offline.Command.Status -> {
+                val line = Offline.statusLine(this)
+                say(line)
+                showCaption("Offline-first\n$line", 10000)
+                backToIdle(9000)
+            }
+            Offline.Command.QueueList -> {
+                val items = Offline.queue(this)
+                val msg = if (items.isEmpty()) {
+                    "Research queue is empty, Isaac. Nothing " +
+                        "waiting for internet."
+                } else {
+                    "${items.size} question(s) queued for when " +
+                        "internet returns: " +
+                        items.joinToString("; ") { it.q }
+                }
+                say(msg.take(500))
+                showCaption(msg, 12000)
+                backToIdle(10000)
+            }
+            Offline.Command.QueueClear -> {
+                val n = Offline.clearQueue(this)
+                say("Cleared $n queued question(s), Isaac.")
+                backToIdle(6000)
+            }
+            is Offline.Command.SetOffline -> {
+                Prefs.setOfflineMode(this, command.on)
+                if (command.on) {
+                    say("Offline mode on, Isaac. Local commands " +
+                        "only — research questions will queue " +
+                        "until you say online mode.")
+                    showCaption(Offline.statusLine(this), 9000)
+                    backToIdle(8000)
+                } else {
+                    say("Online mode, Isaac. Internet only for " +
+                        "research and learning.")
+                    backToIdle(6000)
+                    handler.postDelayed({ flushResearchQueue() }, 2500)
+                }
+            }
+            Offline.Command.CommandsList -> {
+                val list = Offline.OFFLINE_COMMANDS
+                    .joinToString(", ")
+                say("Offline I can do: $list. Research, hard " +
+                    "questions and fresh news need internet — " +
+                    "offline they queue automatically.")
+                showCaption("Works offline:\n" +
+                    Offline.OFFLINE_COMMANDS.joinToString("\n"),
+                    14000)
+                backToIdle(12000)
+            }
+        }
+    }
+
+    /**
+     * Offline gate for online work. Returns true when handled
+     * offline: cached answer reused, or question queued with
+     * spoken confirmation. Caption always says offline + why.
+     */
+    private fun offlineGate(question: String): Boolean {
+        val reason = Offline.offlineReason(this) ?: return false
+        if (Prefs.answerCacheOn(this)) {
+            Offline.cachedAnswer(this, question)?.let { cached ->
+                setPose(R.drawable.pose_happy)
+                say(cached.a)
+                showCaption(
+                    "Offline ($reason) — cached answer\n" +
+                        "Q: ${cached.q}\n${cached.a.take(280)}",
+                    12000)
+                recordHistory(question, cached.a)
+                lastTopic = "chat"
+                backToIdle(9000)
+                return true
+            }
+        }
+        if (Prefs.queueResearch(this)) {
+            val n = Offline.enqueue(this, question)
+            if (n > 0) {
+                setPose(R.drawable.pose_think)
+                say("Offline, Isaac — $reason. I queued that " +
+                    "research question. I will answer it when " +
+                    "internet returns. Local commands still work.")
+                showCaption(
+                    "Offline ($reason) — queued ($n waiting)\n" +
+                        question, 10000)
+                recordHistory(question,
+                    "Queued offline: $question")
+                backToIdle(9000)
+                return true
+            }
+        }
+        setPose(R.drawable.pose_think)
+        say("Offline, Isaac — $reason, and queueing is off. " +
+            "Local commands still work: time, apps, timers, " +
+            "joke, weather cached.")
+        showCaption("Offline ($reason)\n$question", 9000)
+        backToIdle(8000)
+        return true
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE)
+                as ConnectivityManager
+            val cb = object :
+                ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    handler.postDelayed({
+                        if (!destroyed &&
+                            Offline.offlineReason(
+                                this@OverlayService) == null) {
+                            flushResearchQueue()
+                        }
+                    }, 3000)
+                }
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Exception) { /* queue still flushes on ask */ }
+    }
+
+    /** Answer queued research one by one when back online. */
+    private fun flushResearchQueue() {
+        if (destroyed || flushingQueue || thinking || speaking) return
+        if (Offline.offlineReason(this) != null) return
+        val next = Offline.dequeue(this) ?: return
+        flushingQueue = true
+        val left = Offline.queue(this).size
+        say("Back online, Isaac. Answering your queued " +
+            "question" + (if (left > 0)
+                " — $left more after this." else "."))
+        showCaption("Online — research queue\n${next.q}", 9000)
+        handler.postDelayed({
+            flushingQueue = false
+            if (!destroyed) askBrain(next.q)
+        }, 3500)
+    }
+
     private fun askBrain(text: String) {
+        // Offline-first: research/learning waits for internet;
+        // cached answers answer now. Local commands never
+        // reach here.
+        if (offlineGate(text)) return
         val budget = Prefs.reasoningBudget(this)
         val assessment = SmartBrain.assess(text, history.toList())
         // Ambiguous: one clarifying question, never a guess.
@@ -1895,12 +2081,22 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                     ", self-checked." else ".")
                         } else ""),
                     12000)
+                if (Prefs.answerCacheOn(this@OverlayService)) {
+                    Offline.cacheAnswer(
+                        this@OverlayService, text, result.text)
+                }
                 lastBrainQuestion = text
                 lastBrainAnswer = result.text
                 lastBrainAt = SystemClock.elapsedRealtime()
                 recordHistory(text, result.text)
                 lastTopic = "chat"
                 backToIdle(9000)
+                // More queued research? Answer the next one.
+                if (Offline.queue(this@OverlayService)
+                        .isNotEmpty()) {
+                    handler.postDelayed(
+                        { flushResearchQueue() }, 12000)
+                }
             }
             // Learning pass after the exchange (background, silent).
             learnAfterExchange(key, text, result.text)
@@ -1990,6 +2186,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * into memory.
      */
     private fun handleEyes(command: Eyes.Command) {
+        Offline.offlineReason(this)?.let { reason ->
+            say("Offline, Isaac — $reason. My eyes need " +
+                "internet to understand photos and screens. " +
+                "Read screen still works locally.")
+            showCaption("Offline ($reason) — eyes need " +
+                "internet", 8000)
+            backToIdle(8000)
+            return
+        }
         when (command) {
             is Eyes.Command.Camera -> {
                 if (!Prefs.eyesCameraOn(this)) {
@@ -2803,6 +3008,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * in Agent.parsePlan, honest fail per step.
      */
     private fun runAgentFallback(goal: String) {
+        Offline.offlineReason(this)?.let { reason ->
+            say("Offline, Isaac — $reason. Planning new " +
+                "actions needs internet, but direct commands " +
+                "work: open, tap, type, scroll, close.")
+            showCaption("Offline ($reason) — agent planner " +
+                "needs internet\n$goal", 9000)
+            backToIdle(8000)
+            return
+        }
         val key = Prefs.geminiKey(this)
         if (key.isBlank()) {
             say("I heard \"$goal\", Isaac, but I need your " +
@@ -3962,6 +4176,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun askJarvisBrain(
         prompt: String, topic: String, saveNotePrefix: String = ""
     ) {
+        // Translate/cooking/tutor etc. are online learning:
+        // offline they queue like research (short form).
+        if (Offline.offlineReason(this) != null) {
+            val short = lastCommandText.ifBlank { topic }
+            if (offlineGate(short)) return
+        }
         setPose(R.drawable.pose_think)
         catView.state = CatState.THINKING
         thinking = true
