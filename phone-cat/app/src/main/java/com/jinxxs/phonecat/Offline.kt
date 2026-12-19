@@ -140,8 +140,8 @@ object Offline {
     }
 
     // ---------- local pack ----------
-    private var jokeIndex = Random.nextInt(JOKES.size)
-    private var factIndex = Random.nextInt(FACTS.size)
+    private var jokeIndex = 0
+    private var factIndex = 0
     fun joke(): String = JOKES[jokeIndex++ % JOKES.size]
     fun fact(): String = FACTS[factIndex++ % FACTS.size]
     fun define(word: String): String =
