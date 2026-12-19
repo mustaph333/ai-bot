@@ -2238,7 +2238,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             is Agent.Direct.Define -> {
                 if (direct.spell) {
                     val letters = direct.word.uppercase()
-                        .filter { it.isLetter() }
+                        .filter { it.isLetter() }.toList()
                         .joinToString("-")
                     say("${direct.word}: $letters")
                     captionAction("Spell: $letters")
