@@ -387,7 +387,10 @@ object GeminiClient {
                     }
                 } // else fall through to next model
             } catch (e: Exception) {
-                return null to "No internet or Gemini is down. I am still here, Isaac."
+                lastError = "Gemini connection failed ($model): " +
+                    (e.message ?: e.javaClass.simpleName) +
+                    ". Check internet, then ask again."
+                continue
             } finally { conn.disconnect() }
         }
         return null to lastError
