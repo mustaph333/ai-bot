@@ -252,6 +252,31 @@ long-press for settings.
   limiter and 8 ms fades — fixes the crackling/static ("chach") voice
   from the old whole-buffer MODE_STATIC playback. Edge MP3 sentences
   play via MediaPlayer, next sentence prefetched while one plays.
+- **Sentry mode + multi-task (Jarvis reel ideas):** say
+  **"sentry mode on"**, lock the phone and put it down. While
+  armed and the screen is off/locked, sustained motion
+  (someone picks it up and moves) triggers a loud alarm
+  (switchable, 30s), a **front-camera photo saved on the
+  phone** (needs **Allow camera** in settings → Sentry;
+  without it he alarms/logs with no photo), coarse location
+  in a local alert log, and a high-priority notification.
+  10-second grace after arming/locking, 8-second entry delay (unlock in time and nothing fires), one alert per 5 minutes.
+  Disarm: **"sentry off"**, tap the cat, settings switch, or
+  unlock the phone. **"sentry status"** reports state.
+  Alerts stay **on the phone** unless you type your **own**
+  Telegram bot token + chat id into settings (stored only
+  on the phone, never hardcoded/logged; leave empty =
+  local only) — then the photo + location go to your
+  Telegram. Settings also has **Share last sentry photo**.
+  **Multi-task:** several commands in one breath —
+  "remind me to call Jack at 4, add milk to shopping list,
+  flashlight on and what is 20 percent of 140" — split on
+  commas/"then"/"and", run in order, captioned Task 1/4…,
+  dangerous steps still ask your yes (queue waits), "stop"
+  cancels the rest. Every segment must be a real command or
+  nothing splits, so chat/free text ("remember milk and
+  eggs") and single flows ("open whatsapp and tap chats")
+  are never chopped. Switch in settings → Sentry.
 - Phone voice (fallback / offline option): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
@@ -343,6 +368,8 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `clear notifications` | Opens shade, taps Clear all if found. |
 | `split screen` | Split-screen toggle, or recents guidance to long-press an app card. |
 | *(any other command)* | **Agent mode:** Gemini plans ≤8 tool steps, xs executes + captions each, dangerous steps ask your yes, `stop` cancels, honest fail. |
+| `sentry mode on` / `sentry off` / `sentry status` | **Sentry guard:** armed + locked + sustained motion = alarm (switchable), front photo saved locally (needs camera permission in settings), coarse location logged, notification; Telegram photo/alert only if you saved your own bot token + chat id in settings (empty = local only). Disarm by voice, tap, settings, or unlocking. |
+| *(several commands, one breath)* | **Multi-task:** "flashlight on, add milk to shopping list and what is 20 percent of 140" runs in order, captioned Task 1/3…, dangerous steps ask your yes, `stop` cancels the rest. All segments must be commands or nothing splits. |
 | `let's talk` / `free talk` | Chat focus: human conversation, topic kept alive, follow-up questions. Clear commands still work. |
 | `command mode` | Back to command-first behaviour. |
 | `stop` | Cuts him off mid-speech; also cancels phone-control confirmations/flows. |
@@ -372,6 +399,18 @@ The APK is built by GitHub Actions, free:
 4d. **Eyes** (optional, on by default): nothing to allow for the camera — he opens the system camera app and you tap the shutter; he just needs your Gemini key (step 1). Screen eyes need **phone control** (4b) on. Settings → **Eyes** → untick camera/screen/screenshot to switch any eye off, or tap **Test eyes — take a photo** to try it. Photos are deleted after looking; screen screenshots (Android 11+) stay in memory only and are never taken over a password field.
 4e. **Jarvis pack** (on by default, each part has a switch in settings → **Jarvis**): briefing/routines, translation + German tutor, money guard, call helper, location reminders, video helper, PC link, news/football. Two parts need a tap: **Allow location** (coarse only, for home reminders — then say `set home here` at home) and **Allow answering calls by voice** (for `answer`/`reject`; caller names come from message alerts, 4c). For the PC link, type your PC's home-Wi-Fi address (PC: `ipconfig`, the 192.168.x.x one) and tap **Save PC address**; desktop xs must run a small listener on port 8765 that accepts `POST /command` with JSON `{"command":"open chrome"}` and answers 200 — until that listener exists on the PC, `pc ...` commands queue honestly on the phone.
 4f. **Jarvis wave 2** (each part has a switch in settings → **Jarvis wave 2**): prayer times, focus/anti-scroll/screen-time, money diary, shopping list, cooking, health reminders (off by default), workout, mood, code tutor + interview, journal, people memory, system control, proactive suggestions. Two optional taps: **Allow usage access** (screen time + anti-scroll; Android lists it under Special access — only app-usage totals are read, on the phone) and **Allow brightness control** (modify system settings). Save an **SOS number** if you want `sos` to prefill the dialer after your yes. Diary/journal/mood/people data never leaves the phone except the journal text you ask him to summarise and cooking/interview/tutor prompts to Gemini with your key.
+4g. **Sentry + multi-task** (settings → **Sentry mode +
+   multi-task**): tap **Allow camera** if you want the
+   front photo on a sentry trigger (without it: alarm +
+   log + notification, no photo). Optional Telegram alert:
+   type your **own** bot token + chat id and **Save
+   Telegram alert settings** — stored on this phone only,
+   used only when sentry fires; leave both empty for
+   local-only alerts. Never paste a token in chat. Test:
+   say `sentry mode on`, lock the phone, wait 10 seconds,
+   pick it up and walk, wait 8 more — alarm + photo + notification;
+   unlock to stand down. Multi-task test: "flashlight on,
+   weather and battery".
 5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
    **Test Edge voice** to hear him; no key or
@@ -428,6 +467,18 @@ Stop him anytime: open the app → **Stop floating cat**.
   SOS never auto-calls — dialer opens after your yes, you
   tap call. Find-my-phone rings only while xs is running.
 
+- **Sentry limits, honestly:** the cat service must be
+  running (Samsung battery killing can stop it — set
+  Battery → Unrestricted), motion needs sustained movement
+  while locked (a gentle lift may not trigger; a bumped
+  table should not), the front photo needs camera
+  permission and can fail in the dark/pocket (alert still
+  logs), coarse location may be stale or missing, and the
+  alarm is 30 seconds max. It is a guard dog, not a
+  tracker: if the phone is taken offline, Telegram cannot
+  send until it is back online. Multi-task only splits
+  clean command lists (max 5); anything ambiguous runs as
+  one normal phrase instead of guessing.
 - **Not real Siri, not literally bro.** The brain is Gemini (your free
   key/quota) + learned memory + a bro-style prompt. No access to
   bro's chats/accounts/files. Phone control (Accessibility, only if

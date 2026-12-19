@@ -36,7 +36,11 @@
     <!-- Find-my-phone ring vibrates too. -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Eyes use the SYSTEM camera app (Isaac taps the shutter),
-         so no CAMERA permission is requested. -->
+         so eyes need no CAMERA permission. Sentry mode uses
+         the front camera directly (screen off/locked), so it
+         does: Isaac grants it in settings, and without it
+         sentry still alarms/notifies, just no photo. -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera"
         android:required="false" />
 

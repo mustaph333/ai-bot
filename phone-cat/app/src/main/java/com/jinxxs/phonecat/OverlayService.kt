@@ -1,5 +1,6 @@
 package com.jinxxs.phonecat
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -43,7 +44,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
+import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -202,6 +206,25 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var findRingPrevVolume = -1
     private var lastJarvis2CheckAt = 0L
     private var lastUsageCheckAt = 0L
+    // Sentry mode: motion guard while screen off/locked.
+    // Armed state persists in Prefs; detector runs only
+    // while armed. Grace + cooldown stop self-trigger spam.
+    private var sentryDetector: Sentry.MotionDetector? = null
+    private var sentryArmedAt = 0L
+    private var sentryRing: Ringtone? = null
+    private var sentryAlertPending = false
+    private val sentryAlertRunnable = Runnable {
+        sentryAlertPending = false
+        doSentryAlert()
+    }
+    private var sentryRingPrevVolume = -1
+    // Multi-task queue: tasks run one by one, waiting for
+    // speech/thinking/confirmation between each. Bumping
+    // the generation (or "stop") cancels the rest.
+    private var multiQueue = ArrayDeque<String>()
+    private var multiTotal = 0
+    private var multiIndex = 0
+    private var multiGen = 0
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -209,6 +232,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 Intent.ACTION_SCREEN_OFF -> {
                     // One of the only stops: screen off.
                     screenOn = false
+                    // Sentry grace restarts at lock: 10s to
+                    // put the phone down after locking it.
+                    if (Prefs.sentryArmed(this@OverlayService)) {
+                        sentryArmedAt =
+                            SystemClock.elapsedRealtime()
+                        syncSentry()
+                    }
                     handler.removeCallbacks(wakeRunnable)
                     cancelWakeSession()
                     catView.micLevel = 0f
@@ -223,6 +253,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     handler.postDelayed({ tryAnnounceQueuedNotif() }, 1500)
                 }
                 Intent.ACTION_USER_PRESENT -> {
+                    // Owner unlocked: sentry stands down.
+                    if (Prefs.sentryArmed(this@OverlayService)) {
+                        disarmSentry(announce = false)
+                        handler.postDelayed({
+                            if (!destroyed) showCaption(
+                                "Sentry off — welcome back, Isaac.",
+                                5000)
+                        }, 6000)
+                    }
                     // First unlock of the morning: weather + reminders.
                     screenOn = true
                     wakeBackoffMs = WAKE_RESTART_MS
@@ -253,6 +292,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         backToIdle(9000)
                     }
                 }
+                ACTION_SENTRY_CHANGED -> syncSentry()
                 ACTION_WAKE_CHANGED -> {
                     if (Prefs.enrollPauseUntil(this@OverlayService) >
                         System.currentTimeMillis()
@@ -307,6 +347,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val ACTION_WAKE_CHANGED = "com.jinxxs.phonecat.WAKE_CHANGED"
+        const val ACTION_SENTRY_CHANGED =
+            "com.jinxxs.phonecat.SENTRY_CHANGED"
         const val ACTION_TEST_WAKE = "com.jinxxs.phonecat.TEST_WAKE"
         const val ACTION_TEST_HEARING = "com.jinxxs.phonecat.TEST_HEARING"
         // Timer/reminder fired: say this text out loud.
@@ -382,6 +424,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(ACTION_WAKE_CHANGED)
+            addAction(ACTION_SENTRY_CHANGED)
             addAction(ACTION_EYES_RESULT)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -412,6 +455,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             if (!destroyed) NotificationHub.drain()
                 .forEach { onNotificationEvent(it) }
         }, 4000)
+        syncSentry() // re-arm motion guard if it was on
         resumeListeningNow()
         if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
             // Visible proof listening is armed after (re)start/update.
@@ -490,6 +534,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         NotificationHub.listener = null
         NotificationHub.callListener = null
         stopFindRing() // never leave the find-my-phone ring on
+        sentryDetector?.stop()
+        stopSentryAlarm()
+        multiGen++
+        multiQueue.clear()
         handler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         try { wm.removeView(catView) } catch (_: Exception) {}
@@ -584,6 +632,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      *  - tap-only: tap = talk, tap again = stop.
      */
     private fun onTap() {
+        // Tap the cat while sentry is armed (screen on) =
+        // stand down. Voice "sentry off" and unlocking work too.
+        if (Prefs.sentryArmed(this) && screenOn) {
+            disarmSentry(announce = true)
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         if (manualListeningPaused) {
             manualListeningPaused = false
@@ -894,6 +948,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // and any multi-step flow (WhatsApp send, open-then-tap).
         if (lower in STOP_PHRASES) {
             controlFlowGen++
+            cancelMultiTask()
             pendingConfirmAction = null
             pendingConfirmLabel = ""
             clearPendingNotif()
@@ -1098,6 +1153,29 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 Jarvis2.interviewPrompt(text, first = false),
                 "interview")
             return
+        }
+
+        // ---- sentry mode ----
+        Sentry.parse(lower)?.let { command ->
+            lastCommandText = text
+            handleSentry(command)
+            return
+        }
+
+        // ---- multi-task: several commands in one breath ----
+        // Split on commas / "then" / "and"; every segment
+        // must be a real command or nothing splits (chat and
+        // free text are never chopped). Tasks run in order,
+        // captioned, dangerous steps ask their yes, "stop"
+        // cancels the rest. Guarded so a segment re-entering
+        // handleUserText never re-splits itself.
+        if (Prefs.multiTaskOn(this) && multiQueue.isEmpty()) {
+            val tasks = MultiTask.splitRaw(this, heardOriginal)
+            if (tasks.size >= 2) {
+                lastCommandText = text
+                startMultiTask(tasks)
+                return
+            }
         }
 
         // ---- Jarvis wave 2 commands ----
@@ -2603,6 +2681,394 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         handler.postDelayed({
             executeAgentStep(steps, index + 1, gen, goal)
         }, waitMs)
+    }
+
+    // ---------- sentry mode ----------
+    private fun handleSentry(command: Sentry.Command) {
+        when (command) {
+            is Sentry.Command.Arm -> armSentry()
+            is Sentry.Command.Disarm -> {
+                if (Prefs.sentryArmed(this)) {
+                    disarmSentry(announce = true)
+                } else {
+                    say("Sentry is already off, Isaac.")
+                    captionAction("Sentry: off.")
+                    backToIdle(5000)
+                }
+            }
+            is Sentry.Command.Status -> {
+                val armed = Prefs.sentryArmed(this)
+                val last = Prefs.sentryLastAlertAt(this)
+                val lastText = if (last > 0) {
+                    " Last alert " + SimpleDateFormat(
+                        "HH:mm", Locale.US).format(Date(last)) + "."
+                } else " No alerts yet."
+                val photoText = when {
+                    !Prefs.sentryPhoto(this) -> " Photo off."
+                    Sentry.hasCameraPermission(this) ->
+                        " Front photo ready."
+                    else -> " Photo needs camera permission " +
+                        "in settings."
+                }
+                val telegramText =
+                    if (Prefs.telegramBotToken(this).isNotBlank() &&
+                        Prefs.telegramChatId(this).isNotBlank()
+                    ) " Telegram alert set up."
+                    else " Alerts stay on this phone " +
+                        "(no Telegram set up)."
+                say(
+                    "Sentry is " + (if (armed) "on" else "off") +
+                        ", Isaac." + lastText + photoText +
+                        telegramText)
+                captionAction(
+                    "Sentry: " + if (armed) "ON" else "off")
+                backToIdle(8000)
+            }
+        }
+    }
+
+    private fun armSentry() {
+        Prefs.setSentryArmed(this, true)
+        sentryArmedAt = SystemClock.elapsedRealtime()
+        syncSentry()
+        setPose(R.drawable.pose_think)
+        val warn = if (Prefs.sentryPhoto(this) &&
+            !Sentry.hasCameraPermission(this)
+        ) {
+            " Photo is on but camera permission is missing — " +
+                "allow it in xs settings, or I alarm without " +
+                "a photo."
+        } else ""
+        say(
+            "Sentry on, Isaac. Lock the phone and put it down. " +
+                "If someone picks it up and moves, I " +
+                (if (Prefs.sentryAlarm(this)) "alarm, " else "") +
+                "take a front photo and alert you. " +
+                "Unlock, tap me, or say sentry off to stand " +
+                "down." + warn)
+        showCaption(
+            "Sentry ON — motion guard while locked. " +
+                "10s grace to put it down.", 9000)
+        recordHistory(lastCommandText, "Sentry armed.")
+        backToIdle(9000)
+    }
+
+    private fun disarmSentry(announce: Boolean) {
+        handler.removeCallbacks(sentryAlertRunnable)
+        sentryAlertPending = false
+        Prefs.setSentryArmed(this, false)
+        sentryDetector?.stop()
+        stopSentryAlarm()
+        if (announce) {
+            setPose(R.drawable.pose_happy)
+            say("Sentry off, Isaac. Standing down.")
+            showCaption("Sentry OFF.", 5000)
+            recordHistory(lastCommandText, "Sentry disarmed.")
+            backToIdle(6000)
+        }
+    }
+
+    /** Start/stop the motion detector to match Prefs. Called
+     *  on service start, arm/disarm, and settings changes. */
+    private fun syncSentry() {
+        if (Prefs.sentryArmed(this)) {
+            if (sentryArmedAt == 0L) {
+                // Re-armed after a restart: short grace so
+                // picking the phone up to check does not fire.
+                sentryArmedAt = SystemClock.elapsedRealtime()
+            }
+            if (sentryDetector == null) {
+                sentryDetector = Sentry.MotionDetector(this) {
+                    handler.post { onSentryMotion() }
+                }
+            }
+            sentryDetector?.start()
+        } else {
+            sentryDetector?.stop()
+            stopSentryAlarm()
+        }
+    }
+
+    private fun phoneLocked(): Boolean = try {
+        val km = getSystemService(KEYGUARD_SERVICE)
+            as? KeyguardManager
+        km?.isKeyguardLocked == true
+    } catch (_: Exception) { false }
+
+    /**
+     * Sustained motion while armed. Only fires screen-off or
+     * locked, after the arm grace, max once per cooldown.
+     * Alarm (optional) + notification + front photo saved
+     * locally + coarse location; Telegram only if Isaac set
+     * his own bot token/chat id in settings.
+     */
+    private fun onSentryMotion() {
+        if (destroyed || !Prefs.sentryArmed(this)) return
+        if (sentryAlertPending) return
+        val interactiveNow = try {
+            (getSystemService(POWER_SERVICE) as PowerManager)
+                .isInteractive
+        } catch (_: Exception) { screenOn }
+        if (interactiveNow && !phoneLocked()) return
+        if (SystemClock.elapsedRealtime() - sentryArmedAt <
+            10_000
+        ) return
+        // 8s entry delay: Isaac picking his own phone up to
+        // unlock stands sentry down before any alarm/photo.
+        // A grab-and-go still gets the full alert.
+        sentryAlertPending = true
+        handler.postDelayed(sentryAlertRunnable, 8000)
+    }
+
+    private fun doSentryAlert() {
+        if (destroyed || !Prefs.sentryArmed(this)) return
+        val interactive = try {
+            (getSystemService(POWER_SERVICE) as PowerManager)
+                .isInteractive
+        } catch (_: Exception) { screenOn }
+        if (interactive && !phoneLocked()) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - sentryArmedAt < 10_000) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - Prefs.sentryLastAlertAt(this) < 5 * 60_000) {
+            return // cooldown: one alert per 5 minutes
+        }
+        Prefs.setSentryLastAlertAt(this, nowMs)
+        val timeText = SimpleDateFormat(
+            "HH:mm", Locale.US).format(Date(nowMs))
+        val loc = lastKnownLocation()
+        val locText = if (loc != null) {
+            "Approx location: " +
+                "%.4f, %.4f".format(loc.latitude, loc.longitude) +
+                " https://maps.google.com/?q=" +
+                "${loc.latitude},${loc.longitude}"
+        } else {
+            "Location unknown (no coarse location available)."
+        }
+        // Local alert log — stays on the phone.
+        try {
+            File(Sentry.sentryDir(this), "alerts.log")
+                .appendText(
+                    "$timeText motion alert. $locText\n")
+        } catch (_: Exception) {}
+
+        if (Prefs.sentryAlarm(this)) {
+            startSentryAlarm()
+        } else {
+            say("Sentry alert, Isaac. Someone moved your phone.")
+        }
+        showSentryNotification(timeText)
+        showCaption(
+            "Sentry alert $timeText — motion while locked.",
+            10000)
+
+        val caption = "Sentry alert, Isaac — your phone " +
+            "moved while locked at $timeText. $locText"
+        val wantPhoto = Prefs.sentryPhoto(this) &&
+            Sentry.hasCameraPermission(this)
+        if (wantPhoto) {
+            val photoFile = File(
+                Sentry.sentryDir(this), "sentry-$nowMs.jpg")
+            Sentry.captureFrontPhoto(this, photoFile) { photo ->
+                handler.post {
+                    if (destroyed) return@post
+                    if (photo != null) {
+                        showCaption(
+                            "Sentry photo saved on phone " +
+                                "(${photo.name}).", 9000)
+                    } else {
+                        showCaption(
+                            "Sentry: photo failed, alert " +
+                                "still logged on phone.", 9000)
+                    }
+                    sendSentryTelegram(photo, caption)
+                }
+            }
+        } else {
+            if (Prefs.sentryPhoto(this) &&
+                !Sentry.hasCameraPermission(this)
+            ) {
+                showCaption(
+                    "Sentry alert logged. No photo — camera " +
+                        "permission missing in settings.", 9000)
+            }
+            sendSentryTelegram(null, caption)
+        }
+    }
+
+    private fun sendSentryTelegram(photo: File?, caption: String) {
+        val token = Prefs.telegramBotToken(this)
+        val chatId = Prefs.telegramChatId(this)
+        if (token.isBlank() || chatId.isBlank()) return
+        Thread {
+            val (ok, reason) = Sentry.sendTelegram(
+                token, chatId, photo, caption)
+            handler.post {
+                if (!destroyed) showCaption(
+                    "Sentry: $reason" +
+                        if (ok) "." else " Alert stays local.",
+                    9000)
+            }
+        }.start()
+    }
+
+    private fun showSentryNotification(timeText: String) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    "xs_sentry", "xs sentry alerts",
+                    NotificationManager.IMPORTANCE_HIGH)
+            )
+            val open = PendingIntent.getActivity(
+                this, 7, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = Notification.Builder(this, "xs_sentry")
+                .setContentTitle("Sentry alert — phone moved")
+                .setContentText(
+                    "Motion while locked at $timeText. " +
+                        "Photo/alert saved in xs settings.")
+                .setSmallIcon(R.drawable.pose_angry)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(77, notif)
+        } catch (_: Exception) {}
+    }
+
+    private fun startSentryAlarm() {
+        stopSentryAlarm()
+        try {
+            val am = getSystemService(AUDIO_SERVICE)
+                as AudioManager
+            sentryRingPrevVolume = am.getStreamVolume(
+                AudioManager.STREAM_ALARM)
+            am.setStreamVolume(
+                AudioManager.STREAM_ALARM,
+                am.getStreamMaxVolume(AudioManager.STREAM_ALARM),
+                0)
+            val uri = RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(
+                    RingtoneManager.TYPE_RINGTONE)
+            sentryRing = RingtoneManager.getRingtone(this, uri)
+            sentryRing?.audioAttributes =
+                android.media.AudioAttributes.Builder()
+                    .setUsage(
+                        android.media.AudioAttributes
+                            .USAGE_ALARM)
+                    .build()
+            sentryRing?.play()
+            val vibrator = getSystemService(VIBRATOR_SERVICE)
+                as? Vibrator
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator?.vibrate(
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0, 500, 200, 500), 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator?.vibrate(longArrayOf(0, 500, 200, 500), 0)
+            }
+            // Auto-stop: loud, but never forever.
+            handler.postDelayed({ stopSentryAlarm() }, 30_000)
+        } catch (_: Exception) {
+            sentryRing = null
+        }
+    }
+
+    private fun stopSentryAlarm() {
+        try { sentryRing?.stop() } catch (_: Exception) {}
+        sentryRing = null
+        try {
+            (getSystemService(VIBRATOR_SERVICE) as? Vibrator)
+                ?.cancel()
+        } catch (_: Exception) {}
+        if (sentryRingPrevVolume >= 0) {
+            try {
+                (getSystemService(AUDIO_SERVICE) as AudioManager)
+                    .setStreamVolume(
+                        AudioManager.STREAM_ALARM,
+                        sentryRingPrevVolume, 0)
+            } catch (_: Exception) {}
+            sentryRingPrevVolume = -1
+        }
+    }
+
+    // ---------- multi-task queue ----------
+    private fun startMultiTask(tasks: List<String>) {
+        val gen = ++multiGen
+        multiQueue = ArrayDeque(tasks)
+        multiTotal = tasks.size
+        multiIndex = 0
+        setPose(R.drawable.pose_happy)
+        say("Okay, Isaac — ${tasks.size} tasks, one by one.")
+        showCaption(
+            "Multi-task (${tasks.size}): " +
+                tasks.joinToString("  •  "), 9000)
+        recordHistory(
+            lastCommandText,
+            "Multi-task: " + tasks.joinToString("; "))
+        handler.postDelayed({ executeNextMulti(gen) }, 1600)
+    }
+
+    private fun cancelMultiTask() {
+        if (multiQueue.isNotEmpty()) {
+            showCaption(
+                "Multi-task cancelled — " +
+                    "${multiQueue.size} task(s) dropped.", 5000)
+        }
+        multiGen++
+        multiQueue.clear()
+        multiTotal = 0
+        multiIndex = 0
+    }
+
+    private fun executeNextMulti(gen: Int) {
+        if (destroyed || gen != multiGen) return
+        val task = multiQueue.removeFirstOrNull()
+        if (task == null) {
+            if (multiTotal > 0) {
+                say("Done, Isaac — all $multiTotal tasks.")
+                showCaption(
+                    "Multi-task done: $multiTotal/$multiTotal.",
+                    7000)
+            }
+            multiTotal = 0
+            multiIndex = 0
+            backToIdle(7000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        multiIndex++
+        showCaption(
+            "Task $multiIndex/$multiTotal: $task", 6000)
+        handler.postDelayed({
+            if (destroyed || gen != multiGen) return@postDelayed
+            handleUserText(task, task)
+            waitMulti(gen, SystemClock.elapsedRealtime())
+        }, 900)
+    }
+
+    /**
+     * Wait for the current task to settle before the next:
+     * speech finished, brain answered, and any dangerous-step
+     * confirmation answered (yes runs it, no skips it, the
+     * rest still continue). 45s cap so a stuck task cannot
+     * block the queue forever. "stop" cancels via multiGen.
+     */
+    private fun waitMulti(gen: Int, startedAt: Long) {
+        handler.postDelayed({
+            if (destroyed || gen != multiGen) return@postDelayed
+            val busy = speaking || thinking ||
+                pendingConfirmAction != null
+            val waited = SystemClock.elapsedRealtime() - startedAt
+            if (busy && waited < 45_000) {
+                waitMulti(gen, startedAt)
+            } else {
+                executeNextMulti(gen)
+            }
+        }, 700)
     }
 
     private fun captionAction(text: String) {
@@ -5512,6 +5978,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // cancels phone-control confirmations and flows.
         if (heardLower in STOP_PHRASES && !isOwnEcho(heard)) {
             controlFlowGen++
+            cancelMultiTask()
             pendingConfirmAction = null
             pendingConfirmLabel = ""
             clearPendingNotif()
@@ -5709,7 +6176,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             // Always-hear: single stray word = noise, show only.
             val topWords = commandAlts[0].split(" ").filter { it.isNotBlank() }
             val oneWordCommands = setOf(
-                "sleep", "notes", "anime", "weather", "battery",
+                "sleep", "notes", "anime", "weather", "battery", "sentry",
                 "time", "date", "reminders", "timers", "hi", "hello"
             )
             if (alwaysHear() && !anyWake && topWords.size < 2 &&

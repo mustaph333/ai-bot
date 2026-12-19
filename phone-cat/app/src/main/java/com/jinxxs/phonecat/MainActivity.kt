@@ -44,6 +44,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var eyesStatus: TextView? = null
     private var jarvisStatus: TextView? = null
     private var jarvis2Status: TextView? = null
+    private var sentryStatus: TextView? = null
+    private var sentryArmBox: CheckBox? = null
     private var voiceStatus: TextView? = null
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
@@ -538,6 +540,154 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             )
             refreshJarvis2Status()
+        })
+
+        root.addView(label(
+            "Sentry mode + multi-task", 16f, Color.WHITE))
+        root.addView(label(
+            "Say \"sentry mode on\", lock the phone and put " +
+            "it down. If someone picks it up and moves with " +
+            "it while locked, xs alarms (switch below), " +
+            "takes a front photo saved on this phone, logs " +
+            "coarse location and notifies you. Disarm: " +
+            "\"sentry off\", tap the cat, this switch, or " +
+            "unlock the phone. 10-second grace after arming, " +
+            "one alert per 5 minutes. Photo needs the camera " +
+            "permission below; without it he still alarms " +
+            "and logs, just no photo. Everything stays on " +
+            "this phone unless you fill in your own Telegram " +
+            "bot below. Multi-task: say several commands in " +
+            "one breath — \"remind me to call Jack at 4, add " +
+            "milk to shopping list, flashlight on and what " +
+            "is 20 percent of 140\" — he runs them in order, " +
+            "dangerous steps still ask your yes, \"stop\" " +
+            "cancels the rest.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val sentryStatusView = label(
+            "", 13f, Color.rgb(190, 215, 255))
+        sentryStatus = sentryStatusView
+        root.addView(sentryStatusView)
+        root.addView(CheckBox(this).apply {
+            text = "Sentry armed (motion guard while locked)"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.sentryArmed(this@MainActivity)
+            sentryArmBox = this
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setSentryArmed(this@MainActivity, on)
+                sendBroadcast(
+                    Intent(OverlayService.ACTION_SENTRY_CHANGED)
+                        .setPackage(packageName))
+                toast(
+                    if (on) {
+                        "Sentry armed — lock the phone. " +
+                            "Cat must be running to guard."
+                    } else "Sentry off."
+                )
+                refreshSentryStatus()
+            }
+        })
+        root.addView(CheckBox(this).apply {
+            text = "Loud alarm on sentry trigger (30 seconds)"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.sentryAlarm(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setSentryAlarm(this@MainActivity, on)
+                refreshSentryStatus()
+            }
+        })
+        root.addView(CheckBox(this).apply {
+            text = "Front photo on sentry trigger (saved locally)"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.sentryPhoto(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setSentryPhoto(this@MainActivity, on)
+                refreshSentryStatus()
+            }
+        })
+        root.addView(button(
+            "Allow camera (sentry front photo)") {
+            if (checkSelfPermission(Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                toast("Camera already allowed.")
+            } else {
+                requestPermissions(
+                    arrayOf(Manifest.permission.CAMERA), 12)
+            }
+        })
+        root.addView(button("Share last sentry photo") {
+            val photo = Sentry.lastPhoto(this)
+            if (photo == null) {
+                toast("No sentry photo saved yet.")
+            } else {
+                try {
+                    val uri = Uri.parse(
+                        "content://${EyesFileProvider.AUTHORITY}" +
+                            "/sentry/${photo.name}")
+                    startActivity(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "image/jpeg"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            },
+                            "Share sentry photo"))
+                } catch (_: Exception) {
+                    toast("Could not open share sheet.")
+                }
+            }
+        })
+        root.addView(label(
+            "Optional Telegram alert: your OWN bot token + " +
+            "chat id, typed here only, stored on this phone, " +
+            "never sent anywhere except Telegram when sentry " +
+            "fires. Leave empty and alerts stay local. " +
+            "Never paste a token in chat.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val tgTokenInput = EditText(this).apply {
+            hint = "Telegram bot token (optional)"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(Prefs.telegramBotToken(this@MainActivity))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(140, 160, 200))
+        }
+        root.addView(tgTokenInput)
+        val tgChatInput = EditText(this).apply {
+            hint = "Telegram chat id (optional)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(Prefs.telegramChatId(this@MainActivity))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(140, 160, 200))
+        }
+        root.addView(tgChatInput)
+        root.addView(button("Save Telegram alert settings") {
+            Prefs.setTelegramBotToken(
+                this, tgTokenInput.text.toString())
+            Prefs.setTelegramChatId(
+                this, tgChatInput.text.toString())
+            toast(
+                if (Prefs.telegramBotToken(this).isBlank() ||
+                    Prefs.telegramChatId(this).isBlank()
+                ) {
+                    "Telegram alert off — sentry stays local."
+                } else {
+                    "Telegram alert saved on this phone."
+                }
+            )
+            refreshSentryStatus()
+        })
+        root.addView(CheckBox(this).apply {
+            text = "Multi-task — several commands in one breath"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.multiTaskOn(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setMultiTaskOn(this@MainActivity, on)
+                refreshSentryStatus()
+            }
         })
 
         root.addView(label("How he listens", 16f, Color.WHITE))
@@ -1196,6 +1346,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshMemoryStatus()
         refreshJarvisStatus()
         refreshJarvis2Status()
+        refreshSentryStatus()
+    }
+
+    private fun refreshSentryStatus() {
+        val view = sentryStatus ?: return
+        sentryArmBox?.isChecked = Prefs.sentryArmed(this)
+        val cameraOk = checkSelfPermission(
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        val last = Prefs.sentryLastAlertAt(this)
+        val lastText = if (last > 0) {
+            val mins = (System.currentTimeMillis() - last) / 60000
+            if (mins < 1) "just now" else "$mins min ago"
+        } else "never"
+        view.text = "Sentry: " +
+            (if (Prefs.sentryArmed(this)) "ARMED" else "off") +
+            ", alarm " +
+            (if (Prefs.sentryAlarm(this)) "on" else "off") +
+            ", photo " +
+            (if (!Prefs.sentryPhoto(this)) "off"
+             else if (cameraOk) "ready"
+             else "needs camera permission") +
+            ", Telegram " +
+            (if (Prefs.telegramBotToken(this).isNotBlank() &&
+                Prefs.telegramChatId(this).isNotBlank()
+            ) "set up" else "local only") +
+            ", last alert $lastText" +
+            ", multi-task " +
+            (if (Prefs.multiTaskOn(this)) "on" else "off") + "."
     }
 
     private fun refreshJarvis2Status() {

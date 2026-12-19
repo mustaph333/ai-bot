@@ -457,6 +457,48 @@ object Prefs {
     fun setAgentOn(ctx: Context, on: Boolean) =
         prefs(ctx).edit().putBoolean("agent_on", on).apply()
 
+    // ---- sentry mode + multi-task (2026-12-19) ----
+    /** Sentry armed state persists across service restarts. */
+    fun sentryArmed(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("sentry_armed", false)
+    fun setSentryArmed(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("sentry_armed", on).apply()
+    /** Loud alarm on sentry trigger (default on). */
+    fun sentryAlarm(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("sentry_alarm", true)
+    fun setSentryAlarm(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("sentry_alarm", on).apply()
+    /** Front photo on sentry trigger (default on; still needs
+     *  the CAMERA permission Isaac grants in settings). */
+    fun sentryPhoto(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("sentry_photo", true)
+    fun setSentryPhoto(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("sentry_photo", on).apply()
+    fun sentryLastAlertAt(ctx: Context): Long =
+        prefs(ctx).getLong("sentry_last_alert_at", 0L)
+    fun setSentryLastAlertAt(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("sentry_last_alert_at", at).apply()
+    /** Isaac's OWN Telegram bot token + chat id, typed by him
+     *  in settings only. Empty default = sentry alerts stay
+     *  on the phone. Never hardcoded, never logged. */
+    fun telegramBotToken(ctx: Context): String =
+        prefs(ctx).getString("telegram_bot_token", "") ?: ""
+    fun setTelegramBotToken(ctx: Context, token: String) =
+        prefs(ctx).edit().putString(
+            "telegram_bot_token",
+            token.filterNot { it.isWhitespace() }).apply()
+    fun telegramChatId(ctx: Context): String =
+        prefs(ctx).getString("telegram_chat_id", "") ?: ""
+    fun setTelegramChatId(ctx: Context, id: String) =
+        prefs(ctx).edit()
+            .putString("telegram_chat_id", id.trim()).apply()
+    /** Multi-task: several commands in one breath run in
+     *  order. Default on; every segment must be a command. */
+    fun multiTaskOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("multi_task_on", true)
+    fun setMultiTaskOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("multi_task_on", on).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

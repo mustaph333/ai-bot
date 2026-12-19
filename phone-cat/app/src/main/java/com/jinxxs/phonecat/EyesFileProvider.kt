@@ -16,6 +16,9 @@ import java.io.FileNotFoundException
  * traversal, nothing else on the phone is reachable through it.
  * The camera gets a one-shot URI grant for the temp photo;
  * CaptureActivity deletes the file right after looking.
+ * Sentry photos (filesDir/sentry/sentry-<ts>.jpg) are also
+ * served, read-only in practice, so Isaac can share the last
+ * sentry photo from settings with a one-shot URI grant.
  */
 class EyesFileProvider : ContentProvider() {
 
@@ -24,18 +27,29 @@ class EyesFileProvider : ContentProvider() {
     private fun fileFor(uri: Uri): File {
         val ctx = context ?: throw FileNotFoundException("no context")
         val segments = uri.pathSegments
-        if (segments.size != 2 || segments[0] != "eyes") {
+        if (segments.size != 2) {
             throw FileNotFoundException("bad path")
         }
         val name = segments[1]
-        if (!name.matches(Regex("""photo-\d+\.jpg"""))) {
-            throw FileNotFoundException("bad name")
+        val dir = when (segments[0]) {
+            "eyes" -> {
+                if (!name.matches(Regex("""photo-\d+\.jpg"""))) {
+                    throw FileNotFoundException("bad name")
+                }
+                File(ctx.cacheDir, "eyes")
+            }
+            "sentry" -> {
+                if (!name.matches(Regex("""sentry-\d+\.jpg"""))) {
+                    throw FileNotFoundException("bad name")
+                }
+                File(ctx.filesDir, "sentry")
+            }
+            else -> throw FileNotFoundException("bad path")
         }
-        val dir = File(ctx.cacheDir, "eyes")
         val file = File(dir, name)
         // Belt and braces: resolved path must stay in the dir.
         if (file.canonicalFile.parentFile != dir.canonicalFile) {
-            throw FileNotFoundException("outside eyes cache")
+            throw FileNotFoundException("outside allowed dir")
         }
         return file
     }

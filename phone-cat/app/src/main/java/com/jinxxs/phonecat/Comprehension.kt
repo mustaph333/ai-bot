@@ -30,7 +30,8 @@ object Comprehension {
         STOP, OPEN_APP, CALL, SEARCH, WEATHER, TIMER, REMINDER,
         ALARM, BATTERY, TIME, DATE, MEMORY, NOTES, SLEEP,
         GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT,
-        PHONE_CONTROL, NOTIFICATION, EYES, JARVIS, JARVIS2, AGENT
+        PHONE_CONTROL, NOTIFICATION, EYES, JARVIS, JARVIS2, AGENT,
+        SENTRY, MULTI_TASK
     }
 
     /** What to do with a heard phrase. */
@@ -133,6 +134,8 @@ object Comprehension {
         "listen in arab" to "listen in arabic",
         "listen in franch" to "listen in french",
         "listen in inglish" to "listen in english",
+        "century mode" to "sentry mode", "centry" to "sentry",
+        "sentry mod" to "sentry mode", "guard mod" to "guard mode",
         // Darija (Latin) basic commands -> English commands.
         // Whole phrases first (longest-first sorting handles it).
         "chno l jaw" to "weather", "kifach l jaw" to "weather",
@@ -414,6 +417,13 @@ object Comprehension {
         // interview" / "next step" land here, never chat.
         // Direct do-anything commands (lock, volume, toggles,
         // directions, currency, uninstall, what can you do…).
+        // Sentry guard + multi-task one-breath commands.
+        // Before everything else so "sentry mode on" and
+        // "flashlight on and weather" never become chat.
+        if (Sentry.parse(t) != null) return Intent.SENTRY
+        if (MultiTask.segments(t).size >= 2) {
+            return Intent.MULTI_TASK
+        }
         if (Agent.parseDirect(t) != null) return Intent.AGENT
         if (Jarvis2.parse(t) != null) return Intent.JARVIS2
         if (Jarvis.parse(t) != null) return Intent.JARVIS
