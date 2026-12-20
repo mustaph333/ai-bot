@@ -281,10 +281,8 @@ object Companion {
                 Offer.SCROLL_REPORT
         }
         when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
-            Calendar.SATURDAY -> if (hour < 16) return
-                "Black Clover drops today at 16:30." to Offer.NONE
-            Calendar.FRIDAY -> if (hour < 19) return
-                "Tokyo Revengers drops today at 19:30." to Offer.NONE
+            Calendar.SATURDAY -> if (hour < 16) return "Black Clover drops today at 16:30." to Offer.NONE
+            Calendar.FRIDAY -> if (hour < 19) return "Tokyo Revengers drops today at 19:30." to Offer.NONE
         }
         UsagePatterns.predict(ctx)?.let { pred ->
             return "You usually open ${pred.label} around " +
