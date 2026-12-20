@@ -995,6 +995,68 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Prefs.aliveScrollSwap(this)) {
             Prefs.setAliveScrollSwap(this, it)
         }
+        root.addView(label(
+            "Automation — he does the steps, you say yes",
+            16f, Color.WHITE))
+        root.addView(label(
+            "Max automation: voice routines (create / " +
+            "run / list), research inside YouTube and " +
+            "Instagram (open, search, tap, scroll, read " +
+            "screen, summarise, save the idea), reply " +
+            "drafts on new messages (he writes it, your " +
+            "yes sends it — the code-masked message goes " +
+            "to your own Gemini key for the draft), post " +
+            "reminders, and a daily task queue he runs " +
+            "in order. He does every step himself and " +
+            "stops for your spoken yes only on send / " +
+            "post / pay / delete. Research needs phone " +
+            "control on; screen text is secret-masked " +
+            "before any summary.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        companionCheck(
+            "Automation on (master switch)",
+            Prefs.automationOn(this)) {
+            Prefs.setAutomationOn(this, it)
+        }
+        companionCheck(
+            "Routines — create and run by voice",
+            Prefs.automationRoutines(this)) {
+            Prefs.setAutomationRoutines(this, it)
+        }
+        companionCheck(
+            "Auto-reply drafts — suggest reply, yes sends",
+            Prefs.automationAutoReply(this)) {
+            Prefs.setAutomationAutoReply(this, it)
+        }
+        companionCheck(
+            "Research YouTube/Instagram + summarise + " +
+                "save idea",
+            Prefs.automationResearch(this)) {
+            Prefs.setAutomationResearch(this, it)
+        }
+        companionCheck(
+            "Post reminders — schedule posts by voice",
+            Prefs.automationPostReminders(this)) {
+            Prefs.setAutomationPostReminders(this, it)
+        }
+        companionCheck(
+            "Daily task queue — add tasks, run in order",
+            Prefs.automationTaskQueue(this)) {
+            Prefs.setAutomationTaskQueue(this, it)
+        }
+        root.addView(label(
+            "Voice: \"create routine called morning do " +
+            "weather then briefing\", \"run routine " +
+            "morning\", \"my routines\", \"research on " +
+            "youtube black holes\", \"research on " +
+            "instagram anime edits\", \"draft a reply\", " +
+            "\"schedule post reel tomorrow at 6 pm\", " +
+            "\"my posts\", \"add to queue open " +
+            "whatsapp\", \"my queue\", \"run my " +
+            "queue\", \"automation status\".",
+            13f, Color.rgb(190, 215, 255)
+        ))
         root.addView(button(
             "Allow activity permission (step counting)") {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -1871,7 +1933,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val view = companionStatus ?: return
         view.text = Companion.statusLine(this) + "\n" +
             Companion.planLine(this) + "\n" +
-            Alive.settingsLine(this)
+            Alive.settingsLine(this) + "\n" +
+            Automation.statusLine(this)
     }
 
     private fun refreshOfflineStatus() {

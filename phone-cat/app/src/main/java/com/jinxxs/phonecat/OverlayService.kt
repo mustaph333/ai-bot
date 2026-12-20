@@ -191,6 +191,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var pendingNotif: NotificationHub.Event? = null
     private var pendingNotifAt = 0L
     private var awaitingReplyText = false
+    // Max automation: suggested reply draft waiting yes/no.
+    private var pendingDraft = ""
     private val notifQueue = mutableListOf<NotificationHub.Event>()
     // Unlock message check: the WhatsApp/Instagram group xs
     // just summarised on unlock ("3 new messages in WhatsApp
@@ -1271,6 +1273,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Sentry.parse(lower)?.let { command ->
             lastCommandText = text
             handleSentry(command)
+            return
+        }
+
+        // ---- max automation: routines / research / drafts /
+        // post reminders / daily queue. Before multi-task so
+        // routine steps and queue tasks are never chopped. ----
+        Automation.parse(lower)?.let { command ->
+            lastCommandText = text
+            handleAutomation(command)
             return
         }
 
@@ -3759,6 +3770,463 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ---------- max automation ----------
+    /**
+     * Routines, research, reply drafts, post reminders and
+     * the daily queue. xs does every step; send/post/pay/
+     * delete steps stop for Isaac's spoken yes first.
+     */
+    private fun handleAutomation(command: Automation.Command) {
+        if (!Prefs.automationOn(this) &&
+            command !is Automation.Command.Status
+        ) {
+            say("Automation is off, Isaac. Turn it on in " +
+                "settings, Companion, Automation.")
+            backToIdle(7000)
+            return
+        }
+        when (command) {
+            is Automation.Command.CreateRoutine -> {
+                if (!Prefs.automationRoutines(this)) {
+                    say("Routines are off in settings, Isaac.")
+                    backToIdle(6000); return
+                }
+                if (Automation.saveRoutine(
+                        this, command.name, command.steps)) {
+                    setPose(R.drawable.pose_happy)
+                    say("Routine ${command.name} saved, Isaac — " +
+                        "${command.steps.size} steps. Say run " +
+                        "routine ${command.name}.")
+                    captionAction(
+                        "Routine ${command.name}: " +
+                            command.steps.joinToString(" • "))
+                } else {
+                    say("I could not save that routine, Isaac.")
+                }
+                backToIdle(8000)
+            }
+            is Automation.Command.RunRoutine -> {
+                val steps = Automation.routineSteps(
+                    this, command.name)
+                if (steps.isEmpty()) {
+                    val names = Automation.routineNames(this)
+                    say(if (names.isEmpty()) {
+                        "No routines yet, Isaac. Say create " +
+                            "routine called morning do weather " +
+                            "then briefing."
+                    } else {
+                        "No routine ${command.name}, Isaac. " +
+                            "Yours: ${names.joinToString(", ")}."
+                    })
+                    backToIdle(8000); return
+                }
+                runAutomationSteps(
+                    "routine ${command.name}", steps)
+            }
+            Automation.Command.ListRoutines -> {
+                val names = Automation.routineNames(this)
+                say(if (names.isEmpty()) {
+                    "No routines yet, Isaac. Say create " +
+                        "routine called morning do weather " +
+                        "then briefing."
+                } else {
+                    "Your routines, Isaac: " +
+                        names.joinToString(", ") +
+                        ". Say run routine, then the name."
+                })
+                captionAction(
+                    "Routines: " +
+                        names.ifEmpty { listOf("none") }
+                            .joinToString(", "))
+                backToIdle(8000)
+            }
+            is Automation.Command.DeleteRoutine ->
+                askConfirm("delete routine ${command.name}") {
+                    val done = Automation.deleteRoutine(
+                        this, command.name)
+                    say(if (done) {
+                        "Routine ${command.name} deleted, Isaac."
+                    } else {
+                        "No routine ${command.name}, Isaac."
+                    })
+                    backToIdle(6000)
+                }
+            is Automation.Command.Research -> {
+                if (!Prefs.automationResearch(this)) {
+                    say("Research automation is off in " +
+                        "settings, Isaac.")
+                    backToIdle(6000); return
+                }
+                val app = command.app.ifBlank { "youtube" }
+                researchFlow(app, command.query)
+            }
+            Automation.Command.DraftReply -> {
+                val event = pendingNotifFresh()
+                if (event == null) {
+                    say("No new message waiting, Isaac. " +
+                        "When one arrives I will draft a " +
+                        "reply and ask before sending.")
+                    backToIdle(7000)
+                } else {
+                    draftReplyFor(event)
+                }
+            }
+            is Automation.Command.SchedulePost -> {
+                if (!Prefs.automationPostReminders(this)) {
+                    say("Post reminders are off in settings, " +
+                        "Isaac.")
+                    backToIdle(6000); return
+                }
+                val at = Automation.postTimeMillis(
+                    command.whenText)
+                    ?: (System.currentTimeMillis() +
+                        3 * 60 * 60 * 1000L)
+                Reminders.add(
+                    this, at,
+                    "Post ${command.what} — ready when " +
+                        "you say yes, Isaac.",
+                    "post")
+                val fmt = java.text.SimpleDateFormat(
+                    "EEE h:mm a", java.util.Locale.US)
+                setPose(R.drawable.pose_happy)
+                say("Post reminder set, Isaac: " +
+                    "${command.what}, ${fmt.format(
+                        java.util.Date(at))}. I will remind " +
+                    "you; posting still needs your yes.")
+                captionAction(
+                    "Post ${command.what} → " +
+                        fmt.format(java.util.Date(at)))
+                backToIdle(8000)
+            }
+            Automation.Command.ListPosts -> {
+                val posts = Reminders.all(this)
+                    .filter { it.kind == "post" }
+                say(if (posts.isEmpty()) {
+                    "No post reminders, Isaac. Say schedule " +
+                        "post reel tomorrow at 6 pm."
+                } else {
+                    "Post reminders, Isaac: " +
+                        posts.joinToString("; ") { it.text }
+                })
+                backToIdle(9000)
+            }
+            is Automation.Command.QueueAdd -> {
+                if (!Prefs.automationTaskQueue(this)) {
+                    say("Task queue is off in settings, Isaac.")
+                    backToIdle(6000); return
+                }
+                val size = Automation.queueAdd(
+                    this, command.task)
+                if (size < 0) {
+                    say("That looks like a secret, Isaac — " +
+                        "never queued.")
+                } else {
+                    setPose(R.drawable.pose_happy)
+                    say("Queued, Isaac — $size task(s) today. " +
+                        "Say run my queue when ready.")
+                    captionAction("Queue + ${command.task}")
+                }
+                backToIdle(7000)
+            }
+            Automation.Command.QueueList -> {
+                val q = Automation.queue(this)
+                say(if (q.isEmpty()) {
+                    "Queue empty, Isaac. Say add to queue, " +
+                        "then the task."
+                } else {
+                    "Your queue, Isaac: " +
+                        q.mapIndexed { i, t -> "${i + 1}. $t" }
+                            .joinToString(" ")
+                })
+                captionAction(
+                    "Queue: " + q.ifEmpty { listOf("empty") }
+                        .joinToString(" • "))
+                backToIdle(9000)
+            }
+            Automation.Command.QueueRun -> {
+                val q = Automation.queue(this)
+                if (q.isEmpty()) {
+                    say("Queue empty, Isaac — nothing to run.")
+                    backToIdle(6000); return
+                }
+                Automation.queueClear(this)
+                runAutomationSteps("your queue", q)
+            }
+            Automation.Command.QueueClear ->
+                askConfirm("clear your task queue") {
+                    Automation.queueClear(this)
+                    say("Queue cleared, Isaac.")
+                    backToIdle(5000)
+                }
+            Automation.Command.Status -> {
+                say(Automation.statusLine(this) +
+                    " I do every step; send, post, pay and " +
+                    "delete always ask your yes first.")
+                captionAction(Automation.statusLine(this))
+                backToIdle(9000)
+            }
+        }
+    }
+
+    /** Run steps via the multi-task engine; dangerous
+     *  send/post/pay/delete steps get ONE spoken yes up
+     *  front, and each such step still confirms in its
+     *  own flow where one exists. */
+    private fun runAutomationSteps(
+        label: String, steps: List<String>
+    ) {
+        val dangerous = Automation.dangerousSteps(steps)
+        if (dangerous.isEmpty()) {
+            say("Running $label, Isaac — " +
+                "${steps.size} steps.")
+            startMultiTask(steps)
+            return
+        }
+        askConfirm(
+            "run $label including: " +
+                dangerous.joinToString("; ")
+        ) {
+            startMultiTask(steps)
+        }
+    }
+
+    /**
+     * Research on YouTube/Instagram: open app, tap search,
+     * type query, tap first matching result, scroll twice
+     * reading screen text, summarise with Gemini (masked
+     * text only), save the idea to reel ideas + notes.
+     * Any failed step stops honestly with what was read.
+     */
+    private fun researchFlow(app: String, query: String) {
+        val control = XsAccessibilityService.instance
+        if (control == null ||
+            !XsAccessibilityService.isEnabled(this)
+        ) {
+            say("Phone control is off, Isaac, so I cannot " +
+                "research inside $app. Turn on xs phone " +
+                "control in settings first.")
+            backToIdle(8000); return
+        }
+        val gen = ++controlFlowGen
+        val opened = AppCommands.openApp(this, app)
+        if (opened == null) {
+            say("I could not find $app installed, Isaac.")
+            backToIdle(6000); return
+        }
+        markAppOpened()
+        setPose(R.drawable.pose_think)
+        captionAction("Researching $query on $opened…")
+        say("Researching $query on $opened, Isaac.")
+        handler.postDelayed({
+            if (destroyed || gen != controlFlowGen) {
+                return@postDelayed
+            }
+            val c = XsAccessibilityService.instance
+                ?: return@postDelayed
+            val searched = c.clickDescription("search") ||
+                c.clickText("search") != null
+            if (!searched) {
+                say("I opened $opened but cannot see its " +
+                    "search button, Isaac. Tap search, " +
+                    "then say research again.")
+                backToIdle(8000); return@postDelayed
+            }
+            handler.postDelayed({
+                if (destroyed || gen != controlFlowGen) {
+                    return@postDelayed
+                }
+                val c2 = XsAccessibilityService.instance
+                    ?: return@postDelayed
+                if (c2.typeText(query) != "ok") {
+                    say("Search is open but I could not " +
+                        "type, Isaac. Type $query and I " +
+                        "will read the results.")
+                    backToIdle(8000); return@postDelayed
+                }
+                handler.postDelayed({
+                    if (destroyed || gen != controlFlowGen) {
+                        return@postDelayed
+                    }
+                    val c3 = XsAccessibilityService.instance
+                        ?: return@postDelayed
+                    // Submit: tap first suggestion matching
+                    // the query, else the search action text.
+                    c3.clickText(query)
+                        ?: c3.clickDescription("search")
+                    collectResearch(app, query, gen, 0,
+                        mutableListOf())
+                }, 1600)
+            }, 1400)
+        }, 2400)
+    }
+
+    private fun collectResearch(
+        app: String, query: String, gen: Int,
+        round: Int, found: MutableList<String>
+    ) {
+        handler.postDelayed({
+            if (destroyed || gen != controlFlowGen) {
+                return@postDelayed
+            }
+            val c = XsAccessibilityService.instance
+                ?: return@postDelayed
+            if (c.hasPasswordField()) {
+                say("Password screen, Isaac — research " +
+                    "stopped, I read nothing.")
+                backToIdle(7000); return@postDelayed
+            }
+            c.readScreenTexts(40)
+                .map { Eyes.maskSecrets(it.trim()) }
+                .filter { it.length >= 3 }
+                .forEach {
+                    if (it !in found) found.add(it)
+                }
+            captionAction(
+                "Research $query: read ${found.size} " +
+                    "lines (scroll ${round + 1}/3)…")
+            if (round < 2) {
+                c.scroll(true)
+                collectResearch(app, query, gen,
+                    round + 1, found)
+                return@postDelayed
+            }
+            summariseResearch(app, query, found)
+        }, 2200)
+    }
+
+    private fun summariseResearch(
+        app: String, query: String, found: List<String>
+    ) {
+        if (found.isEmpty()) {
+            say("I searched $app for $query but could " +
+                "not read results, Isaac. The app may " +
+                "hide its text.")
+            backToIdle(8000); return
+        }
+        val key = Prefs.geminiKey(this)
+        thinking = true
+        thinkingSince = SystemClock.elapsedRealtime()
+        Thread {
+            val answer = GeminiClient.vision(
+                key,
+                Automation.researchPrompt(app, query, found),
+                null)
+            handler.post {
+                thinking = false
+                if (destroyed) return@post
+                setPose(R.drawable.pose_happy)
+                say(answer)
+                showCaption(
+                    "Research $query on $app:\n$answer",
+                    14000)
+                recordHistory(
+                    "research $query on $app", answer)
+                // Save the idea: reel bank + notes.
+                Companion.reelSave(
+                    this, "$query ($app): " +
+                        answer.take(160))
+                Prefs.addNote(
+                    this, "Research $query on $app: " +
+                        answer.take(300))
+                backToIdle(14000)
+                scheduleWake(WAKE_RESTART_MS)
+            }
+        }.start()
+    }
+
+    /**
+     * Auto-reply draft: Gemini writes one short reply in
+     * Isaac's voice from the (code-masked) message; xs
+     * speaks it and ONLY sends on his yes. Scam-looking
+     * messages never get a draft.
+     */
+    private fun draftReplyFor(event: NotificationHub.Event) {
+        if (Companion.scamCheck(event.text)
+                .startsWith("Warning")
+        ) {
+            say("That message looks like a scam, Isaac — " +
+                "no draft, do not reply or tap links.")
+            backToIdle(8000); return
+        }
+        val key = Prefs.geminiKey(this)
+        if (key.isBlank()) {
+            say("I need your Gemini key to draft replies, " +
+                "Isaac. Say reply and dictate it instead.")
+            backToIdle(8000); return
+        }
+        setPose(R.drawable.pose_think)
+        captionAction(
+            "Drafting reply to ${event.sender}…")
+        Thread {
+            val draft = GeminiClient.vision(
+                key,
+                Automation.draftPrompt(
+                    event.appLabel, event.sender,
+                    event.text.take(400)),
+                null).trim().trim('"')
+            handler.post {
+                if (destroyed ||
+                    pendingNotifFresh() !== event
+                ) return@post
+                if (draft.isBlank() ||
+                    LearnedMemory.looksSecret(draft) ||
+                    draft.startsWith("Gemini") ||
+                    draft.startsWith("I need your")
+                ) {
+                    say("Draft failed, Isaac. Reply, open, " +
+                        "or ignore?")
+                    backToIdle(9000); return@post
+                }
+                pendingDraft = draft
+                pendingNotifAt =
+                    SystemClock.elapsedRealtime()
+                setPose(R.drawable.pose_wave)
+                say("Draft reply to ${event.sender}: " +
+                    "\"$draft\" Say yes to send, no to " +
+                    "ignore, or reply with your own words.")
+                showCaption(
+                    "Draft → ${event.sender}: $draft\n" +
+                        "Yes send / no ignore / reply …",
+                    14000)
+                if (listenMode() ==
+                    Prefs.ListenMode.TAP_ONLY
+                ) {
+                    handler.postDelayed({
+                        if (pendingDraft.isNotBlank() &&
+                            !destroyed
+                        ) startCommandListen()
+                    }, 7000)
+                }
+                backToIdle(14000)
+            }
+        }.start()
+    }
+
+    /** Isaac said yes to the draft: that yes IS the send
+     *  confirmation. Inline reply first; fallback flows
+     *  ask again before their own send tap. */
+    private fun sendDraftNow(
+        event: NotificationHub.Event, message: String
+    ) {
+        clearPendingNotif()
+        if (NotificationHub.sendReply(event, message)) {
+            setPose(R.drawable.pose_happy)
+            catView.celebrate()
+            captionAction(
+                "Replied to ${event.sender} on " +
+                    "${event.appLabel}.")
+            say("Sent to ${event.sender}, Isaac.")
+            backToIdle(6000)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        when (event.appLabel) {
+            "WhatsApp" ->
+                whatsAppSendFlow(event.sender, message)
+            else -> confirmNotificationReply(event, message)
+        }
+    }
+
     // ---------- multi-task queue ----------
     private fun startMultiTask(tasks: List<String>) {
         val gen = ++multiGen
@@ -4122,6 +4590,25 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         val caption = "📩 ${event.appLabel} · ${event.sender}: " +
             "${event.text}\nReply / open / ignore?"
+        // Max automation: draft the reply for him; his yes
+        // is the only send button. Message text (already
+        // code-masked) goes to his own Gemini key for the
+        // draft — disclosed in settings, switchable off.
+        if (Prefs.automationOn(this) &&
+            Prefs.automationAutoReply(this) &&
+            event.hasReply && !event.isReel &&
+            Prefs.notifVoiceOn(this) &&
+            Prefs.geminiKey(this).isNotBlank() &&
+            !Companion.scamCheck(event.text)
+                .startsWith("Warning")
+        ) {
+            say("New ${event.appLabel} from ${event.sender}: " +
+                "$spokenText. Drafting your reply, Isaac.")
+            showCaption(caption, 14000)
+            draftReplyFor(event)
+            backToIdle(14000)
+            return
+        }
         if (Prefs.notifVoiceOn(this)) {
             say(question)
             showCaption(caption, 12000)
@@ -4414,6 +4901,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun clearPendingNotif() {
         pendingNotif = null
         awaitingReplyText = false
+        pendingDraft = ""
         if (lastTopic == "notification") lastTopic = ""
     }
 
@@ -4449,6 +4937,27 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return true
         }
 
+        // Draft waiting: yes sends it (that yes is the
+        // confirmation), no drops it, anything else falls
+        // through to the normal answers below.
+        if (pendingDraft.isNotBlank()) {
+            when (text) {
+                "yes", "send", "send it", "send that", "ok",
+                "okay", "yes send", "do it" -> {
+                    val draft = pendingDraft
+                    sendDraftNow(event, draft)
+                    return true
+                }
+                "no", "ignore", "ignore it", "later",
+                "dismiss", "not now" -> {
+                    clearPendingNotif()
+                    say("Draft dropped, Isaac. Nothing sent.")
+                    scheduleWake(WAKE_RESTART_MS)
+                    return true
+                }
+                else -> pendingDraft = ""
+            }
+        }
         when {
             text in setOf(
                 "ignore", "ignore it", "ignore that", "later",

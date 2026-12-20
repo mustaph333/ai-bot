@@ -747,6 +747,47 @@ object Prefs {
         prefs(ctx).edit()
             .putBoolean("alive_scroll_swap", on).apply()
 
+    // ---- max automation (2026-12-20) ----
+    /** Master switch: routines, drafts, research, post
+     *  reminders, daily queue. Send/post/pay/delete always
+     *  stop for Isaac's spoken yes, switch or not. */
+    fun automationOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("automation_on", true)
+    fun setAutomationOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("automation_on", on).apply()
+    /** Voice routines: create / run / list / delete. */
+    fun automationRoutines(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("automation_routines", true)
+    fun setAutomationRoutines(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("automation_routines", on).apply()
+    /** Suggest a reply draft on new messages; yes sends. */
+    fun automationAutoReply(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("automation_auto_reply", true)
+    fun setAutomationAutoReply(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("automation_auto_reply", on).apply()
+    /** Research on YouTube/Instagram: open, search, tap,
+     *  scroll, read screen, summarise, save idea. */
+    fun automationResearch(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("automation_research", true)
+    fun setAutomationResearch(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("automation_research", on).apply()
+    /** Schedule post reminders by voice. */
+    fun automationPostReminders(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("automation_post_reminders", true)
+    fun setAutomationPostReminders(
+        ctx: Context, on: Boolean
+    ) = prefs(ctx).edit()
+        .putBoolean("automation_post_reminders", on).apply()
+    /** Daily task queue: add tasks, run them in order. */
+    fun automationTaskQueue(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("automation_task_queue", true)
+    fun setAutomationTaskQueue(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("automation_task_queue", on).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

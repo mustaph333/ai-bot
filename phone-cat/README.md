@@ -15,7 +15,7 @@ twitches, a wagging tail, mouth opening with his voice,
 head tilt following your touch, a happy bounce when a task
 finishes, and rising Zzz while asleep.
 
-## Companion (2026-12-20, version 2026.12.20.4)
+## Companion (2026-12-20, version 2026.12.20.5)
 
 Settings → **Companion** — every part has its own switch.
 
@@ -118,6 +118,35 @@ Settings → **Companion** — every part has its own switch.
   genius** / **Money maker** / **Scroll swap**; voice
   "alive status", "quiet genius on/off", "alive mode
   on/off". Brain prompt carries his mood/energy too.
+
+- **Max automation (2026.12.20.5):** xs does the steps,
+  Isaac says yes only on **send / post / pay / delete**.
+  **Routines:** "create routine called morning do weather
+  then briefing then open whatsapp", "run routine
+  morning", "my routines", "delete routine morning"
+  (delete asks yes; max 8 steps, 20 routines).
+  **Research:** "research on youtube black holes" /
+  "research on instagram anime edits" — he opens the app,
+  taps search, types, taps the first result, scrolls
+  reading screen text (secret-masked, password screens
+  stop him), summarises with Gemini and saves the idea
+  to reel ideas + notes. Needs phone control on; apps
+  that hide text get an honest "could not read".
+  **Auto-reply drafts:** new WhatsApp/Instagram messages
+  get a drafted reply in Isaac's voice — "Draft reply to
+  X: … Say yes to send" — yes sends, no drops it, "reply
+  …" uses his own words. The code-masked message text
+  goes to his own Gemini key for the draft; scam-looking
+  messages never get a draft. **Post reminders:**
+  "schedule post reel tomorrow at 6 pm", "my posts" —
+  he reminds at the time; posting still needs his yes.
+  **Daily queue:** "add to queue …", "my queue", "run my
+  queue" — tasks run in order captioned, dangerous
+  send/post/pay/delete steps ask one yes up front and
+  confirm again in their own flow. Switches: settings →
+  Companion → **Automation** (master + routines / drafts
+  / research / post reminders / queue, all default on);
+  voice "automation status".
 
 ## Improvements (2026-12-20, version 2026.12.20)
 - **Wake name Siri:** "Siri / hey Siri / ok Siri" + anything after =
@@ -533,6 +562,11 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `compare prices for …` | **Shop helper:** Avito/Jumia-first compare + verdict + Morocco price search. |
 | `family today` / `health status` / `i slept 7 hours` | Birthdays + call reminders; steps/sleep/mood; sleep log. |
 | `scam check …` / `security status` | Local scam-link scan + permission state. Never opens the link. |
+| `create routine called morning do weather then briefing` / `run routine morning` | **Routines:** saved step lists he runs in order. `my routines`, `delete routine …` (asks yes). |
+| `research on youtube black holes` / `research on instagram anime edits` | **Research:** opens app, searches, taps, scrolls, reads screen (masked), summarises, saves idea. Needs phone control. |
+| *(new message)* / `draft a reply` | **Auto-reply draft:** he writes the reply, your **yes** sends, no drops it. Scam messages get no draft. |
+| `schedule post reel tomorrow at 6 pm` / `my posts` | **Post reminders:** reminded at the time; posting needs your yes. |
+| `add to queue …` / `my queue` / `run my queue` | **Daily queue:** tasks run in order; send/post/pay/delete ask yes first. |
 | `screen time` | Today's app usage + top apps (needs **Allow usage access** in settings → Jarvis wave 2; without it he guides you instead of inventing numbers). |
 | `I spent 50 dirham on food` | **Money diary:** logs it on the phone. `money diary` = weekly total + recent entries, `undo spending` removes the last one. |
 | `add milk to shopping list` | **Shopping list:** `shopping list` reads it, `remove milk from shopping list`, `clear shopping list` (asks your yes). |
@@ -628,7 +662,7 @@ The APK is built by GitHub Actions, free:
    unless you switch it on. Banking/password apps are
    never watched. Test after a day of normal use: say
    `my usual apps`, then `open my usual app`.
-4j. **Companion** (settings → **Companion**, each part switchable): unlock talk + scroll guard + daily plan are on by default. For true scroll minutes allow **usage access** (4f); for steps tap **Allow activity permission**. Test: lock and unlock (he greets + asks), scroll Instagram 15 minutes (kind check-in), say `scroll report`, `my goals are learn german and make a video`, `save reel idea black holes`, `scam check bit.ly free money`.
+4j. **Companion** (settings → **Companion**, each part switchable): unlock talk + scroll guard + daily plan are on by default. For true scroll minutes allow **usage access** (4f); for steps tap **Allow activity permission**. Test: lock and unlock (he greets + asks), scroll Instagram 15 minutes (kind check-in), say `scroll report`, `my goals are learn german and make a video`, `save reel idea black holes`, `scam check bit.ly free money`. **Automation** switches are in the same section; test `create routine called test do weather then battery`, `run routine test`, `research on youtube black holes`, `add to queue weather`, `run my queue`.
 4i. **Offline-first** (settings → **Offline-first**): nothing
    to allow. Test: turn on airplane mode, say `tell me a
    joke`, `weather`, `define algorithm`, then ask a hard
