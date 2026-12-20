@@ -202,3 +202,38 @@ AGENT_MAX_STEPS = 12
 # Off by default, auto-off after these minutes.
 WATCH_INTERVAL = 4
 WATCH_AUTO_OFF_MINUTES = 10
+
+# --- v3.2 settings: streaming vision ---
+# "streaming vision" = he watches your screen as a live
+# frame stream. Gemini Live API first (gemini-4-live, free
+# tier, up to 1 frame/sec, proactive video, talk over him
+# to interrupt) - needs:  pip install google-genai
+# No SDK / Live fails = fast frame loop fallback (capture
+# locally, Gemini only when the screen changed). OFF until
+# you ask. "privacy pause" closes eyes+mic at once, game
+# mode auto-pauses, "stop streaming" ends it. Agent task
+# form: "stream and find the save button" (your Yes first,
+# Send/Delete ask again).
+STREAMING_VISION = True
+
+# auto = Live if possible else frame loop. live / loop force.
+STREAM_MODE = "auto"
+
+# Frames per second sent (Live caps at 1). Diff-gating
+# skips unchanged frames, so real sends are far fewer.
+STREAM_FPS = 1.0
+
+# Live mic: stream your voice to Gemini Live so you can
+# talk/interrupt naturally (wake listener pauses meanwhile).
+# False = frames only, interrupt via "Siri, stop".
+STREAM_MIC = True
+
+# Quota guard: hard caps per streaming session. Hitting
+# one privacy-pauses him and says why; resume = fresh cap.
+STREAM_MAX_MINUTES = 10
+STREAM_MAX_FRAMES_PER_MIN = 30
+STREAM_MAX_CALLS = 180
+
+# Even on an unchanged screen, send one frame this often
+# (seconds) so he never stares at a stale picture.
+STREAM_HEARTBEAT_SECONDS = 15

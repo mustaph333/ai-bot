@@ -39,7 +39,7 @@ CODE_FILES = {
     "skills.py", "updater.py", "watch.py", "startup.py",
     "wake.py", "gamemode.py", "briefing.py",
     "filebrain.py", "gamecoach.py", "phonelink.py", "tray.py",
-    "dive.py",
+    "dive.py", "streamvision.py",
     "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }

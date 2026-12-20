@@ -20,6 +20,7 @@ import tray as tray_module
 import gamemode
 import memory as memory_module
 import router
+import streamvision
 import startup
 import skills as skills_module
 import updater
@@ -1542,6 +1543,96 @@ class TestDiveRoutinesUi(unittest.TestCase):
             snapshot_interval=0.5)
         self.assertTrue(raw)
         self.assertTrue(snaps)
+
+
+class TestStreamParse(unittest.TestCase):
+    def test_on_off_pause_resume_status(self):
+        self.assertEqual(streamvision.parse_stream_command(
+            "streaming vision")["kind"], "stream_on")
+        self.assertEqual(streamvision.parse_stream_command(
+            "stop streaming")["kind"], "stream_off")
+        self.assertEqual(streamvision.parse_stream_command(
+            "privacy pause")["kind"], "stream_pause")
+        self.assertEqual(streamvision.parse_stream_command(
+            "eyes off")["kind"], "stream_pause")
+        self.assertEqual(streamvision.parse_stream_command(
+            "resume streaming")["kind"], "stream_resume")
+        self.assertEqual(streamvision.parse_stream_command(
+            "stream status")["kind"], "stream_status")
+
+    def test_task_form_and_chat_stays_chat(self):
+        cmd = streamvision.parse_stream_command(
+            "stream and find the save button")
+        self.assertEqual(cmd["kind"], "stream_on")
+        self.assertEqual(cmd["task"], "find the save button")
+        self.assertEqual(streamvision.parse_stream_command(
+            "stream my screen")["task"], "")
+        self.assertIsNone(streamvision.parse_stream_command(
+            "i was streaming on twitch yesterday"))
+        self.assertIsNone(streamvision.parse_stream_command(
+            "what is streaming vision"))
+
+
+class TestStreamGateQuota(unittest.TestCase):
+    def test_gate_first_changed_heartbeat_unchanged(self):
+        gate = streamvision.FrameGate(
+            threshold=0.02, heartbeat_seconds=15,
+            min_interval=1.0)
+        fp_a = bytes([100] * 576)
+        fp_b = bytes([200] * 576)
+        self.assertTrue(gate.should_send(fp_a, now=0)[0])
+        self.assertFalse(gate.should_send(fp_b, now=0.5)[0])
+        self.assertFalse(gate.should_send(fp_a, now=2)[0])
+        self.assertTrue(gate.should_send(fp_b, now=3)[0])
+        self.assertTrue(gate.should_send(fp_b, now=20)[0])
+        self.assertEqual(gate.sent, 3)
+
+    def test_quota_caps(self):
+        clock = [0.0]
+        quota = streamvision.QuotaGuard(
+            frames_per_min=2, max_calls=3, max_minutes=1,
+            now_fn=lambda: clock[0])
+        self.assertTrue(quota.check()[0])
+        quota.record(); quota.record()
+        ok, why = quota.check()
+        self.assertFalse(ok)
+        self.assertIn("frame cap", why)
+        clock[0] = 61.0
+        quota.record()
+        ok, why = quota.check()
+        self.assertFalse(ok)  # session minutes cap
+        self.assertIn("session cap", why)
+        self.assertGreater(quota.tokens_estimate(), 0)
+
+
+class TestStreamActionParse(unittest.TestCase):
+    def test_action_line_and_secret_refused(self):
+        step = streamvision.parse_action_from_transcript(
+            'Clicking save. ACTION: {"type":"click","x":500,'
+            '"y":600,"label":"Save"} done')
+        self.assertEqual(step["type"], "click")
+        self.assertEqual(step["label"], "Save")
+        self.assertIsNone(
+            streamvision.parse_action_from_transcript(
+                'ACTION: {"type":"type","text":'
+                '"my password is x"}'))
+        self.assertIsNone(
+            streamvision.parse_action_from_transcript(
+                "just talking, no action"))
+        self.assertEqual(
+            streamvision.strip_action_line(
+                'Hi. ACTION: {"type":"done"}'), "Hi.")
+
+    def test_live_available_and_updater(self):
+        ok, why = streamvision.live_available("")
+        self.assertFalse(ok)
+        self.assertIn("key", why)
+        self.assertTrue(updater._is_safe_name(
+            "streamvision.py"))
+        state = streamvision.StreamState()
+        self.assertIn("off", state.status_text())
+        state.mode = "paused"
+        self.assertIn("privacy pause", state.status_text())
 
 
 if __name__ == "__main__":

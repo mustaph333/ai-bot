@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v3.1.0 — Siri on your PC, your own free AI agent, like bro
+# Desktop Cat 💙 v3.2.0 — Siri on your PC, your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,41 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "Siri, ...".
 Drag it anywhere. Right-click it (or the tray icon) for the menu.
 ```
+
+## What's new in v3.2.0 — streaming vision 👁
+
+Isaac asked for true streaming. **"streaming vision"** and
+he watches your screen as a live frame stream:
+
+- **Gemini Live first:** one WebSocket to `gemini-4-live`
+  (free tier), screen JPEGs up to 1 fps, proactive video
+  (speaks when something important changes), mic streamed
+  so you can **talk over him to interrupt** (barge-in).
+  Needs `pip install google-genai`. Live video sessions
+  rotate ~every 2 min upstream — he reconnects quietly.
+- **Fast frame-loop fallback:** no SDK / Live fails = he
+  captures ~2x/sec locally and calls Gemini only when the
+  screen **changed** (fingerprint diff + 15s heartbeat).
+  Seconds per step, honest gap vs Skydive, zero installs.
+- **Agent while watching:** "stream and find the save
+  button" — your upfront Yes, then he acts step by step
+  from the stream. Send/Delete clicks ask **again**;
+  pay/password/shell refused, typing secrets refused.
+- **Privacy pause:** say "privacy pause" / "eyes off" (or
+  right-click menu) — capture + mic stop at once, Live
+  session closes. Game mode auto-pauses. "resume
+  streaming" / "stop streaming" / "stream status".
+  Voice interrupt: partial "stop" kills it mid-sentence;
+  Esc too. Off until you ask, bubble shows he's watching.
+- **Quota guard:** max 30 frames/min, 180 calls, 10 min
+  per session (config `STREAM_*`). Diff-gating means real
+  sends are far fewer; hitting a cap pauses and says why.
+
+Honest limits: Live is 1 fps max, not video-rate; free
+tier may use data to improve Google products (don't
+stream banking/passwords — he never repeats secrets, but
+frames still go to Google); mic streaming needs
+sounddevice + headphones help (speakers can self-interrupt).
 
 ## What's new in v3.1.0 — dive mode, Skydive-like ⚡
 
@@ -406,6 +441,9 @@ optional libraries never crash it — that feature just says so.
 | `open chrome then search cats then scroll down` | Agent task, plan + Yes, Esc/mouse stops |
 | `agent: click the settings button` | Vision agent loop, Send/Delete ask again |
 | `watch my screen` / `stop watching` | Live watch, diff-gated, auto-off 10 min |
+| `streaming vision` / `stop streaming` | Live frame stream (Gemini Live / frame loop) |
+| `stream and find the save button` | Stream + agent acts, Yes first |
+| `privacy pause` / `resume streaming` | Eyes+mic closed / reopen |
 | `draw circle` | Circle a thing to teach him |
 | `draft email to Ahmed saying ...` | Draft only, never sends |
 | `find frame where ... and pause` | Video-frame hunt |
@@ -446,7 +484,8 @@ optional libraries never crash it — that feature just says so.
 | `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
 | `startup.py` | Welcome greeting (voice answer) + start-with-Windows |
 | `dive.py` | Skydive-like agent: steps, diff, takeover, routines |
-| `tests.py` | `python tests.py` — 116 checks, no GUI/Gemini needed |
+| `streamvision.py` | Streaming vision: Live API, frame gate, quota guard |
+| `tests.py` | `python tests.py` — 122 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
 

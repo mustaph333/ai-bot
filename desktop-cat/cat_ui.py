@@ -893,6 +893,10 @@ class CatUI:
         if actions0.get("watch_toggle"):
             menu.add_command(label="Watch my screen on/off",
                              command=actions0["watch_toggle"])
+        if actions0.get("stream_toggle"):
+            menu.add_command(
+                label="Streaming vision on/privacy-pause",
+                command=actions0["stream_toggle"])
         if self.on_stop:
             menu.add_command(label="Stop task (Esc)",
                              command=self.on_stop)

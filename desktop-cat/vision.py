@@ -33,13 +33,18 @@ def grab_image():
         return None
 
 
-def _encode(img, max_width):
+def _jpeg_bytes(img, max_width, quality=80):
     if img.width > max_width:
         ratio = max_width / img.width
         img = img.resize((max_width, int(img.height * ratio)))
     buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=80)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    img.convert("RGB").save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def _encode(img, max_width):
+    return base64.b64encode(
+        _jpeg_bytes(img, max_width)).decode("ascii")
 
 
 def fingerprint_image(img):
@@ -73,6 +78,17 @@ def screenshot_with_fingerprint(max_width=FAST_WIDTH):
         return None, None, None
     return _encode(img, max_width), img.size, \
         fingerprint_image(img)
+
+
+def frame_with_fingerprint(max_width=FAST_WIDTH, quality=75):
+    """(jpeg_bytes, real_size, fingerprint) for streaming
+    vision: Live API wants raw JPEG bytes, the frame-loop
+    fallback base64s them. One grab, three uses."""
+    img = grab_image()
+    if img is None:
+        return None, None, None
+    return (_jpeg_bytes(img, max_width, quality), img.size,
+            fingerprint_image(img))
 
 
 def crop_bbox(bbox, max_width=1000, pad=24):

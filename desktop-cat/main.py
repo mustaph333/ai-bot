@@ -27,6 +27,7 @@ import phonelink
 import tray as tray_module
 import memory as memory_module
 import router
+import streamvision
 import startup
 import updater
 import watch
@@ -78,6 +79,17 @@ AGENT_MAX_STEPS = getattr(config, "AGENT_MAX_STEPS", 12)
 WATCH_INTERVAL = getattr(config, "WATCH_INTERVAL", 4)
 WATCH_AUTO_OFF_MINUTES = getattr(
     config, "WATCH_AUTO_OFF_MINUTES", 10)
+# v3.2 streaming vision (Gemini Live + fast frame loop)
+STREAMING_VISION = getattr(config, "STREAMING_VISION", True)
+STREAM_MODE = getattr(config, "STREAM_MODE", "auto") or "auto"
+STREAM_FPS = getattr(config, "STREAM_FPS", 1.0)
+STREAM_MIC = getattr(config, "STREAM_MIC", True)
+STREAM_MAX_MINUTES = getattr(config, "STREAM_MAX_MINUTES", 10)
+STREAM_MAX_FRAMES_PER_MIN = getattr(
+    config, "STREAM_MAX_FRAMES_PER_MIN", 30)
+STREAM_MAX_CALLS = getattr(config, "STREAM_MAX_CALLS", 180)
+STREAM_HEARTBEAT_SECONDS = getattr(
+    config, "STREAM_HEARTBEAT_SECONDS", 15)
 
 
 class DesktopCat:
@@ -101,6 +113,7 @@ class DesktopCat:
                     lambda: self._menu_startup(False),
                 "settings": self._open_settings,
                 "watch_toggle": self._toggle_watch,
+                "stream_toggle": self._toggle_stream,
             },
             on_stop=lambda: self._stop_task("Esc"),
             on_teach_circle=self._teach_circle)
@@ -135,6 +148,12 @@ class DesktopCat:
         self._find_gen = 0
         self._pending_circle = None
         self._partial_armed = False
+        # --- v3.2 streaming vision state ---
+        self._stream_gen = 0
+        self._stream_state = streamvision.StreamState()
+        self._stream_quota = None
+        self._stream_gate = None
+        self._stream_live_mic = False
         self._partial_started = None  # (step_text, at)
         if WATCH_REMINDERS:
             watch.ensure_default_reminders(self.memory)
@@ -145,7 +164,8 @@ class DesktopCat:
             on_wake=self._woke,
             wake_word=WAKE_WORD, enabled=WAKE_ENABLED,
             low_resource=WAKE_LOW_RESOURCE,
-            paused_fn=lambda: self.game.active,
+            paused_fn=lambda: self.game.active or getattr(
+                self, "_stream_live_mic", False),
             on_partial=self._on_partial)
         self.phone_link = phonelink.PhoneLink(
             on_command=self.handle_message,
@@ -367,8 +387,10 @@ class DesktopCat:
         text = self._strip_partial_started(text)
         if text is None:
             return
-        # v3.1 dive commands first: stop/corrections must
-        # land even mid-task, before anything else.
+        # v3.2 streaming commands first (privacy pause!),
+        # then dive stop/corrections mid-task.
+        if self._handle_stream(text):
+            return
         if DIVE_ENABLED and self._handle_dive(text):
             return
         # Greeting answer by voice ("anime"/"ARC Raiders"/
@@ -438,8 +460,19 @@ class DesktopCat:
 
     def _on_partial(self, text):
         """Partial transcript while he talks: show it, and
-        start a SAFE first step early (open known app only)."""
+        start a SAFE first step early (open known app only).
+        Voice interrupt: a partial stop/privacy phrase kills
+        streaming/agent at once, mid-sentence."""
         self.ui.show_partial(text)
+        low = streamvision._low(text)
+        if low in streamvision.STREAM_PAUSE:
+            self._pause_stream()
+            return
+        if dive.is_stop(low) and (
+                self._stream_state.mode != "off"
+                or self._agent_active):
+            self._stop_task("you interrupted")
+            return
         if not (DIVE_ENABLED and PARTIAL_START
                 and self._partial_armed):
             return
@@ -714,8 +747,284 @@ class DesktopCat:
         self._agent_gen += 1
         self._agent_active = False
         self._find_gen += 1
-        if was_active:
+        was_streaming = self._stream_state.mode != "off"
+        self._stop_stream(silent=True)
+        if was_active or was_streaming:
             self._say(f"Stopped - {reason}. Your PC, your call.")
+
+
+    # ----- v3.2 streaming vision (Live + frame loop) -----
+
+    def _handle_stream(self, text):
+        """Streaming commands. True = handled here."""
+        cmd = streamvision.parse_stream_command(text)
+        if not cmd:
+            return False
+        kind = cmd["kind"]
+        if kind == "stream_status":
+            self._say(self._stream_state.status_text(
+                self._stream_quota, self._stream_gate))
+            return True
+        if kind == "stream_off":
+            self._stop_stream()
+            self._say("Streaming vision off. Eyes closed.")
+            return True
+        if kind == "stream_pause":
+            self._pause_stream()
+            return True
+        if kind == "stream_resume":
+            if self._stream_state.mode == "paused":
+                self._start_stream(self._stream_state.task)
+            else:
+                self._say("Not paused. Say 'streaming vision'.")
+            return True
+        if kind == "stream_on":
+            if not STREAMING_VISION:
+                self._say("Streaming vision is off in "
+                          "config.py (STREAMING_VISION).")
+                return True
+            task = cmd.get("task", "")
+            if task:
+                # Agent acts while watching: upfront Yes.
+                self.ui.root.after(
+                    0, lambda: self.ui.ask_confirmation(
+                        "Stream my screen AND work this task?\n"
+                        f"{task}\nSend/Delete clicks still ask "
+                        "again. Esc / stop / privacy pause "
+                        "interrupts at once.",
+                        on_yes=lambda: self._start_stream(task),
+                        on_no=lambda: self._say(
+                            "Cancelled. Nothing streamed.")))
+            else:
+                self._start_stream("")
+            return True
+        return False
+
+    def _toggle_stream(self):
+        if self._stream_state.mode in ("live", "loop"):
+            self._pause_stream()
+        elif self._stream_state.mode == "paused":
+            self._start_stream(self._stream_state.task)
+        else:
+            self._start_stream("")
+
+    def _start_stream(self, task):
+        self._stop_watch()
+        self._stream_gen += 1
+        gen = self._stream_gen
+        self._stream_quota = streamvision.QuotaGuard(
+            frames_per_min=STREAM_MAX_FRAMES_PER_MIN,
+            max_calls=STREAM_MAX_CALLS,
+            max_minutes=STREAM_MAX_MINUTES)
+        self._stream_gate = streamvision.FrameGate(
+            heartbeat_seconds=STREAM_HEARTBEAT_SECONDS,
+            min_interval=1.0 / max(0.2, min(1.0, STREAM_FPS)))
+        self._stream_state.mode = "loop"
+        self._stream_state.task = task
+        self._stream_state.detail = "starting"
+        self._stream_state.started_at = time.time()
+        self._say(
+            "Streaming vision on"
+            + (f", task: {task}" if task else "")
+            + ". I only send changed frames, never repeat "
+            "passwords/codes. 'Privacy pause' closes my eyes, "
+            "'stop streaming' ends it.")
+        threading.Thread(target=self._stream_thread,
+                         args=(gen, task), daemon=True).start()
+
+    def _pause_stream(self):
+        if self._stream_state.mode == "off":
+            self._say("Eyes already closed.")
+            return
+        self._stream_gen += 1
+        self._stream_live_mic = False
+        self._stream_state.mode = "paused"
+        self._stream_state.detail = "privacy pause"
+        self._say("Privacy pause. Eyes closed, mic closed, "
+                  "nothing sent. Say 'resume streaming'.")
+
+    def _stop_stream(self, silent=False):
+        self._stream_gen += 1
+        self._stream_live_mic = False
+        self._stream_state.mode = "off"
+        self._stream_state.task = ""
+        self._stream_state.detail = ""
+
+    def _stream_stopped(self, gen):
+        return gen != self._stream_gen or \
+            self._stream_state.mode in ("off", "paused")
+
+    def _stream_thread(self, gen, task):
+        mode = str(STREAM_MODE).lower()
+        if mode in ("auto", "live"):
+            ok, reason = streamvision.live_available(API_KEY)
+            if ok:
+                self._stream_state.mode = "live"
+                self._stream_state.detail = "Gemini Live"
+                self._stream_live_mic = bool(STREAM_MIC)
+                streamer = streamvision.LiveStreamer(
+                    api_key=API_KEY,
+                    user_name=getattr(config, "USER_NAME",
+                                      "Isaac"),
+                    task=task,
+                    grab_frame=lambda: vision
+                    .frame_with_fingerprint(vision.FAST_WIDTH),
+                    on_text=lambda t: self.ui.show_reply(
+                        "👁 " + t, seconds=16),
+                    on_action=lambda step, size:
+                    self._stream_action(gen, step, size),
+                    should_stop=lambda: self._stream_stopped(gen)
+                    or self.game.active,
+                    log=actions.log,
+                    gate=self._stream_gate,
+                    quota=self._stream_quota,
+                    mic=STREAM_MIC, fps=STREAM_FPS)
+                # Live video sessions rotate ~2 min upstream;
+                # reconnect inside the same quota until stop.
+                while not self._stream_stopped(gen):
+                    ok, msg = streamer.run()
+                    if self._stream_stopped(gen):
+                        return
+                    quota_ok, why = self._stream_quota.check()
+                    if not quota_ok:
+                        self._pause_stream()
+                        self.ui.show_reply(
+                            f"Streaming paused: {why}.",
+                            seconds=16)
+                        return
+                    if not ok:
+                        self.ui.show_reply(
+                            "Gemini Live unavailable ("
+                            + msg[:120] + ") - fast frame "
+                            "loop instead.", seconds=16)
+                        break
+                    # clean rotation: reconnect quietly
+                else:
+                    return
+                if self._stream_stopped(gen):
+                    return
+            elif mode == "live":
+                self.ui.show_reply(
+                    f"Live unavailable: {reason}. Frame loop "
+                    "instead - pip install google-genai for "
+                    "true streaming.", seconds=16)
+        self._stream_live_mic = False
+        if not self._stream_stopped(gen):
+            self._stream_loop(gen, task)
+
+    def _stream_loop(self, gen, task):
+        """Fast frame-loop fallback: capture ~2x/sec, call
+        Gemini only on changed frames (gate + quota)."""
+        self._stream_state.mode = "loop"
+        self._stream_state.detail = "fast frame loop"
+        history = []
+        steps_done = 0
+        last_summary = 0.0
+        while not self._stream_stopped(gen):
+            if self.game.active:
+                self._pause_stream()
+                self.ui.show_reply(
+                    "Streaming privacy-paused for game mode.",
+                    seconds=12)
+                return
+            quota_ok, why = self._stream_quota.check()
+            if not quota_ok:
+                self._pause_stream()
+                self.ui.show_reply(
+                    f"Streaming paused: {why}. Say 'resume "
+                    "streaming' for a fresh budget.",
+                    seconds=16)
+                return
+            jpeg, size, fp = vision.frame_with_fingerprint(
+                vision.FAST_WIDTH if self.fast_mode
+                else vision.MAX_WIDTH)
+            if jpeg and fp:
+                send, _why = self._stream_gate.should_send(fp)
+                if send:
+                    import base64 as _b64
+                    b64 = _b64.b64encode(jpeg).decode("ascii")
+                    self._stream_quota.record()
+                    if task:
+                        decision = self.brain.agent_step(
+                            task, b64,
+                            self.memory.context_text(), history)
+                        if self._stream_stopped(gen):
+                            return
+                        kind = str(decision.get(
+                            "type", "")).lower()
+                        reply = str(decision.get(
+                            "reply") or "").strip()
+                        if kind == "done":
+                            self._stop_stream(silent=True)
+                            self._say(reply or "Done.")
+                            self.ui.celebrate()
+                            return
+                        if kind == "ask":
+                            self._pause_stream()
+                            self._say(reply or
+                                      "I need your call here.")
+                            return
+                        if reply:
+                            self.ui.show_reply(
+                                "👁 " + reply, seconds=12)
+                        if self._stream_action(
+                                gen, decision, size):
+                            steps_done += 1
+                            history.append(
+                                f"{kind} {decision.get('label','')}")
+                            if steps_done >= AGENT_MAX_STEPS:
+                                self._pause_stream()
+                                self._say(
+                                    "Hit my step limit while "
+                                    "streaming. Say 'resume "
+                                    "streaming' to continue.")
+                                return
+                    elif time.time() - last_summary >= 20:
+                        last_summary = time.time()
+                        result = self.brain.think_with_image(
+                            "Streaming vision: in ONE short "
+                            "line, what changed / what needs "
+                            "Isaac? If nothing important, "
+                            "reply exactly: nothing important. "
+                            "Never repeat passwords/codes.",
+                            b64, "", fast=True)
+                        reply = (result.get("reply")
+                                 or "").strip()
+                        if reply and "nothing important" not in \
+                                reply.lower():
+                            self.ui.show_reply(
+                                "👁 " + reply, seconds=16)
+            time.sleep(0.5)
+
+    def _stream_action(self, gen, step, size):
+        """One streamed agent step through the safety walls.
+        Returns True if it ran."""
+        if self._stream_stopped(gen):
+            return False
+        action = dive.agent_action_to_action(step, size)
+        if action is None:
+            return False
+        risk, extra, reason = dive.classify_step(action)
+        if risk == actions.REFUSED:
+            self.ui.show_reply(
+                f"Refused while streaming: {reason}.",
+                seconds=12)
+            return False
+        if extra and not self._confirm_blocking(
+                "Extra check: click '"
+                + str(action.get("label", "that"))
+                + "'? This can send/delete. Your Yes only."):
+            self.ui.show_reply("Skipped. Nothing sent.",
+                               seconds=10)
+            return False
+        if action.get("name") == "wait":
+            time.sleep(action.get("seconds", 1))
+            return True
+        if action.get("name") in ("click_at", "move_mouse"):
+            self._takeover.agent_moved(
+                (action.get("x"), action.get("y")))
+        ok, _msg = self._agent_execute(action)
+        return ok
 
     # ----- live screen watch / find video frame -----
 
