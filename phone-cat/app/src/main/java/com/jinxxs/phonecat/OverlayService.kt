@@ -8386,14 +8386,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    /** Wake name "Siri" (Isaac's order 2026-12-20: "gave him
-     *  name siri so he wak up and do anything after siri") plus
-     *  the older x/xs variants. Anything after the name is the
-     *  command, stripped and routed like any other command.
-     *  Mishearings "series"/"sorry" count ONLY contextually:
-     *  bare, or followed by a command starter — "sorry I am
-     *  late" in chat must never wake him. Longest first. He is
-     *  xs the blue cat, not Apple's Siri. */
+    /** Wake name "Nova" on the phone (Isaac picked Nova
+     *  2026-12-20; PC cat is Nova too). "Nova /
+     *  hey Nova / ok Nova" + anything after = command, stripped
+     *  and routed like any other command; bare "Nova" gets
+     *  "Yes, Isaac?" then he listens. Siri/x/xs stay as phone
+     *  wake aliases. Mishearings "series"/"sorry" count ONLY
+     *  contextually: bare, or followed by a command starter —
+     *  "sorry I am late" in chat must never wake him. Longest
+     *  first. He is Nova, xs the blue cat. */
     private fun splitWake(text: String): Pair<Boolean, String> {
         val clean = text.trim().replace(Regex("[.,!?]"), "")
             .replace(Regex("\\s+"), " ")
@@ -8401,10 +8402,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val name = Prefs.assistantName(this).lowercase(Locale.US)
         val variants = listOf(
             "hey $name", "ok $name", "okay $name", "yes $name",
+            "hey nova", "ok nova", "okay nova", "yes nova",
             "hey siri", "ok siri", "okay siri", "yes siri",
             "hey xs", "ok xs", "okay xs", "yes xs",
             "hey x", "ok x", "okay x", "yes x",
-            name, "siri",
+            name, "nova", "siri",
             "x s", "ex es", "excess", "exes", "axis", "eggs",
             "iks", "xs", "ex", "x"
         ).distinct()
@@ -8678,7 +8680,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         val commandAlts = strippedAlts.filter { it.isNotBlank() }
 
-        // Bare "x"/"xs" -> "Yes, Isaac?" then listen for the command.
+        // Bare wake name ("Nova", alias Siri/x/xs) -> "Yes, Isaac?"
+        // then listen for the command.
         if (commandAlts.isEmpty() && anyWake) {
             listeningForCommand = false
             Prefs.setWakeHeardAt(this, System.currentTimeMillis())

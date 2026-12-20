@@ -1,10 +1,10 @@
 # ============================================================
-#  wake.py - wake words "Siri" + "xs" (v3.0)
+#  wake.py - wake name "Nova" + Siri/xs aliases (v3.2.1)
 #
-#  Isaac renamed him Siri (2026-12-20): "Siri, open chrome",
-#  "hey Siri, weather", bare "Siri" -> "Yes, Isaac?" then he
-#  listens. "xs" variants still wake him too. He is xs the
-#  blue cat, not Apple's Siri, and never claims otherwise.
+#  Isaac named him Nova (2026-12-20): "Nova, open chrome",
+#  "hey Nova, weather", bare "Nova" -> "Yes, Isaac?" then he
+#  listens. Siri/x/xs variants still wake him too. He is
+#  Nova, xs the blue cat, not Apple's Siri.
 #  Mishearings series/sorry/seeri wake ONLY bare or before a
 #  command starter - "sorry I am late" never wakes him.
 #
@@ -12,7 +12,7 @@
 #      pip install SpeechRecognition sounddevice
 #  (NOT pyaudio: no Python 3.14/3.15 wheel, build fails.)
 #  Not installed = wake word quietly off, typing/mic button
-#  still work. Config: WAKE_WORD = "xs", WAKE_ENABLED.
+#  still work. Config: WAKE_WORD = "nova", WAKE_ENABLED.
 #
 #  Low-resource (default, WAKE_LOW_RESOURCE): longer listen
 #  chunks, longer pauses, exponential backoff when nobody
@@ -37,8 +37,11 @@ WAKE_VARIANTS = (
 # Words that may follow the wake word and are not command:
 _FILLER = ("hey", "ok", "okay", "please", "cat", "bro")
 
-# Siri is always a wake name (plus xs variants), whatever
-# WAKE_WORD says, so renaming in config can't break it.
+# Nova is always the wake name (plus Siri/xs aliases),
+# whatever WAKE_WORD says - an old config with "siri" still
+# wakes on Nova, so renaming can't break it.
+NOVA_VARIANTS = ("nova", "hey nova", "ok nova", "okay nova",
+                 "yes nova")
 SIRI_VARIANTS = ("siri", "hey siri", "ok siri", "okay siri",
                  "yes siri")
 # Contextual mishearings: wake only bare or before a command.
@@ -52,15 +55,16 @@ _COMMAND_STARTERS = (
 
 
 def _variants_for(wake_word):
-    word = (wake_word or "siri").strip().lower()
-    variants = list(WAKE_VARIANTS) + list(SIRI_VARIANTS)
+    word = (wake_word or "nova").strip().lower()
+    variants = (list(WAKE_VARIANTS) + list(NOVA_VARIANTS)
+                + list(SIRI_VARIANTS))
     if word not in variants:
         variants.insert(0, word)
-    # Longest first so "hey siri"/"ex es" win over partials.
+    # Longest first so "hey nova"/"ex es" win over partials.
     return sorted(set(variants), key=len, reverse=True)
 
 
-def match_wake(text, wake_word="siri"):
+def match_wake(text, wake_word="nova"):
     """Check one heard phrase for the wake word.
 
     Returns (heard, command):
@@ -136,13 +140,13 @@ class WakeListener:
     dry-run / dangerous-action gates still apply downstream.
     """
 
-    def __init__(self, on_command, on_wake=None, wake_word="siri",
+    def __init__(self, on_command, on_wake=None, wake_word="nova",
                  enabled=True, listen_fn=None, paused_fn=None,
                  chunk_pause=None, command_timeout=6,
                  low_resource=True, on_partial=None):
         self.on_command = on_command
         self.on_wake = on_wake
-        self.wake_word = wake_word or "siri"
+        self.wake_word = wake_word or "nova"
         self.enabled = enabled
         self.listen_fn = listen_fn or _listen_chunk
         self.paused_fn = paused_fn or (lambda: False)
@@ -183,7 +187,7 @@ class WakeListener:
         self._thread = threading.Thread(target=self._loop,
                                         daemon=True)
         self._thread.start()
-        return True, "Listening for 'Siri' (or 'xs')."
+        return True, "Listening for 'Nova' (Siri/xs work too)."
 
     def stop(self):
         self._stop.set()
@@ -200,7 +204,7 @@ class WakeListener:
             except Exception:
                 pass
         if command is None:
-            # "xs" alone: listen once more for the command.
+            # Bare "Nova" (or alias): listen once more.
             if self.on_partial and self.listen_fn is _listen_chunk:
                 try:
                     import voice

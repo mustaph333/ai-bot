@@ -303,7 +303,7 @@ def strip_action_line(text):
 
 def live_system_instruction(user_name, task=""):
     base = (
-        f"You are xs, {user_name}'s blue-cat agent, watching "
+        f"You are Nova, {user_name}'s blue cat (xs), watching "
         "his PC screen as a live frame stream. Speak short, "
         "warm, direct, like bro. Only speak when something "
         "important changed or he talks to you; silence is "

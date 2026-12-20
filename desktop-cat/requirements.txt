@@ -7,7 +7,7 @@ edge-tts
 # OPTIONAL (only if you want these features):
 # pyautogui          -> cat can click / type / press keys (after your Yes)
 # pyttsx3            -> offline voice fallback when no internet
-# SpeechRecognition  -> talk to the cat (click-to-talk + 'Siri' wake word)
+# SpeechRecognition  -> talk to Nova (click-to-talk + 'Nova' wake name)
 # sounddevice        -> microphone access (prebuilt Windows wheel;
 #                       pyaudio has NO Python 3.14/3.15 wheel and
 #                       fails building without MSVC - do not use it)

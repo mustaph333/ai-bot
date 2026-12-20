@@ -1092,10 +1092,22 @@ class TestMicRecording(unittest.TestCase):
                              text, name)
 
 
-class TestSiriWake(unittest.TestCase):
-    """v3.0: Siri wake name + xs kept, contextual mishearings."""
+class TestNovaWake(unittest.TestCase):
+    """v3.2.1: Nova wake name, Siri/xs aliases kept."""
 
-    def test_siri_variants(self):
+    def test_nova_variants(self):
+        self.assertEqual(wake.match_wake("Nova, open chrome"),
+                         (True, "open chrome"))
+        self.assertEqual(wake.match_wake("hey Nova weather"),
+                         (True, "weather"))
+        self.assertEqual(wake.match_wake("ok Nova"), (True, None))
+        self.assertEqual(wake.match_wake("nova"), (True, None))
+        # Old config WAKE_WORD="siri" must still wake on Nova.
+        self.assertEqual(
+            wake.match_wake("Nova, weather", wake_word="siri"),
+            (True, "weather"))
+
+    def test_siri_xs_aliases(self):
         self.assertEqual(wake.match_wake("Siri, open chrome"),
                          (True, "open chrome"))
         self.assertEqual(wake.match_wake("hey Siri weather"),

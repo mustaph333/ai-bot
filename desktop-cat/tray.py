@@ -77,7 +77,7 @@ class TrayIcon:
                     label, lambda icon, _item, f=fn: f())
 
             items = [i for i in (
-                item("Talk to Siri (xs)", "talk"),
+                item("Talk to Nova (xs)", "talk"),
                 item("Type instead...", "type"),
                 item("Settings (config.py)", "settings"),
                 item("Start with Windows", "start_with_windows"),
@@ -87,7 +87,7 @@ class TrayIcon:
             ) if i is not None]
             self._icon = pystray.Icon(
                 "desktop-cat", _icon_image(),
-                "xs - say 'Siri, ...'", pystray.Menu(*items))
+                "Nova - say 'Nova, ...'", pystray.Menu(*items))
             self._thread = threading.Thread(
                 target=self._icon.run, daemon=True)
             self._thread.start()

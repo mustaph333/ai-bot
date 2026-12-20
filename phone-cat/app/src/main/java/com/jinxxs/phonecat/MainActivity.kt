@@ -1320,7 +1320,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 .show()
         })
         root.addView(label(
-            "Siri abilities, no key needed: \"what time is it\", " +
+            "Nova abilities, no key needed: \"what time is it\", " +
             "\"weather\" / \"weather tomorrow\" (Tangier), \"battery\", " +
             "\"timer 5 minutes\", \"remind me in 10 minutes to …\", " +
             "\"my reminders\", \"cancel timer\", \"set an alarm for " +
@@ -1760,12 +1760,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
 
-        root.addView(label("Siri — wake name, hearing, health", 16f, Color.WHITE))
+        root.addView(label("Nova — wake name, hearing, health", 16f, Color.WHITE))
         root.addView(label(
-            "His name is Siri now: say \"Siri, open WhatsApp\" — " +
-            "anything after Siri is the command. Bare \"Siri\" " +
-            "gets \"Yes, Isaac?\" then he listens. x / xs still " +
-            "work too. He is xs your blue cat, not Apple's Siri.",
+            "His phone name is Nova now: say \"Nova, open WhatsApp\" — " +
+            "anything after Nova is the command. Bare \"Nova\" " +
+            "gets \"Yes, Isaac?\" then he listens. Siri / x / xs " +
+            "still work as aliases. He is Nova, xs your blue cat. " +
+            "PC cat is Nova too.",
             13f, Color.rgb(190, 215, 255)))
         val nameInput = EditText(this).apply {
             hint = "Assistant name"

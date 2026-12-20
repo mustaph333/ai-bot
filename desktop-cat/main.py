@@ -59,7 +59,7 @@ GREETING = getattr(config, "GREETING", True)
 ANIME_SITE = getattr(config, "ANIME_SITE", "animenana")
 ANIME_SITE_URL = getattr(config, "ANIME_SITE_URL", "")
 START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", False)
-WAKE_WORD = getattr(config, "WAKE_WORD", "siri") or "siri"
+WAKE_WORD = getattr(config, "WAKE_WORD", "nova") or "nova"
 WAKE_ENABLED = getattr(config, "WAKE_ENABLED", True)
 WAKE_LOW_RESOURCE = getattr(config, "WAKE_LOW_RESOURCE", True)
 GAME_MODE = getattr(config, "GAME_MODE", True)
@@ -507,7 +507,7 @@ class DesktopCat:
         low = text.lower().strip()
         # Wake prefix may still be on the final transcript.
         low = dive.re.sub(
-            r"^(?:hey |ok |okay |yes )?(?:siri|xs)[,:\s]+",
+            r"^(?:hey |ok |okay |yes )?(?:nova|siri|xs|x)[,:\s]+",
             "", low)
         if not low.startswith(step_text):
             return text

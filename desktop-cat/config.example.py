@@ -99,15 +99,15 @@ ANIME_SITE_URL = ""
 START_WITH_WINDOWS = False
 
 # --- v2.5 settings ---
-# Wake word: say "Siri, ..." then your command - hands free
-# (Isaac renamed him Siri; "xs" still wakes him too, and
-# "hey Siri" / bare "Siri" work). He is xs the blue cat,
-# not Apple's Siri.
+# Wake name: say "Nova, ..." then your command - hands free
+# (Isaac named him Nova; "hey Nova" / bare "Nova" work, and
+# Siri/x/xs still wake him as aliases). He is Nova, xs the
+# blue cat, not Apple's Siri.
 # Needs: pip install SpeechRecognition sounddevice
 # Not installed = quietly off. False = never listen.
 # The listener pauses itself while game mode is on.
 WAKE_ENABLED = True
-WAKE_WORD = "siri"
+WAKE_WORD = "nova"
 
 # Low-resource wake (v2.9): longer listen chunks + pauses
 # and backoff while nobody talks, so always-listening
@@ -157,7 +157,7 @@ FILE_ROOTS = [
     r"C:\Users\%USERNAME%\Pictures",
 ]
 
-# Phone link: phone Siri commands this PC over your Wi-Fi
+# Phone link: phone Nova commands this PC over your Wi-Fi
 # (POST /command on port 8765, same dry-run Yes gate).
 # OFF until you turn it on AND invent a long token (16+
 # characters, letters+numbers). Put the SAME token + this
@@ -225,7 +225,7 @@ STREAM_FPS = 1.0
 
 # Live mic: stream your voice to Gemini Live so you can
 # talk/interrupt naturally (wake listener pauses meanwhile).
-# False = frames only, interrupt via "Siri, stop".
+# False = frames only, interrupt via "Nova, stop".
 STREAM_MIC = True
 
 # Quota guard: hard caps per streaming session. Hitting

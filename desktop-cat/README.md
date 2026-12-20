@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v3.2.0 — Siri on your PC, your own free AI agent, like bro
+# Desktop Cat 💙 v3.2.1 — Nova on your PC, your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -6,9 +6,18 @@ your Yes → act → report → remember.** Short, warm, direct,
 a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 
 ```
-No buttons. Click the cat → talk. Or just say "Siri, ...".
+No buttons. Click the cat → talk. Or just say "Nova, ...".
 Drag it anywhere. Right-click it (or the tray icon) for the menu.
 ```
+
+## What's new in v3.2.1 — Nova wake name 💙
+
+Isaac named him **Nova** (2026-12-20, phone + PC): say
+**"Nova, open chrome"**, **"hey Nova, weather"**, or bare
+**"Nova"** → "Yes, Isaac?" then your command. **Siri/x/xs
+still wake him** as aliases, and an old config with
+`WAKE_WORD = "siri"` still wakes on Nova. Menu/tray/brain
+identity are Nova, xs the blue cat.
 
 ## What's new in v3.2.0 — streaming vision 👁
 
@@ -130,7 +139,7 @@ shorter end-of-phrase pause, silence still backs off.
   names) are invisible; programs/scripts (.exe/.bat/.ps1…)
   are never opened by voice. Summaries are local first,
   Gemini-polished when a key exists. No delete/move/rename.
-- **Phone link:** phone Siri → this PC over Wi-Fi. OFF by
+- **Phone link:** phone Nova → this PC over Wi-Fi. OFF by
   default: set `PHONE_LINK_ENABLED = True` and invent a
   long `PHONE_LINK_TOKEN` (16+ chars) in config.py, put the
   same token + this PC's Wi-Fi address in phone xs settings

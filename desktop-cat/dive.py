@@ -273,7 +273,7 @@ def partial_safe_step(text, apps=(), folders=()):
     Returns (step_text, action) or None."""
     low = _low(text)
     # Strip a wake prefix if present.
-    low = re.sub(r"^(?:hey |ok |okay |yes )?(?:siri|xs)[,:\s]+",
+    low = re.sub(r"^(?:hey |ok |okay |yes )?(?:nova|siri|xs|x)[,:\s]+",
                  "", low)
     m = re.match(r"open ([a-z0-9 ._-]+?)(?: and\b.*)?$", low)
     if not m:

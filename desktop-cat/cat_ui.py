@@ -10,7 +10,7 @@
 #  CHARACTER = "cat" = the orange cat. Behaviour identical.
 #  Window is transparent, always on top, and draggable.
 #  v2.9 Siri-style: NO visible buttons. Click him to talk,
-#  say "Siri, ..." hands-free, right-click for the menu
+#  say "Nova, ..." hands-free, right-click for the menu
 #  (talk/type/start-with-Windows/settings/close).
 #  Smooth glowing blue rings pulse around him: breathing
 #  idle, waveform while listening, pulse while speaking,
@@ -877,7 +877,7 @@ class CatUI:
     def _show_menu(self, event):
         """Right-click menu: the only controls, hidden till asked."""
         menu = tk.Menu(self.root, tearoff=0)
-        menu.add_command(label="Talk to Siri (xs)", command=self.talk)
+        menu.add_command(label="Talk to Nova (xs)", command=self.talk)
         menu.add_command(label="Type instead...",
                          command=self.open_input)
         mode = getattr(self, "input_mode", "voice")
@@ -914,7 +914,7 @@ class CatUI:
             menu.add_command(label="Settings (config.py)",
                              command=actions["settings"])
         menu.add_separator()
-        menu.add_command(label="Close Siri (xs)",
+        menu.add_command(label="Close Nova (xs)",
                          command=self.root.destroy)
         try:
             menu.tk_popup(event.x_root, event.y_root)

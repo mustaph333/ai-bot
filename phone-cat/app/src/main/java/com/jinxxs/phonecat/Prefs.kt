@@ -15,15 +15,31 @@ object Prefs {
         // fails auth (401) even though it looks right in the box.
         prefs(ctx).edit().putString("gemini_key", key.filterNot { it.isWhitespace() }).apply()
 
-    /** Assistant wake/display name. Isaac renamed him "Siri"
-     *  (2026-12-20): say "Siri, open WhatsApp" and anything after
-     *  the name is the command. He is still xs the blue cat, not
-     *  Apple's Siri. x/xs wake variants keep working too. */
-    fun assistantName(ctx: Context): String =
-        prefs(ctx).getString("assistant_name", "Siri")?.ifBlank { "Siri" } ?: "Siri"
+    /** Assistant wake/display name. Isaac renamed the PHONE cat
+     *  "Nova" (2026-12-20): say "Nova, open WhatsApp" and anything
+     *  after the name is the command. He is still xs the blue cat.
+     *  Siri/x/xs remain wake aliases; PC cat is Nova too. One-time migration: an old saved "Siri"
+     *  (or no saved name) becomes "Nova"; a later explicit rename
+     *  in settings sticks. */
+    fun assistantName(ctx: Context): String {
+        val p = prefs(ctx)
+        if (!p.getBoolean("nova_name_v1", false)) {
+            val saved = p.getString("assistant_name", null)
+            val migrated =
+                if (saved.isNullOrBlank() ||
+                    saved.equals("Siri", ignoreCase = true)) "Nova"
+                else saved
+            p.edit().putString("assistant_name", migrated)
+                .putBoolean("nova_name_v1", true).apply()
+            return migrated
+        }
+        return p.getString("assistant_name", "Nova")
+            ?.ifBlank { "Nova" } ?: "Nova"
+    }
     fun setAssistantName(ctx: Context, name: String) =
         prefs(ctx).edit().putString(
-            "assistant_name", name.trim().ifBlank { "Siri" }).apply()
+            "assistant_name", name.trim().ifBlank { "Nova" })
+            .putBoolean("nova_name_v1", true).apply()
 
     /** Prefer the offline recognizer. OFF by default: with no
      *  offline English pack downloaded this was the wake killer

@@ -105,6 +105,7 @@ object AppCommands {
      *   "open whatsapp"            -> "whatsapp"
      *   "x open whatsapp"          -> "whatsapp"   (wake prefix)
      *   "xs, open whatsapp"        -> "whatsapp"
+   *   "nova, open whatsapp"      -> "whatsapp"   (wake name)
      *   "open the whatsapp app"    -> "whatsapp"
      *   "open whats app"           -> "whatsapp"   (mishearing)
      *   "open whatsap please"      -> "whatsapp"   (mishearing)
@@ -133,7 +134,7 @@ object AppCommands {
 
         // Optional wake prefix, if it survived earlier stripping.
         text = text.replace(
-            Regex("^(hey |ok |okay |yes )?(xs|x s|ex es|excess|exes|axis|eggs|iks|ex|x) "),
+            Regex("^(hey |ok |okay |yes )?(nova|siri|xs|x s|ex es|excess|exes|axis|eggs|iks|ex|x) "),
             ""
         ).trim()
         // Optional correction / polite prefixes.

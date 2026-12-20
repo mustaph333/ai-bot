@@ -1,5 +1,5 @@
 # ============================================================
-#  phonelink.py - phone Siri <-> PC cat, LAN only (v3.0)
+#  phonelink.py - phone Nova <-> PC Nova, LAN only (v3.0)
 #
 #  Phone xs already speaks this contract (Jarvis PC link):
 #    POST http://<pc-ip>:8765/command   {"command": "..."}

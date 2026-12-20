@@ -4,7 +4,7 @@ Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 he listens while your screen is on; tap him to pause/resume, drag to move,
 long-press for settings.
-**Always hear** is on by default (2026-12-18): just talk, no wake word. His name is **Siri** now (2026-12-20): say **"Siri, open WhatsApp"** — anything after Siri is the command; bare "Siri" gets "Yes, Isaac?" then he listens. "x"/"xs" wake still works. He is xs your blue cat, not Apple's Siri. Mic beep muted.
+**Always hear** is on by default (2026-12-18): just talk, no wake word. His phone name is **Nova** now (2026-12-20): say **"Nova, open WhatsApp"** — anything after Nova is the command; bare "Nova" gets "Yes, Isaac?" then he listens. "Siri"/"x"/"xs" still work as phone wake aliases. He is Nova, xs your blue cat. PC cat is Nova too, with Siri/x/xs aliases. Mic beep muted.
 
 ## What he does
 ## Animation (2026-12-20, version 2026.12.20.1)
@@ -149,14 +149,17 @@ Settings → **Companion** — every part has its own switch.
   voice "automation status".
 
 ## Improvements (2026-12-20, version 2026.12.20)
-- **Wake name Siri:** "Siri / hey Siri / ok Siri" + anything after =
-  command; bare "Siri" → "Yes, Isaac?" + listen. Mishearings
+- **Wake name Nova (version 2026.12.20.6):**
+  "Nova / hey Nova / ok Nova" + anything after = command;
+  bare "Nova" → "Yes, Isaac?" + listen. Siri/x/xs remain
+  wake aliases on phone and PC. An old
+  saved phone name "Siri" migrates to Nova once. Mishearings
   "series"/"sorry" wake him only bare or before a command starter
   ("sorry, open WhatsApp"), never in chat ("sorry I am late").
-  Name is editable in settings → **Siri — wake name, hearing,
-  health** (default Siri). Caption shows the name. x/xs kept.
+  Name is editable in settings → **Nova — wake name, hearing,
+  health** (default Nova). Caption shows the name.
 - **Hearing:** faster partials (shorter silence tolerance, one-word
-  commands like "Siri, weather" trigger on the partial), noise
+  commands like "Nova, weather" trigger on the partial), noise
   gate ignores near-silent room/TV strays (toggle), offline
   recognizer toggle — **only tick it after downloading offline
   English** (settings button opens voice-input settings; without
@@ -241,7 +244,7 @@ Settings → **Companion** — every part has its own switch.
   "Hmm…" first so the silence does not feel dead. Honest limits:
   still a second or two of thinking delay, free Gemini quota can
   run out for the day, and hearing your accent is still learning.
-- **Siri abilities, no key/quota:** time/date, battery %, Tangier
+- **Nova abilities, no key/quota:** time/date, battery %, Tangier
   weather (Open-Meteo, free, no key; "weather", "weather tomorrow"),
   timers ("timer 5 minutes"), reminders ("remind me in 10 minutes
   to …", "my reminders", "cancel timer") with notification + voice,
@@ -609,7 +612,7 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | *(hard question)* | Why/how, plan, compare, code, maths, money: deeper thinking + critic self-check before speaking (quota-capped), uncertainty stated, confidence captioned. |
 | *(price / latest fact)* | Opens a live web search instead of inventing a price/date; news/score/weather answers are grounded in live feeds first. |
 | `sentry mode on` / `sentry off` / `sentry status` | **Sentry guard:** armed + locked + sustained motion = alarm (switchable), front photo saved locally (needs camera permission in settings), coarse location logged, notification; Telegram photo/alert only if you saved your own bot token + chat id in settings (empty = local only). Disarm by voice, tap, settings, or unlocking. |
-| `Siri, <anything>` / `weekly memory` | **Wake name + memory:** anything after Siri is the command; bare Siri listens next. `weekly memory` = what he learned this week. |
+| `Nova, <anything>` / `weekly memory` | **Wake name + memory:** anything after Nova is the command; bare Nova → "Yes, Isaac?" then listens. Siri/x/xs aliases still work on phone. `weekly memory` = what he learned this week. |
 | `offline status` / `research queue` / `offline mode on/off` | **Offline-first:** local commands work with no internet; research/hard questions queue offline and answer automatically when internet returns; cached answers reused. `tell me a joke`, `fact`, `define algorithm`, `spell ...`, `flip a coin` are built-in offline packs. |
 | *(several commands, one breath)* | **Multi-task:** "flashlight on, add milk to shopping list and what is 20 percent of 140" runs in order, captioned Task 1/3…, dangerous steps ask your yes, `stop` cancels the rest. All segments must be commands or nothing splits. |
 | `my usual apps` / `what do i normally open now` / `open my usual app` | **Usage patterns:** learned app routines (hour/weekday opens, session length, A→B sequences), local only, banking/password apps excluded. Prediction needs repeated evidence — never invented. Proactive suggestion at the usual time asks your yes; auto-open only if you switched it on in settings → Usage patterns. |
@@ -747,7 +750,7 @@ Stop him anytime: open the app → **Stop floating cat**.
   Excluded banking/password apps are matched by name —
   an obscurely named finance app could slip through;
   switch watching off or clear usage memory any time.
-- **Not real Siri, not literally bro.** The brain is Gemini (your free
+- **Nova, not real Siri, not literally bro.** The brain is Gemini (your free
   key/quota) + learned memory + a bro-style prompt. No access to
   bro's chats/accounts/files. Phone control (Accessibility, only if
   you switch it on) lets him tap/type/scroll/read the screen on your
