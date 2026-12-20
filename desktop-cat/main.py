@@ -18,6 +18,7 @@ from datetime import datetime
 
 import actions
 import brain as brain_module
+import dive
 import briefing as briefing_module
 import filebrain
 import gamecoach
@@ -68,6 +69,15 @@ PHONE_LINK_ENABLED = getattr(config, "PHONE_LINK_ENABLED", False)
 PHONE_LINK_TOKEN = getattr(config, "PHONE_LINK_TOKEN", "") or ""
 PHONE_LINK_PORT = getattr(config, "PHONE_LINK_PORT", 8765)
 TRAY_ENABLED = getattr(config, "TRAY_ENABLED", True)
+# v3.1 Skydive-like dive mode
+DIVE_ENABLED = getattr(config, "DIVE_ENABLED", True)
+FAST_MODE = getattr(config, "FAST_MODE", True)
+PARTIAL_START = getattr(config, "PARTIAL_START", True)
+TAKEOVER_STOP = getattr(config, "TAKEOVER_STOP", True)
+AGENT_MAX_STEPS = getattr(config, "AGENT_MAX_STEPS", 12)
+WATCH_INTERVAL = getattr(config, "WATCH_INTERVAL", 4)
+WATCH_AUTO_OFF_MINUTES = getattr(
+    config, "WATCH_AUTO_OFF_MINUTES", 10)
 
 
 class DesktopCat:
@@ -90,7 +100,10 @@ class DesktopCat:
                 "stop_starting_with_windows":
                     lambda: self._menu_startup(False),
                 "settings": self._open_settings,
-            })
+                "watch_toggle": self._toggle_watch,
+            },
+            on_stop=lambda: self._stop_task("Esc"),
+            on_teach_circle=self._teach_circle)
         self.callbacks = {
             "set_reminder": self.schedule_reminder,
             "list_reminders": self.memory.upcoming_reminders,
@@ -108,7 +121,21 @@ class DesktopCat:
             "phone_status": lambda a: (True,
                                        self.phone_link.status()),
             "send_to_phone": self._send_to_phone,
+            "briefing": lambda a: (True, self._briefing_text()),
         }
+        # --- v3.1 dive state ---
+        self.fast_mode = bool(FAST_MODE)
+        self.routines = dive.RoutineStore()
+        self._agent_gen = 0
+        self._agent_active = False
+        self._agent_task = ""
+        self._takeover = dive.TakeoverDetector()
+        self._watch_gen = 0
+        self._watching = False
+        self._find_gen = 0
+        self._pending_circle = None
+        self._partial_armed = False
+        self._partial_started = None  # (step_text, at)
         if WATCH_REMINDERS:
             watch.ensure_default_reminders(self.memory)
         self.game = gamemode.GameMode(
@@ -118,7 +145,8 @@ class DesktopCat:
             on_wake=self._woke,
             wake_word=WAKE_WORD, enabled=WAKE_ENABLED,
             low_resource=WAKE_LOW_RESOURCE,
-            paused_fn=lambda: self.game.active)
+            paused_fn=lambda: self.game.active,
+            on_partial=self._on_partial)
         self.phone_link = phonelink.PhoneLink(
             on_command=self.handle_message,
             token=PHONE_LINK_TOKEN, port=PHONE_LINK_PORT,
@@ -144,6 +172,7 @@ class DesktopCat:
     # ---------- right-click menu / wake state ----------
 
     def _woke(self):
+        self._partial_armed = True
         self.ui.set_listening(True)
         self.ui.show_reply("Yes, Isaac?", seconds=5)
 
@@ -245,7 +274,8 @@ class DesktopCat:
                 False, "I can't grab the screen. Is Pillow installed? "
                        "pip install Pillow")
         result = self.brain.think_with_image(
-            question, image_b64, self.memory.context_text())
+            question, image_b64, self.memory.context_text(),
+            fast=self.fast_mode)
         click = result.get("click")
         if click and size:
             x, y = vision.to_pixels(click["x"], click["y"], size)
@@ -312,9 +342,12 @@ class DesktopCat:
 
     def handle_voice(self):
         def listen_and_think():
+            self._partial_armed = True
             try:
-                text = voice.listen()
+                text = voice.listen_with_partials(
+                    on_partial=self._on_partial)
             finally:
+                self._partial_armed = False
                 self.ui.set_listening(False)
             if text:
                 self.ui.show_reply(f"You said: {text}", seconds=6)
@@ -327,7 +360,17 @@ class DesktopCat:
 
     def _think(self, text):
         self.ui.set_listening(False)
+        self._partial_armed = False
         self.memory.add_history("Isaac", text)
+        # Partial-start dedupe: a safe first step already
+        # started while he talked - don't do it twice.
+        text = self._strip_partial_started(text)
+        if text is None:
+            return
+        # v3.1 dive commands first: stop/corrections must
+        # land even mid-task, before anything else.
+        if DIVE_ENABLED and self._handle_dive(text):
+            return
         # Greeting answer by voice ("anime"/"ARC Raiders"/
         # "neither") - no buttons since v2.9.
         if self.ui.handle_choice_text(text):
@@ -390,6 +433,520 @@ class DesktopCat:
             if self.memory.learn_command(learn.get("phrase"),
                                          learn.get("action")):
                 actions.log(f"learned command: {learn}")
+
+    # ---------- v3.1 dive: Skydive-like agent mode ----------
+
+    def _on_partial(self, text):
+        """Partial transcript while he talks: show it, and
+        start a SAFE first step early (open known app only)."""
+        self.ui.show_partial(text)
+        if not (DIVE_ENABLED and PARTIAL_START
+                and self._partial_armed):
+            return
+        found = dive.partial_safe_step(
+            text, apps=config.APPS, folders=config.FOLDERS)
+        if not found:
+            return
+        step_text, action = found
+        if self._partial_started and \
+                self._partial_started[0] == step_text and \
+                time.time() - self._partial_started[1] < 30:
+            return
+        self._partial_started = (step_text, time.time())
+        actions.log(f"partial-start: {step_text}")
+        self.ui.show_reply(
+            f"Starting: {step_text}… keep talking.", seconds=8)
+        threading.Thread(
+            target=lambda: actions.run_action(
+                action, config, confirmed=True,
+                callbacks=self.callbacks, dry_run=False),
+            daemon=True).start()
+
+    def _strip_partial_started(self, text):
+        """Remove an already-started partial step from the
+        final transcript. None = nothing left to do."""
+        if not self._partial_started:
+            return text
+        step_text, at = self._partial_started
+        if time.time() - at > 60:
+            self._partial_started = None
+            return text
+        low = text.lower().strip()
+        # Wake prefix may still be on the final transcript.
+        low = dive.re.sub(
+            r"^(?:hey |ok |okay |yes )?(?:siri|xs)[,:\s]+",
+            "", low)
+        if not low.startswith(step_text):
+            return text
+        rest = low[len(step_text):].strip(" .,")
+        rest = dive.re.sub(r"^(?:and then|then|and)\s+", "",
+                           rest)
+        self._partial_started = None
+        if not rest:
+            self._say(f"Already on it: {step_text}.")
+            return None
+        return rest
+
+    def _handle_dive(self, text):
+        """Dive commands. True = handled here."""
+        # Pending circle teach: next message is the lesson.
+        if self._pending_circle:
+            return self._circle_lesson(text)
+        cmd = dive.parse_command(
+            text, apps=config.APPS, folders=config.FOLDERS)
+        if not cmd:
+            # Bare new command mid-task: don't fight the task.
+            if self._agent_active and not dive.is_stop(text):
+                self._say(
+                    f"Busy: {self._agent_task}. Say stop, or "
+                    "correct me: 'no, do X instead'.")
+                return True
+            return False
+        kind = cmd["kind"]
+        if kind == "stop":
+            self._stop_task("you said stop")
+            return True
+        if kind == "correction":
+            was = self._agent_task
+            self._agent_gen += 1
+            self._agent_active = False
+            task = cmd["task"]
+            sub = dive.parse_command(
+                task, apps=config.APPS, folders=config.FOLDERS)
+            if sub and sub["kind"] == "agent":
+                self._say(f"Got it, changing: {task}")
+                self._start_agent(task)
+            elif dive.step_to_action(
+                    task, config.APPS, config.FOLDERS) or \
+                    task.lower().startswith("click"):
+                self._say(f"Got it, changing: {task}")
+                self._start_agent(task)
+            else:
+                if was:
+                    self._say("Stopped that. New plan:")
+                self._think(task)
+            return True
+        if kind == "watch_on":
+            self._start_watch()
+            return True
+        if kind == "watch_off":
+            self._stop_watch()
+            self._say("Screen watch off.")
+            return True
+        if kind == "fast_on":
+            self.fast_mode = True
+            self._say("Fast mode on. Smaller screenshots, "
+                      "quicker brain, same safety.")
+            return True
+        if kind == "fast_off":
+            self.fast_mode = False
+            self._say("Normal speed. Bigger screenshots, "
+                      "deeper thinking.")
+            return True
+        if kind == "teach_circle":
+            self._teach_circle()
+            return True
+        if kind == "input_mode":
+            self.ui.set_input_mode(cmd["mode"])
+            if cmd["mode"] == "voice":
+                self._say("Voice mode. Click me and talk.")
+            return True
+        if kind == "email_draft":
+            self._email_draft(cmd["draft"])
+            return True
+        if kind == "find_frame":
+            self._start_find_frame(cmd["what"], cmd["pause"])
+            return True
+        if kind == "routine_create":
+            ok, msg = self.routines.create(
+                cmd["name"], cmd["steps"])
+            self._say(msg)
+            return True
+        if kind == "routine_list":
+            self._say(self.routines.listing())
+            return True
+        if kind == "routine_delete":
+            name = cmd["name"]
+            self.ui.root.after(0, lambda: self.ui.ask_confirmation(
+                f"Delete routine '{name}'?",
+                on_yes=lambda: self._say(
+                    self.routines.delete(name)[1]),
+                on_no=lambda: self._say("Kept it.")))
+            return True
+        if kind == "routine_run":
+            steps_text = self.routines.get(cmd["name"])
+            if not steps_text:
+                self._say(f"No routine '{cmd['name']}'. "
+                          + self.routines.listing())
+                return True
+            self._start_agent(steps_text)
+            return True
+        if kind == "game_help":
+            result = self.describe_screen(
+                "Game help: what game/state is this, what "
+                "should Isaac do next, one clear move, plus "
+                "one FPS/settings tip if relevant. Short.")
+            self._say(result.message)
+            return True
+        if kind == "agent":
+            self._start_agent(cmd["task"])
+            return True
+        return False
+
+    # ----- agent task lifecycle -----
+
+    def _start_agent(self, task):
+        steps = dive.plan_steps(
+            task, apps=config.APPS, folders=config.FOLDERS)
+        if not steps:
+            self._say("Do what, exactly?")
+            return
+        refused = [s for s in steps
+                   if s["risk"] == actions.REFUSED]
+        if refused:
+            self._say("Refused: " + refused[0]["reason"]
+                      + ". No delete/send/pay/password/shell "
+                      "by agent. Ever.")
+            return
+        self._agent_gen += 1
+        gen = self._agent_gen
+        self._agent_task = task
+        needs_yes = DRY_RUN or any(
+            s["risk"] != actions.SAFE or s["action"] is None
+            for s in steps)
+        if needs_yes:
+            plan = dive.build_plan_text(task, steps)
+            self.ui.root.after(0, lambda: self.ui.ask_confirmation(
+                plan,
+                on_yes=lambda: self._run_agent(gen, task, steps),
+                on_no=lambda: self._say(
+                    "Cancelled. Nothing done.")))
+        else:
+            self._run_agent(gen, task, steps)
+
+    def _run_agent(self, gen, task, steps):
+        if gen != self._agent_gen:
+            return
+        self._agent_active = True
+        self.ui.show_reply(f"On it: {task}", seconds=10)
+        threading.Thread(
+            target=self._agent_thread, args=(gen, task, steps),
+            daemon=True).start()
+        if TAKEOVER_STOP:
+            threading.Thread(
+                target=self._takeover_monitor, args=(gen,),
+                daemon=True).start()
+
+    def _agent_thread(self, gen, task, steps):
+        runner = dive.AgentRunner(
+            execute=self._agent_execute,
+            confirm=self._confirm_blocking,
+            say=lambda t: self.ui.show_reply(t, seconds=12),
+            screenshot=lambda: vision.screenshot_with_fingerprint(
+                vision.FAST_WIDTH if self.fast_mode
+                else vision.MAX_WIDTH),
+            brain_step=lambda t, img, hist:
+                self.brain.agent_step(
+                    t, img, self.memory.context_text(), hist),
+            stopped=lambda: gen != self._agent_gen,
+            agent_moved=self._takeover.agent_moved,
+            max_steps=AGENT_MAX_STEPS,
+            step_delay=0.25 if self.fast_mode else 0.6)
+        try:
+            ok, msg = runner.run_steps(task, steps)
+        except Exception as exc:
+            ok, msg = False, f"Agent stopped: {exc}"
+        if gen == self._agent_gen:
+            self._agent_active = False
+            self._say(msg)
+            if ok:
+                self.ui.celebrate()
+
+    def _agent_execute(self, action):
+        if action.get("name") in ("click_at", "move_mouse"):
+            self.ui.show_marker(action.get("x", 0),
+                                action.get("y", 0),
+                                action.get("label", ""))
+        result = actions.run_action(
+            action, config, confirmed=True,
+            callbacks=self.callbacks, dry_run=False)
+        return result.ok, result.message
+
+    def _confirm_blocking(self, text):
+        """Yes/No popup that blocks the agent thread."""
+        box = {}
+        done = threading.Event()
+
+        def yes():
+            box["ok"] = True
+            done.set()
+
+        def no():
+            box["ok"] = False
+            done.set()
+
+        self.ui.root.after(
+            0, lambda: self.ui.ask_confirmation(text, yes, no))
+        done.wait(timeout=180)
+        return bool(box.get("ok"))
+
+    def _takeover_monitor(self, gen):
+        try:
+            import pyautogui
+        except ImportError:
+            return
+        try:
+            self._takeover.start(pyautogui.position())
+        except Exception:
+            return
+        while gen == self._agent_gen and self._agent_active:
+            time.sleep(0.2)
+            try:
+                pos = pyautogui.position()
+            except Exception:
+                return
+            if self._takeover.feed(pos):
+                self._stop_task("you grabbed the mouse")
+                return
+
+    def _stop_task(self, reason):
+        was_active = self._agent_active
+        self._agent_gen += 1
+        self._agent_active = False
+        self._find_gen += 1
+        if was_active:
+            self._say(f"Stopped - {reason}. Your PC, your call.")
+
+    # ----- live screen watch / find video frame -----
+
+    def _toggle_watch(self):
+        if self._watching:
+            self._stop_watch()
+            self._say("Screen watch off.")
+        else:
+            self._start_watch()
+
+    def _start_watch(self):
+        if self._watching:
+            self._say("Already watching. Say 'stop watching'.")
+            return
+        self._watch_gen += 1
+        gen = self._watch_gen
+        self._watching = True
+        self._say(
+            "Watching your screen. I only look closer when "
+            "it changes, and I never repeat passwords/codes. "
+            f"Auto-off in {WATCH_AUTO_OFF_MINUTES} min. "
+            "Say 'stop watching'.")
+        threading.Thread(target=self._watch_thread,
+                         args=(gen,), daemon=True).start()
+
+    def _stop_watch(self):
+        self._watch_gen += 1
+        self._watching = False
+
+    def _watch_thread(self, gen):
+        started = time.time()
+        last_fp = None
+        last_summary = 0.0
+        interval = 1.5 if self.fast_mode else max(
+            2.0, float(WATCH_INTERVAL))
+        while gen == self._watch_gen and self._watching:
+            if time.time() - started > \
+                    WATCH_AUTO_OFF_MINUTES * 60:
+                self._stop_watch()
+                self.ui.show_reply(
+                    "Screen watch auto-off. Say 'watch my "
+                    "screen' to restart.", seconds=12)
+                return
+            if self.game.active:
+                time.sleep(3)
+                continue
+            b64, _size, fp = vision.screenshot_with_fingerprint(
+                vision.FAST_WIDTH)
+            if b64 and fp:
+                changed = last_fp is None or \
+                    dive.diff_ratio(last_fp, fp) >= 0.03
+                last_fp = fp
+                if changed and \
+                        time.time() - last_summary >= 25:
+                    last_summary = time.time()
+                    result = self.brain.think_with_image(
+                        "Live watch: in ONE short line, what "
+                        "changed / what needs Isaac? If "
+                        "nothing important, reply exactly: "
+                        "nothing important. Never repeat "
+                        "passwords/codes.",
+                        b64, "", fast=True)
+                    reply = (result.get("reply") or "").strip()
+                    if reply and "nothing important" not in \
+                            reply.lower():
+                        self.ui.show_reply(
+                            "👀 " + reply, seconds=16)
+            time.sleep(interval)
+
+    def _start_find_frame(self, what, pause):
+        self._find_gen += 1
+        gen = self._find_gen
+
+        def run():
+            self._say(f"Watching for: {what}. Esc stops me.")
+            started = time.time()
+            last_fp = None
+            while gen == self._find_gen:
+                if time.time() - started > 300:
+                    self._say("Five minutes, no frame found. "
+                              "Stopped watching.")
+                    return
+                b64, _size, fp = \
+                    vision.screenshot_with_fingerprint(
+                        vision.FAST_WIDTH)
+                if b64 and fp and (last_fp is None or
+                                   dive.diff_ratio(
+                                       last_fp, fp) >= 0.015):
+                    last_fp = fp
+                    result = self.brain.think_with_image(
+                        f"Video frame hunt: is this frame "
+                        f"showing: {what}? Reply first word "
+                        "FOUND or NOT, then 5 words why. "
+                        "Never repeat passwords/codes.",
+                        b64, "", fast=True)
+                    reply = (result.get("reply") or "").strip()
+                    if reply.upper().startswith("FOUND"):
+                        self._say(f"Found it: {what}. {reply}")
+                        self.ui.celebrate()
+                        if pause:
+                            actions.run_action(
+                                {"name": "press_keys",
+                                 "keys": ["space"]},
+                                config, confirmed=True,
+                                callbacks=self.callbacks,
+                                dry_run=False)
+                        return
+                time.sleep(1.2)
+
+        if pause:
+            self.ui.root.after(0, lambda: self.ui.ask_confirmation(
+                f"Watch for '{what}' and press Space "
+                "(pause) when found?",
+                on_yes=lambda: threading.Thread(
+                    target=run, daemon=True).start(),
+                on_no=lambda: self._say("Cancelled.")))
+        else:
+            threading.Thread(target=run, daemon=True).start()
+
+    # ----- draw-a-circle teach -----
+
+    def _teach_circle(self):
+        self.ui.show_reply(
+            "Draw a circle round it. Esc cancels.", seconds=10)
+        self.ui.draw_circle_teach(self._circle_done)
+
+    def _circle_done(self, bbox):
+        if not bbox:
+            self._say("Circle cancelled or too small. "
+                      "Draw a bigger one.")
+            return
+
+        def look():
+            b64, _size = vision.crop_bbox(bbox)
+            description = "that circled thing"
+            if b64:
+                result = self.brain.think_with_image(
+                    "Isaac circled this region. In one short "
+                    "line: what is it? Never repeat "
+                    "passwords/codes.",
+                    b64, "", fast=self.fast_mode)
+                description = (result.get("reply")
+                               or description).strip()
+            self._pending_circle = {
+                "bbox": bbox, "description": description}
+            self._say(
+                f"I see: {description} Tell me what to do "
+                "with it, or say 'remember this as save "
+                "button'.")
+
+        threading.Thread(target=look, daemon=True).start()
+
+    def _circle_lesson(self, text):
+        pending = self._pending_circle
+        self._pending_circle = None
+        bbox = pending["bbox"]
+        center = {"name": "click_at",
+                  "x": (bbox[0] + bbox[2]) // 2,
+                  "y": (bbox[1] + bbox[3]) // 2,
+                  "label": pending["description"][:60]}
+        m = dive.re.match(r"remember this as (.+)$",
+                          text.strip(), dive.re.I)
+        if m:
+            name = m.group(1).strip().lower()
+            self.memory.add_fact(
+                f"Circled '{name}' = {pending['description']}")
+            self.memory.learn_command(f"click {name}", center)
+            self._say(
+                f"Learned. Say 'click {name}' and I'll plan "
+                "that click - your Yes still decides.")
+            return True
+        if dive.is_stop(text):
+            self._say("Circle lesson cancelled.")
+            return True
+        low = text.lower()
+        if any(w in low for w in ("click", "press", "open it",
+                                  "open that", "tap")):
+            self._agent_gen += 1
+            gen = self._agent_gen
+            self._agent_task = text
+            steps = [{"text": text, "action": center,
+                      "risk": actions.DANGEROUS,
+                      "extra_confirm": bool(any(
+                          w in low for w in
+                          dive.CONFIRM_LABEL_WORDS)),
+                      "reason": ""}]
+            plan = dive.build_plan_text(text, steps)
+            self.ui.root.after(0, lambda: self.ui.ask_confirmation(
+                plan,
+                on_yes=lambda: self._run_agent(gen, text, steps),
+                on_no=lambda: self._say("Cancelled.")))
+            return True
+        self._start_agent(
+            f"{text} (circled region: "
+            f"{pending['description']})")
+        return True
+
+    # ----- email draft dictation (never sends) -----
+
+    def _email_draft(self, draft):
+        if dive.looks_secret(draft.get("body", "")):
+            self._say("That draft smells like a secret. "
+                      "I won't write or store it.")
+            return
+
+        def build():
+            text = dive.local_email_draft(
+                draft, getattr(config, "USER_NAME", "Isaac"))
+            if API_KEY:
+                result = self.brain.think(
+                    user_text=(
+                        "Polish this email draft, keep his "
+                        "meaning, short and polite, reply "
+                        "with ONLY the draft:\n" + text),
+                    memory_text="", apps={}, folders={})
+                reply = (result.get("reply") or "").strip()
+                if reply and "hiccup" not in reply:
+                    text = reply
+            self.memory.add_note("Email draft: " + text[:300])
+            self.ui.show_reply(text, seconds=45)
+            self._say("Draft ready - I never send email. "
+                      "Copy it?")
+            self.ui.root.after(0, lambda: self.ui.ask_confirmation(
+                "Copy this draft to your clipboard?\n\n"
+                + text[:500],
+                on_yes=lambda: self._clipboard_set(text),
+                on_no=lambda: self._say(
+                    "Draft stays in your notes.")))
+
+        threading.Thread(target=build, daemon=True).start()
+
 
     # ---------- dry-run gate: plan -> Yes -> act ----------
 

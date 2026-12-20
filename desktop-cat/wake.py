@@ -139,7 +139,7 @@ class WakeListener:
     def __init__(self, on_command, on_wake=None, wake_word="siri",
                  enabled=True, listen_fn=None, paused_fn=None,
                  chunk_pause=None, command_timeout=6,
-                 low_resource=True):
+                 low_resource=True, on_partial=None):
         self.on_command = on_command
         self.on_wake = on_wake
         self.wake_word = wake_word or "siri"
@@ -159,6 +159,9 @@ class WakeListener:
         self.max_pause = 4.0 if self.low_resource else self.chunk_pause
         self._pause = self.chunk_pause
         self.command_timeout = command_timeout
+        # v3.1 partials: only while listening for the command
+        # after a wake (not every wake chunk - saves calls).
+        self.on_partial = on_partial
         self._stop = threading.Event()
         self._thread = None
         self._cooldown_until = 0
@@ -198,7 +201,18 @@ class WakeListener:
                 pass
         if command is None:
             # "xs" alone: listen once more for the command.
-            command = self.listen_fn(self.command_timeout, 12)
+            if self.on_partial and self.listen_fn is _listen_chunk:
+                try:
+                    import voice
+                    command = voice.listen_with_partials(
+                        on_partial=self.on_partial,
+                        timeout=self.command_timeout,
+                        phrase_limit=12, languages=("en-US",))
+                except Exception:
+                    command = self.listen_fn(
+                        self.command_timeout, 12)
+            else:
+                command = self.listen_fn(self.command_timeout, 12)
             command = (command or "").strip() or None
             if command:
                 # He may repeat the wake word; strip it.

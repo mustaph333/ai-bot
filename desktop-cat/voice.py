@@ -73,7 +73,8 @@ def _block_rms(block):
 
 
 def _collect_phrase(get_block, timeout=6, phrase_limit=12,
-                    sample_rate=16000, now=time.monotonic):
+                    sample_rate=16000, now=time.monotonic,
+                    on_snapshot=None, snapshot_interval=1.1):
     """Pull blocks until a phrase is heard; return raw int16
     bytes or None. get_block(wait_seconds) -> bytes|None
     (None = tick, no audio yet). Split out for tests: no mic,
@@ -94,6 +95,7 @@ def _collect_phrase(get_block, timeout=6, phrase_limit=12,
     speech_started = None
     silence_seconds = 0.0
     block_seconds = _BLOCK_SECONDS
+    last_snapshot = 0.0
 
     while True:
         remaining = (deadline if speech_started is None
@@ -117,6 +119,15 @@ def _collect_phrase(get_block, timeout=6, phrase_limit=12,
             frames.append(block)
             continue
         frames.append(block)
+        # Partial transcripts (v3.1): hand a snapshot of the
+        # audio so far to the caller every ~1.1s so a safe
+        # first step can start while Isaac still talks.
+        if on_snapshot and now() - last_snapshot >= snapshot_interval:
+            last_snapshot = now()
+            try:
+                on_snapshot(b"".join(frames), sample_rate)
+            except Exception:
+                pass
         silence_threshold = max(250.0, noise_rms * 1.8)
         if rms <= silence_threshold:
             silence_seconds += block_seconds
@@ -131,7 +142,8 @@ def _collect_phrase(get_block, timeout=6, phrase_limit=12,
     return raw[:max_bytes]
 
 
-def _record_with_sounddevice(sr, timeout, phrase_limit):
+def _record_with_sounddevice(sr, timeout, phrase_limit,
+                             on_snapshot=None):
     """Record one phrase via sounddevice -> sr.AudioData|None.
     RawInputStream callback hands us raw int16 bytes (a cffi
     buffer); bytes() copies them. No numpy anywhere."""
@@ -158,7 +170,8 @@ def _record_with_sounddevice(sr, timeout, phrase_limit):
                 raw = _collect_phrase(
                     _get_block, timeout=timeout,
                     phrase_limit=phrase_limit,
-                    sample_rate=sample_rate)
+                    sample_rate=sample_rate,
+                    on_snapshot=on_snapshot)
         except Exception:
             continue  # rate refused / no device: try next rate
         if raw:
@@ -178,7 +191,8 @@ def _record_with_pyaudio(sr, timeout, phrase_limit):
             phrase_time_limit=phrase_limit)
 
 
-def record_audio(timeout=6, phrase_limit=12):
+def record_audio(timeout=6, phrase_limit=12,
+                 on_snapshot=None):
     """Record one spoken phrase -> sr.AudioData or None.
     Never raises; missing libraries/mic = None."""
     try:
@@ -187,7 +201,8 @@ def record_audio(timeout=6, phrase_limit=12):
         return None
     try:
         import sounddevice  # noqa: F401
-        return _record_with_sounddevice(sr, timeout, phrase_limit)
+        return _record_with_sounddevice(
+            sr, timeout, phrase_limit, on_snapshot=on_snapshot)
     except ImportError:
         pass
     except Exception:
@@ -213,6 +228,60 @@ def listen(timeout=6, phrase_limit=12,
     recognizer = sr.Recognizer()
     # Free Google speech API, no key. English first, Arabic
     # fallback for click-to-talk; wake word passes en-US only.
+    for language in languages:
+        try:
+            return recognizer.recognize_google(
+                audio, language=language)
+        except Exception:
+            continue
+    return None
+
+
+def listen_with_partials(on_partial=None, timeout=6,
+                         phrase_limit=12,
+                         languages=("en-US", "ar")):
+    """Listen once, emitting partial transcripts while he
+    talks (v3.1 start-while-speaking).
+
+    Honest mechanics: no streaming STT here - snapshots of
+    the recording go to the free Google recogniser every
+    ~1.1s in a side thread (latest wins, busy = skip), so
+    partials lag about a second. Final text is recognised
+    from the full phrase as usual. Never raises.
+    """
+    try:
+        import speech_recognition as sr
+    except ImportError:
+        return None
+    recognizer = sr.Recognizer()
+    state = {"busy": False, "last": ""}
+
+    def _snapshot(raw, sample_rate):
+        if not on_partial or state["busy"] or len(raw) < 16000:
+            return
+        state["busy"] = True
+
+        def _recognise():
+            try:
+                audio = sr.AudioData(raw, sample_rate, 2)
+                text = recognizer.recognize_google(
+                    audio, language=languages[0])
+                if text and text != state["last"]:
+                    state["last"] = text
+                    on_partial(text)
+            except Exception:
+                pass
+            finally:
+                state["busy"] = False
+
+        threading.Thread(target=_recognise, daemon=True).start()
+
+    audio = record_audio(timeout=timeout,
+                         phrase_limit=phrase_limit,
+                         on_snapshot=_snapshot if on_partial
+                         else None)
+    if audio is None:
+        return None
     for language in languages:
         try:
             return recognizer.recognize_google(

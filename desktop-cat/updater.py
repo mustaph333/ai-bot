@@ -39,6 +39,7 @@ CODE_FILES = {
     "skills.py", "updater.py", "watch.py", "startup.py",
     "wake.py", "gamemode.py", "briefing.py",
     "filebrain.py", "gamecoach.py", "phonelink.py", "tray.py",
+    "dive.py",
     "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }
@@ -51,7 +52,7 @@ ASSET_FILE_RE = re.compile(
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Belt and braces: these are refused even if a manifest lists them.
 PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md",
-             "phone_queue.jsonl", "cat.log"}
+             "phone_queue.jsonl", "cat.log", "routines.json"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

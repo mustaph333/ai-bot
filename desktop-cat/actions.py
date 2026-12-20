@@ -36,6 +36,8 @@ ALLOWED_ACTIONS = {
     "startup_install",   # start with Windows (own .bat only)
     "startup_remove",    # remove only that .bat
     "click_at",          # click planned by vision (always confirm)
+    "move_mouse",        # agent cursor move (always confirm)
+    "scroll",            # mouse wheel (always confirm standalone)
     "type_text",         # always confirm
     "press_keys",        # always confirm
     "find_file",         # file brain search (safe roots only)
@@ -44,6 +46,7 @@ ALLOWED_ACTIONS = {
     "game_coach",        # FPS advice, local
     "driver_check",      # safe driver advice, installs nothing
     "phone_status",      # phone link status
+    "briefing",          # morning briefing text (safe)
     "send_to_phone",     # queue a line for phone xs (LAN queue)
 }
 
@@ -68,14 +71,15 @@ _RISK = {
     "describe_screen": SAFE,
     "find_file": SAFE, "summarise_file": SAFE,
     "game_coach": SAFE, "driver_check": SAFE,
-    "phone_status": SAFE,
+    "phone_status": SAFE, "briefing": SAFE,
     "open_file": CAUTION, "send_to_phone": CAUTION,
     "set_reminder": CAUTION, "take_note": CAUTION,
     "clipboard_set": CAUTION,
     "startup_install": CAUTION, "startup_remove": CAUTION,
     "clipboard_get": DANGEROUS,   # clipboard may hold a password
     "type_text": DANGEROUS, "press_keys": DANGEROUS,
-    "click_at": DANGEROUS,
+    "click_at": DANGEROUS, "move_mouse": DANGEROUS,
+    "scroll": DANGEROUS,
 }
 
 
@@ -95,7 +99,8 @@ def classify_action(action):
     risk = _RISK.get(name, DANGEROUS)
     # Escalate: typing text that looks like a secret / sending.
     blob = " ".join(str(v).lower() for v in action.values())
-    if name in ("type_text", "press_keys", "click_at"):
+    if name in ("type_text", "press_keys", "click_at",
+                "move_mouse", "scroll"):
         risk = DANGEROUS
     elif any(w in blob for w in ("password", "passwd")):
         risk = DANGEROUS
@@ -128,6 +133,12 @@ def describe_action(action):
                   f"({action.get('x')}, {action.get('y')})")
     if name == "press_keys":
         detail = "+".join(map(str, action.get("keys") or []))
+    if name == "scroll":
+        detail = (f"{action.get('direction', 'down')} "
+                  f"{action.get('amount', 5)}")
+    if name == "move_mouse":
+        detail = (f"{action.get('label', 'a spot')} at "
+                  f"({action.get('x')}, {action.get('y')})")
     if name == "set_reminder":
         detail = f"in {action.get('minutes')} min: {action.get('text')}"
     nice = {
@@ -141,6 +152,7 @@ def describe_action(action):
         "clipboard_set": "Copy to clipboard",
         "describe_screen": "Look at your screen (screenshot, read-only)",
         "click_at": "Click", "type_text": "Type",
+        "move_mouse": "Move mouse to", "scroll": "Scroll",
         "press_keys": "Press keys",
         "startup_install": "Start with Windows (add DesktopCat.bat"
         " to your Startup folder)",
@@ -151,6 +163,7 @@ def describe_action(action):
         "game_coach": "FPS settings for",
         "driver_check": "Driver check (advice only)",
         "phone_status": "Phone link status",
+        "briefing": "Morning briefing",
         "send_to_phone": "Queue for phone",
     }.get(name, name)
     return f"{nice}: {detail}".strip().rstrip(":")
@@ -356,21 +369,37 @@ def _dispatch(name, action, config, callbacks):
         return cb(str(action.get("question") or
                       "What is on my screen?"))
 
-    if name == "click_at":
+    if name in ("click_at", "move_mouse"):
         try:
             x, y = int(action["x"]), int(action["y"])
         except (KeyError, TypeError, ValueError):
             return ActionResult(False, "Click where? No coordinates.")
         import pyautogui  # optional; ImportError handled by caller
+        # Visible agent cursor: glide, don't teleport, so
+        # Isaac can follow (and grab the mouse to stop).
+        pyautogui.moveTo(x, y, duration=0.25)
+        if name == "move_mouse":
+            return ActionResult(
+                True, f"Mouse on {action.get('label', 'there')}.")
         pyautogui.click(x, y)
         return ActionResult(True, f"Clicked {action.get('label', 'there')}.")
+
+    if name == "scroll":
+        direction = str(action.get("direction", "down")).lower()
+        try:
+            amount = max(1, min(30, int(action.get("amount", 5))))
+        except (TypeError, ValueError):
+            amount = 5
+        import pyautogui
+        pyautogui.scroll(-amount if direction == "down" else amount)
+        return ActionResult(True, f"Scrolled {direction}.")
 
     if name == "type_text":
         text = str(action.get("text", ""))
         if not text:
             return ActionResult(False, "Type what?")
         import pyautogui
-        pyautogui.typewrite(text, interval=0.02)
+        _type_text(pyautogui, text)
         return ActionResult(True, "Typed it. You're welcome.")
 
     if name == "press_keys":
@@ -383,7 +412,7 @@ def _dispatch(name, action, config, callbacks):
 
     if name in ("find_file", "open_file", "summarise_file",
                 "game_coach", "driver_check", "phone_status",
-                "send_to_phone"):
+                "send_to_phone", "briefing"):
         cb = callbacks.get(name)
         if not cb:
             return ActionResult(False, "That helper is not wired up.")
@@ -399,3 +428,41 @@ def _dispatch(name, action, config, callbacks):
         return ActionResult(ok, msg)
 
     return ActionResult(False, "Unknown action.", risk=REFUSED)
+
+
+def _type_text(pyautogui, text):
+    """Type ASCII via pyautogui; Arabic/unicode via Windows
+    SendInput KEYEVENTF_UNICODE (pyautogui.typewrite cannot
+    do Arabic). Falls back to typewrite off Windows."""
+    if all(ord(c) < 128 for c in text):
+        pyautogui.typewrite(text, interval=0.02)
+        return
+    if sys.platform.startswith("win"):
+        import ctypes
+        user32 = ctypes.windll.user32
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", ctypes.c_ushort),
+                        ("wScan", ctypes.c_ushort),
+                        ("dwFlags", ctypes.c_ulong),
+                        ("time", ctypes.c_ulong),
+                        ("dwExtraInfo", ctypes.POINTER(
+                            ctypes.c_ulong))]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong),
+                        ("ki", KEYBDINPUT),
+                        ("padding", ctypes.c_ubyte * 8)]
+
+        KEYEVENTF_KEYUP = 0x0002
+        KEYEVENTF_UNICODE = 0x0004
+        for ch in text:
+            for flags in (KEYEVENTF_UNICODE,
+                          KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+                inp = INPUT(type=1, ki=KEYBDINPUT(
+                    wVk=0, wScan=ord(ch), dwFlags=flags,
+                    time=0, dwExtraInfo=None))
+                user32.SendInput(1, ctypes.byref(inp),
+                                 ctypes.sizeof(INPUT))
+        return
+    pyautogui.typewrite(text, interval=0.02)

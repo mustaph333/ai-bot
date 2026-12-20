@@ -1,5 +1,5 @@
 {
-  "version": "3.0.1",
+  "version": "3.1.0",
   "files": [
     "main.py",
     "actions.py",
@@ -17,6 +17,7 @@
     "gamemode.py",
     "briefing.py",
     "tray.py",
+    "dive.py",
     "phonelink.py",
     "gamecoach.py",
     "filebrain.py",

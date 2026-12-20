@@ -171,3 +171,34 @@ PHONE_LINK_PORT = 8765
 # without it). No cmd window: run "pythonw main.py", and
 # start-with-Windows already launches pythonw.
 TRAY_ENABLED = True
+
+# --- v3.1 settings: Skydive-like dive mode ---
+# Agent tasks: "agent: ...", "open chrome then search cats
+# then scroll down", "click the save button". Overall plan
+# + your Yes first; Send/Delete clicks ask AGAIN; pay /
+# password / shell refused. Esc or grabbing the mouse
+# stops the task at once. Click/type/scroll need pyautogui.
+DIVE_ENABLED = True
+
+# Fast mode: smaller screenshots + Gemini LOW thinking in
+# the agent loop / live watch. Same safety, quicker steps.
+# Say "fast mode" / "normal speed" to switch live.
+FAST_MODE = True
+
+# Start while speaking: a SAFE first step (open a known
+# app) starts from the partial transcript, ~1s in, while
+# you keep talking. Never click/type/send from a partial.
+PARTIAL_START = True
+
+# Mouse takeover: if you grab/move the mouse mid-task,
+# the agent stops and gives you back control.
+TAKEOVER_STOP = True
+
+# Max vision-agent steps per task before he stops honest.
+AGENT_MAX_STEPS = 12
+
+# Live screen watch ("watch my screen"): screenshot-diff
+# every few seconds, Gemini only when the screen changed.
+# Off by default, auto-off after these minutes.
+WATCH_INTERVAL = 4
+WATCH_AUTO_OFF_MINUTES = 10

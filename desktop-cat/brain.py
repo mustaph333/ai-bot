@@ -50,6 +50,9 @@ Actions you may request (exactly these names, or null):
 - {"name": "send_to_phone", "text": "..."}  (queue for phone xs)
 - {"name": "type_text", "text": "..."}      (he confirms first)
 - {"name": "press_keys", "keys": ["ctrl", "s"]}  (he confirms first)
+- {"name": "scroll", "direction": "down", "amount": 5}  (confirms)
+Multi-step tasks ("open chrome then search cats then scroll")
+and screen tasks ("agent: ...") run in dive.py agent mode.
 Every action is shown to him as a plan first (dry-run). You cannot
 delete, send messages/email, pay, enter passwords, or run shell
 commands. If asked, refuse short and offer the safe alternative.
@@ -104,12 +107,34 @@ Answer ONLY JSON: {{"reply": "...", "click": null or
 {{"x": 500, "y": 500, "label": "the blue Save button"}}}}
 """
 
+AGENT_RULES = """
+You are the fast screen agent for {name}. One screenshot, one
+next step toward the task. History shows steps already done.
+Pick exactly ONE step:
+- click: {{"type":"click","x":0-1000,"y":0-1000,"label":"..."}}
+- type: {{"type":"type","text":"..."}} (focused field only)
+- scroll: {{"type":"scroll","direction":"down","amount":5}}
+- press: {{"type":"press","keys":["enter"]}}
+- open_app: {{"type":"open_app","app":"chrome"}}
+- search: {{"type":"search","query":"..."}}
+- wait: {{"type":"wait","seconds":1}}
+- done: {{"type":"done","reply":"what finished"}}
+- ask: {{"type":"ask","reply":"one short question"}}
+Rules: only click things clearly visible; label every click
+with the exact button text. Send/Delete clicks get an extra
+human Yes, so label them honestly. NEVER click Pay, password
+fields, card fields. Never type passwords/keys/codes. If the
+task is already finished on screen, answer done. If stuck or
+unsure, answer ask - never guess-click. Short reply line.
+Answer ONLY JSON: {{"reply":"one short line", ...step fields}}
+"""
 
 class Brain:
     def think(self, user_text, memory_text, apps, folders):
         raise NotImplementedError
 
-    def think_with_image(self, question, image_b64, memory_text):
+    def think_with_image(self, question, image_b64, memory_text,
+                         fast=False):
         raise NotImplementedError
 
 
@@ -128,7 +153,7 @@ class GeminiBrain(Brain):
     MODEL_CHAIN = ["gemini-4-hydrogen", "gemini-3.8-flash",
                    "gemini-3.5-flash-lite", "gemini-3.6-flash"]
 
-    def _call(self, parts):
+    def _call(self, parts, fast=False):
         # Known models use chain order (Hydrogen first even if
         # an old config.py pins 3.8); custom model goes first.
         models = (list(self.MODEL_CHAIN)
@@ -143,10 +168,14 @@ class GeminiBrain(Brain):
                 json={"contents": [{"parts": parts}],
                       "generationConfig": (
                           {"thinkingConfig":
-                           {"thinkingLevel": "MEDIUM"}}
+                           {"thinkingLevel":
+                            "LOW" if fast else "MEDIUM"},
+                           "maxOutputTokens": 600 if fast else 1200}
                           if model == "gemini-4-hydrogen"
-                          else {"temperature": 0.8})},
-                timeout=45,
+                          else {"temperature": 0.2 if fast else 0.8,
+                                "maxOutputTokens":
+                                600 if fast else 1200})},
+                timeout=25 if fast else 45,
             )
             if response.status_code in (400, 403, 404, 410, 429,
                                         500, 502, 503, 504):
@@ -190,7 +219,8 @@ class GeminiBrain(Brain):
             return _fallback(f"My brain hiccuped ({exc}). Try again.")
         return parse_brain_output(text)
 
-    def think_with_image(self, question, image_b64, memory_text):
+    def think_with_image(self, question, image_b64, memory_text,
+                         fast=False):
         """Screenshot -> {reply, click|None}. Click is only a PLAN."""
         if not self.api_key:
             return {"reply": "No Gemini key, no eyes. Add your key "
@@ -205,10 +235,35 @@ class GeminiBrain(Brain):
                 {"text": prompt},
                 {"inline_data": {"mime_type": "image/jpeg",
                                  "data": image_b64}},
-            ])
+            ], fast=fast)
         except Exception as exc:
             return {"reply": f"Vision hiccuped ({exc}).", "click": None}
         return parse_vision_output(text)
+
+    def agent_step(self, task, image_b64, memory_text="",
+                   history=None):
+        """One fast agent step from a screenshot -> dict with
+        type/reply/... (dive.py sanitises + safety-gates)."""
+        if not self.api_key:
+            return {"type": "ask",
+                    "reply": "No Gemini key, no agent eyes."}
+        prompt = "\n".join(filter(None, [
+            AGENT_RULES.format(name=self.user_name),
+            memory_text[:800],
+            "Task: " + str(task),
+            "Done so far: " + ("; ".join(history[-6:])
+                                if history else "nothing yet"),
+        ]))
+        try:
+            text = self._call([
+                {"text": prompt},
+                {"inline_data": {"mime_type": "image/jpeg",
+                                 "data": image_b64}},
+            ], fast=True)
+        except Exception as exc:
+            return {"type": "ask",
+                    "reply": f"Agent brain hiccuped ({exc})."}
+        return parse_agent_output(text)
 
 
 def _fallback(reply):
@@ -270,3 +325,31 @@ def parse_vision_output(text):
     else:
         click = None
     return {"reply": str(data.get("reply") or "..."), "click": click}
+
+
+def parse_agent_output(text):
+    """Agent JSON -> sanitised step dict. Unknown types and
+    secret typing become 'ask', never an action."""
+    data = _extract_json(text)
+    if data is None:
+        return {"type": "ask",
+                "reply": (text or "I need your call.")[:200]}
+    kind = str(data.get("type", "")).lower()
+    allowed = ("click", "move", "type", "scroll", "press",
+               "open_app", "search", "wait", "done", "ask")
+    if kind not in allowed:
+        return {"type": "ask",
+                "reply": str(data.get("reply")
+                             or "Unclear step.")[:200]}
+    out = {"type": kind,
+           "reply": str(data.get("reply") or "")[:200]}
+    for key in ("x", "y", "label", "text", "direction",
+                "amount", "keys", "app", "query", "seconds"):
+        if key in data:
+            out[key] = data[key]
+    if kind == "type" and re.search(
+            r"password|api[_ -]?key|secret|token",
+            str(out.get("text", "")), re.I):
+        return {"type": "ask",
+                "reply": "I never type secrets, Isaac."}
+    return out

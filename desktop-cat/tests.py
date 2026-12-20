@@ -12,6 +12,7 @@ import actions
 import brain
 import cat_ui
 import briefing
+import dive
 import filebrain
 import gamecoach
 import phonelink
@@ -1262,6 +1263,285 @@ class TestUpdaterV3(unittest.TestCase):
         for name in ("config.py", "phone_queue.jsonl",
                      "../evil.py", "filebrain.py/../config.py"):
             self.assertFalse(updater._is_safe_name(name), name)
+
+
+class TestDiveParse(unittest.TestCase):
+    APPS = {"chrome": "chrome.exe", "vscode": "code.exe"}
+
+    def test_multistep_agent(self):
+        cmd = dive.parse_command(
+            "open chrome then search cats and scroll down",
+            apps=self.APPS)
+        self.assertEqual(cmd["kind"], "agent")
+        steps = dive.plan_steps(cmd["task"], apps=self.APPS)
+        self.assertEqual([s["action"]["name"] for s in steps],
+                         ["open_app", "web_search", "scroll"])
+
+    def test_watch_fast_circle_input_modes(self):
+        self.assertEqual(dive.parse_command(
+            "watch my screen")["kind"], "watch_on")
+        self.assertEqual(dive.parse_command(
+            "stop watching")["kind"], "watch_off")
+        self.assertEqual(dive.parse_command(
+            "fast mode")["kind"], "fast_on")
+        self.assertEqual(dive.parse_command(
+            "draw circle")["kind"], "teach_circle")
+        self.assertEqual(dive.parse_command(
+            "type mode")["mode"], "type")
+        self.assertEqual(dive.parse_command(
+            "voice mode")["mode"], "voice")
+
+    def test_stop_and_correction(self):
+        self.assertTrue(dive.is_stop("stop"))
+        self.assertTrue(dive.is_stop("escape"))
+        cmd = dive.parse_command("no, click settings instead")
+        self.assertEqual(cmd["kind"], "correction")
+        self.assertEqual(cmd["task"], "click settings")
+        self.assertEqual(dive.parse_correction(
+            "actually search cats"), "search cats")
+        self.assertIsNone(dive.parse_correction("hello there"))
+
+    def test_email_draft_and_find_frame(self):
+        cmd = dive.parse_command(
+            "draft email to Ahmed about rent saying "
+            "I will pay Friday")
+        self.assertEqual(cmd["kind"], "email_draft")
+        self.assertEqual(cmd["draft"]["to"], "Ahmed")
+        draft = dive.local_email_draft(cmd["draft"])
+        self.assertIn("Subject: rent", draft)
+        self.assertIn("I will pay Friday.", draft)
+        cmd = dive.parse_command(
+            "find frame where the goal happens and pause")
+        self.assertEqual(cmd["kind"], "find_frame")
+        self.assertTrue(cmd["pause"])
+        self.assertIn("goal", cmd["what"])
+
+    def test_routines_and_shortcuts(self):
+        self.assertEqual(dive.parse_command(
+            "create routine called gym do open chrome "
+            "then search workout")["kind"], "routine_create")
+        self.assertEqual(dive.parse_command(
+            "run routine morning")["name"], "morning")
+        self.assertEqual(dive.step_to_action("press ctrl+s"),
+                         {"name": "press_keys",
+                          "keys": ["ctrl", "s"]})
+        self.assertEqual(dive.step_to_action("scroll down 9"),
+                         {"name": "scroll", "direction": "down",
+                          "amount": 9})
+        self.assertIsNone(dive.parse_keys("ctrl+banana"))
+
+    def test_partial_safe_only(self):
+        found = dive.partial_safe_step(
+            "Siri open chrome and search cats", apps=self.APPS)
+        self.assertEqual(found[0], "open chrome")
+        # Prefix of an app name never starts early.
+        self.assertIsNone(dive.partial_safe_step(
+            "open chr", apps=self.APPS))
+        # Click/type/send partials never start.
+        self.assertIsNone(dive.partial_safe_step(
+            "click send", apps=self.APPS))
+        self.assertIsNone(dive.partial_safe_step(
+            "type hello", apps=self.APPS))
+
+
+class TestDiveSafety(unittest.TestCase):
+    def test_send_delete_extra_confirm(self):
+        for label in ("Send", "Delete message", "Remove"):
+            risk, extra, _ = dive.classify_step(
+                {"name": "click_at", "x": 1, "y": 2,
+                 "label": label})
+            self.assertEqual(risk, actions.DANGEROUS)
+            self.assertTrue(extra, label)
+
+    def test_pay_password_secret_refused(self):
+        risk, _, _ = dive.classify_step(
+            {"name": "click_at", "x": 1, "y": 2,
+             "label": "password field"})
+        self.assertEqual(risk, actions.REFUSED)
+        risk, _, _ = dive.classify_step(
+            {"name": "type_text", "text": "my password is x"})
+        self.assertEqual(risk, actions.REFUSED)
+        self.assertTrue(dive.looks_secret("api_key abc"))
+        self.assertFalse(dive.looks_secret("hello Isaac"))
+
+    def test_scroll_move_classified_dangerous(self):
+        for name in ("scroll", "move_mouse"):
+            self.assertEqual(actions.classify_action(
+                {"name": name}), actions.DANGEROUS)
+            self.assertTrue(actions.needs_confirmation(
+                {"name": name}, dry_run=False))
+
+    def test_agent_action_sanitised(self):
+        action = dive.agent_action_to_action(
+            {"type": "click", "x": 500, "y": 250,
+             "label": "Save"}, (1920, 1080))
+        self.assertEqual((action["x"], action["y"]), (960, 270))
+        self.assertIsNone(dive.agent_action_to_action(
+            {"type": "type", "text": "password hunter2"},
+            (800, 600)))
+        self.assertIsNone(dive.agent_action_to_action(
+            {"type": "shell", "text": "rm"}, (800, 600)))
+        parsed = brain.parse_agent_output(
+            '{"type":"click","x":1,"y":2,"label":"Send"}')
+        self.assertEqual(parsed["label"], "Send")
+        self.assertEqual(brain.parse_agent_output(
+            '{"type":"shell"}')["type"], "ask")
+
+
+class TestDiveDiffTakeover(unittest.TestCase):
+    def test_diff_ratio_and_cells(self):
+        a = bytes([100] * (32 * 18))
+        b = bytearray(a)
+        b[0] = 255
+        self.assertEqual(dive.diff_ratio(a, a), 0.0)
+        self.assertGreater(dive.diff_ratio(a, bytes(b)), 0)
+        count, bbox = dive.changed_cells(a, bytes(b))
+        self.assertEqual(count, 1)
+        self.assertEqual(bbox[0], 0)
+        self.assertEqual(dive.diff_ratio(a, b"short"), 1.0)
+
+    def test_takeover_detector(self):
+        clock = [100.0]
+        det = dive.TakeoverDetector(
+            threshold_px=100, grace_seconds=1.0,
+            now=lambda: clock[0])
+        det.start((500, 500))
+        clock[0] += 0.5
+        self.assertFalse(det.feed((900, 900)))  # grace
+        clock[0] += 1.0
+        self.assertFalse(det.feed((520, 510)))  # small move
+        self.assertTrue(det.feed((800, 500)))   # grabbed it
+        self.assertTrue(det.feed((500, 500)))   # stays tripped
+
+    def test_agent_moved_resets_expected(self):
+        clock = [0.0]
+        det = dive.TakeoverDetector(
+            threshold_px=100, grace_seconds=0.5,
+            now=lambda: clock[0])
+        det.start((0, 0))
+        clock[0] = 5.0
+        det.agent_moved((1000, 500))
+        clock[0] = 6.0
+        self.assertFalse(det.feed((1010, 505)))
+
+
+class TestDiveRunner(unittest.TestCase):
+    def _runner(self, executed, confirms, brain_steps=None,
+                stopped=lambda: False):
+        shots = iter([
+            ("img1", (1000, 1000), bytes([10] * 576)),
+            ("img2", (1000, 1000), bytes([200] * 576)),
+            ("img3", (1000, 1000), bytes([90] * 576)),
+            ("img4", (1000, 1000), bytes([30] * 576)),
+        ])
+        steps = iter(brain_steps or [])
+        return dive.AgentRunner(
+            execute=lambda a: (executed.append(a)
+                               or (True, "ok")),
+            confirm=lambda t: confirms.append(t) or True,
+            say=lambda t: None,
+            screenshot=lambda: next(shots),
+            brain_step=lambda t, i, h: next(steps),
+            stopped=stopped, step_delay=0,
+            sleep=lambda s: None)
+
+    def test_deterministic_steps_run(self):
+        executed, confirms = [], []
+        runner = self._runner(executed, confirms)
+        steps = dive.plan_steps(
+            "open chrome then scroll down",
+            apps={"chrome": "chrome.exe"})
+        ok, msg = runner.run_steps("task", steps)
+        self.assertTrue(ok)
+        self.assertEqual([a["name"] for a in executed],
+                         ["open_app", "scroll"])
+
+    def test_send_click_asks_extra_yes(self):
+        executed, confirms = [], []
+        runner = self._runner(
+            executed, confirms,
+            brain_steps=[
+                {"type": "click", "x": 900, "y": 900,
+                 "label": "Send"},
+                {"type": "done", "reply": "Sent after Yes."}])
+        ok, _ = runner.run_vision_loop("send it")
+        self.assertTrue(ok)
+        self.assertEqual(len(confirms), 1)
+        self.assertIn("Send", confirms[0])
+
+    def test_extra_no_skips_send(self):
+        executed = []
+        runner = dive.AgentRunner(
+            execute=lambda a: (executed.append(a) or (True, "ok")),
+            confirm=lambda t: False,
+            say=lambda t: None,
+            screenshot=lambda: ("i", (100, 100),
+                                bytes([1] * 576)),
+            brain_step=lambda t, i, h: {
+                "type": "click", "x": 1, "y": 1,
+                "label": "Delete"},
+            step_delay=0, sleep=lambda s: None)
+        ok, msg = runner.run_vision_loop("delete it")
+        self.assertFalse(ok)
+        self.assertEqual(executed, [])
+        self.assertIn("Skipped", msg)
+
+    def test_stopped_runner_does_nothing(self):
+        executed, confirms = [], []
+        runner = self._runner(executed, confirms,
+                              stopped=lambda: True)
+        ok, msg = runner.run_steps(
+            "task", dive.plan_steps("open chrome",
+                                    apps={"chrome": "x"}))
+        self.assertFalse(ok)
+        self.assertEqual(executed, [])
+
+
+class TestDiveRoutinesUi(unittest.TestCase):
+    def test_routine_store_roundtrip_and_secret_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "routines.json")
+            store = dive.RoutineStore(path)
+            ok, _ = store.create("gym", "open chrome then "
+                                         "search workout")
+            self.assertTrue(ok)
+            self.assertIn("workout",
+                          dive.RoutineStore(path).get("gym"))
+            ok, _ = store.create(
+                "bad", "type my password is hunter2")
+            self.assertFalse(ok)
+            ok, _ = store.delete("morning")  # builtin stays
+            self.assertFalse(ok)
+            ok, _ = store.delete("gym")
+            self.assertTrue(ok)
+
+    def test_circle_bbox_and_updater_dive(self):
+        self.assertEqual(cat_ui.normalize_bbox(100, 80, 20, 10),
+                         (20, 10, 100, 80))
+        self.assertIsNone(cat_ui.normalize_bbox(10, 10, 20, 20))
+        self.assertTrue(updater._is_safe_name("dive.py"))
+        self.assertFalse(updater._is_safe_name("routines.json"))
+
+    def test_voice_partial_snapshots(self):
+        # _collect_phrase snapshots audio while speaking.
+        import array as _array
+        loud = _array.array("h", [8000] * 512).tobytes()
+        quiet = _array.array("h", [0] * 512).tobytes()
+        blocks = [loud] * 80 + [quiet] * 40
+        clock = [0.0]
+
+        def get_block(wait):
+            clock[0] += 0.032
+            return blocks.pop(0) if blocks else None
+
+        snaps = []
+        raw = voice._collect_phrase(
+            get_block, timeout=6, phrase_limit=12,
+            sample_rate=16000, now=lambda: clock[0],
+            on_snapshot=lambda raw, rate: snaps.append(len(raw)),
+            snapshot_interval=0.5)
+        self.assertTrue(raw)
+        self.assertTrue(snaps)
 
 
 if __name__ == "__main__":

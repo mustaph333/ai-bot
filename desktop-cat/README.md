@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v3.0.1 — Siri on your PC, your own free AI agent, like bro
+# Desktop Cat 💙 v3.1.0 — Siri on your PC, your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,57 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "Siri, ...".
 Drag it anywhere. Right-click it (or the tray icon) for the menu.
 ```
+
+## What's new in v3.1.0 — dive mode, Skydive-like ⚡
+
+Fast computer-agent mode, free Gemini version. Safety first:
+overall plan + your Yes before a task, **extra Yes before
+any Send/Delete click**, pay/password/shell refused, typing
+secrets refused. **Esc stops. Grabbing the mouse stops.**
+Saying "no, do X instead" corrects him mid-task.
+
+- **Multi-step agent:** "open chrome then search cats then
+  scroll down" / "agent: find the settings button" —
+  screenshot → Gemini step → click/type/scroll/open, with
+  screenshot-diff verify (unchanged twice = he stops honest).
+  Click/type/scroll need `pip install pyautogui`.
+- **Fast loop:** smaller screenshots + Gemini LOW thinking
+  (`FAST_MODE`, say "fast mode" / "normal speed").
+- **Start while speaking:** partial transcripts (~1s in)
+  start a SAFE first step early — opening a known app —
+  while you keep talking. Never click/type/send partial.
+- **Live screen watch:** "watch my screen" — diff-checked
+  every few seconds, Gemini only when it changed, one-line
+  heads-up, auto-off in 10 min, never repeats passwords.
+  "stop watching" ends it. Off by default.
+- **Draw circle to teach:** right-click → "Draw circle to
+  teach..." or say "draw circle", drag round the thing.
+  He identifies it; tell him what to do, or "remember this
+  as save button" and "click save button" works after.
+- **Voice/type switch:** "type mode" / "voice mode",
+  Ctrl+Alt+T / Ctrl+Alt+V, or right-click menu. Click
+  follows the mode. Ctrl+Space still types.
+- **Email draft dictation:** "draft email to Ahmed about
+  rent saying I will pay Friday" — polished draft, saved
+  to notes, copy after your Yes. He **never sends** email.
+- **Find video frame:** "find frame where the goal happens
+  and pause" — watches diff-gated frames, shouts when
+  found, Space-pause only after your upfront Yes. 5 min max.
+- **Shortcuts/routines:** "press ctrl+s", "shortcut copy",
+  "scroll down"; "create routine called gym do open chrome
+  then search workout", "run routine gym", "my routines".
+  Built-ins: morning / study / video / game.
+- **Game help:** "help me in this game" — screenshot coach:
+  next move + FPS tip. Game mode silence still wins
+  unless you ask directly.
+
+Honest limits: partials are chunked Google recognition
+(~1s lag), not true streaming; Gemini free quota applies
+to agent/watch steps (diff-gating saves most calls);
+vision clicks can miss — that's why plans, markers, extra
+Yes, Esc and mouse-takeover exist. Watch/agent screenshots
+go to Gemini only when you asked him to look.
+
 
 ## What's new in v3.0.1 — living-cat animation ✨
 
@@ -352,6 +403,15 @@ optional libraries never crash it — that feature just says so.
 | `note: buy cables` / `read my notes` | Notes in `notes.md` |
 | `copy: hello` / `what's in my clipboard` | Clipboard (read asks first) |
 | `type hello world` | Types it — only after your Yes |
+| `open chrome then search cats then scroll down` | Agent task, plan + Yes, Esc/mouse stops |
+| `agent: click the settings button` | Vision agent loop, Send/Delete ask again |
+| `watch my screen` / `stop watching` | Live watch, diff-gated, auto-off 10 min |
+| `draw circle` | Circle a thing to teach him |
+| `draft email to Ahmed saying ...` | Draft only, never sends |
+| `find frame where ... and pause` | Video-frame hunt |
+| `run routine morning` / `my routines` | Routines |
+| `type mode` / `voice mode` | Voice/type switch |
+| `no, do X instead` / `stop` / Esc | Correct / stop mid-task |
 | `start with windows` / `stop starting with windows` | Cat opens itself at login, or stops |
 | `remember that I study German at 21:00` | Learns a fact |
 | `I prefer short answers` | Learns a preference |
@@ -385,7 +445,8 @@ optional libraries never crash it — that feature just says so.
 | `voice.py` | Ears (SpeechRecognition + sounddevice, optional) + mouth (edge-tts neural voice, pyttsx3 fallback) |
 | `skills.py` + `skills/` | Bro's playbooks: loaded into the brain prompt, delivered by auto-update |
 | `startup.py` | Welcome greeting (voice answer) + start-with-Windows |
-| `tests.py` | `python tests.py` — 83 checks, no GUI/Gemini needed |
+| `dive.py` | Skydive-like agent: steps, diff, takeover, routines |
+| `tests.py` | `python tests.py` — 116 checks, no GUI/Gemini needed |
 | `config.example.py` | Copy to `config.py`, paste your key |
 | `memory.md` / `memory.json` / `notes.md` / `cat.log` | Notebook, notes, audit log |
 

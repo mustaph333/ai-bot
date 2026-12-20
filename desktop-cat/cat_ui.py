@@ -20,6 +20,9 @@
 #  mouse, happy bounce on task done, rising Zzz in sleep.
 #  ~30fps eased canvas, low CPU. The dry-run
 #  Yes/No safety popup stays - that is not a main button.
+#  v3.1 Skydive-like: Esc stops the agent task, voice/type
+#  switch, draw-a-circle teach overlay, click marker ring,
+#  partial-transcript bubble while he talks.
 # ============================================================
 
 import math
@@ -62,12 +65,23 @@ def _normalise_character(character):
     return name if name in ("bluecat", "blackhole", "cat") else "bluecat"
 
 
+def normalize_bbox(x0, y0, x1, y1, min_size=24):
+    """Drag corners -> (left, top, right, bottom) or None
+    when the circle is too small to mean anything."""
+    left, right = sorted((int(x0), int(x1)))
+    top, bottom = sorted((int(y0), int(y1)))
+    if right - left < min_size or bottom - top < min_size:
+        return None
+    return left, top, right, bottom
+
+
 class CatUI:
     """Floating cat window + speech bubble + input box."""
 
     def __init__(self, on_message, on_voice=None,
                  character="bluecat", sleeping_fn=None,
-                 menu_actions=None):
+                 menu_actions=None, on_stop=None,
+                 on_teach_circle=None):
         """
         on_message(text) is called when Isaac sends a message.
         on_voice() is called when he clicks the cat to talk.
@@ -79,6 +93,10 @@ class CatUI:
         """
         self.on_message = on_message
         self.on_voice = on_voice
+        self.on_stop = on_stop            # Esc: stop agent task
+        self.on_teach_circle = on_teach_circle
+        self.input_mode = "voice"         # voice | type switch
+        self._circle_win = None
         self.character = _normalise_character(character)
         self.sleeping_fn = sleeping_fn
         self.menu_actions = menu_actions or {}
@@ -134,6 +152,13 @@ class CatUI:
         self.canvas.bind("<B1-Motion>", self._dragging)
         self.canvas.bind("<ButtonRelease-1>", self._release)
         self.root.bind("<Control-space>", lambda e: self.open_input())
+        # Esc stops the agent task (never closes the cat).
+        self.root.bind("<Escape>", self._escape)
+        self.root.bind("<Control-Alt-s>", self._escape)
+        self.root.bind("<Control-Alt-t>",
+                       lambda e: self.set_input_mode("type"))
+        self.root.bind("<Control-Alt-v>",
+                       lambda e: self.set_input_mode("voice"))
         # Right-click: menu (no visible buttons on the cat).
         self.canvas.bind("<Button-3>", self._show_menu)
         # Head tilt follows the mouse over/near the cat.
@@ -720,14 +745,134 @@ class CatUI:
         self._drag = None
 
     def talk(self):
-        """Click-to-talk; typing only if no voice handler."""
+        """Click: talk or type, whichever mode he picked."""
         self.note_activity()
-        if self.on_voice:
+        if getattr(self, "input_mode", "voice") == "type":
+            self.open_input()
+        elif self.on_voice:
             self.set_listening(True)
             self.show_reply("Listening... talk.", seconds=15)
             self.on_voice()
         else:
             self.open_input()
+
+    def set_input_mode(self, mode):
+        """Voice/type switch (menu, Ctrl+Alt+V/T, or voice)."""
+        self.input_mode = "type" if mode == "type" else "voice"
+        if self.input_mode == "type":
+            self.open_input()
+        else:
+            self.show_reply("Voice mode. Click me and talk.",
+                            seconds=6)
+        return self.input_mode
+
+    def _escape(self, _event=None):
+        """Esc: cancel circle overlay first, else stop task."""
+        if getattr(self, "_circle_win", None):
+            try:
+                self._circle_win.destroy()
+            except Exception:
+                pass
+            self._circle_win = None
+            self.show_reply("Circle cancelled.", seconds=5)
+            return
+        if self.on_stop:
+            self.on_stop()
+
+    def show_partial(self, text):
+        """Live partial transcript bubble while he talks."""
+        if text:
+            self.root.after(0, lambda: self._show_reply(
+                f"🎙 {text}…", 8))
+
+    def show_marker(self, x, y, label=""):
+        """Ring where the agent is about to click (1.4s)."""
+        def draw():
+            win = tk.Toplevel(self.root)
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            try:
+                win.attributes("-transparentcolor", TRANSPARENT)
+                bg = TRANSPARENT
+            except tk.TclError:
+                bg = "#111111"
+            canvas = tk.Canvas(win, width=90, height=90, bg=bg,
+                               highlightthickness=0)
+            canvas.pack()
+            canvas.create_oval(8, 8, 82, 82, outline="#00e5ff",
+                               width=4)
+            canvas.create_oval(38, 38, 52, 52, outline="#00e5ff",
+                               width=3)
+            win.geometry(f"+{max(0, int(x) - 45)}+"
+                         f"{max(0, int(y) - 45)}")
+            self.root.after(1400, win.destroy)
+        self.root.after(0, draw)
+
+    def draw_circle_teach(self, callback):
+        """Fullscreen overlay: drag a circle round the thing
+        to teach. Release -> callback(bbox) in real screen
+        pixels. Esc cancels. callback(None) on cancel."""
+        self.root.after(0, lambda: self._circle_overlay(callback))
+
+    def _circle_overlay(self, callback):
+        if getattr(self, "_circle_win", None):
+            return
+        win = tk.Toplevel(self.root)
+        self._circle_win = win
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        width = win.winfo_screenwidth()
+        height = win.winfo_screenheight()
+        win.geometry(f"{width}x{height}+0+0")
+        try:
+            win.attributes("-transparentcolor", TRANSPARENT)
+            bg = TRANSPARENT
+        except tk.TclError:
+            bg = "#111111"
+        canvas = tk.Canvas(win, width=width, height=height,
+                           bg=bg, highlightthickness=0,
+                           cursor="crosshair")
+        canvas.pack()
+        canvas.create_text(
+            width // 2, 36,
+            text="Draw a circle round it - Esc cancels",
+            fill="#00e5ff", font=("Segoe UI", 16, "bold"))
+        state = {"start": None, "item": None}
+
+        def press(event):
+            state["start"] = (event.x_root, event.y_root)
+
+        def drag(event):
+            if not state["start"]:
+                return
+            if state["item"]:
+                canvas.delete(state["item"])
+            x0 = state["start"][0]
+            y0 = state["start"][1]
+            state["item"] = canvas.create_oval(
+                x0, y0, event.x_root, event.y_root,
+                outline="#00e5ff", width=4)
+
+        def release(event):
+            bbox = None
+            if state["start"]:
+                bbox = normalize_bbox(
+                    state["start"][0], state["start"][1],
+                    event.x_root, event.y_root)
+            self._circle_win = None
+            win.destroy()
+            callback(bbox)
+
+        def cancel(_event=None):
+            self._circle_win = None
+            win.destroy()
+            callback(None)
+
+        canvas.bind("<ButtonPress-1>", press)
+        canvas.bind("<B1-Motion>", drag)
+        canvas.bind("<ButtonRelease-1>", release)
+        win.bind("<Escape>", cancel)
+        win.focus_force()
 
     def _show_menu(self, event):
         """Right-click menu: the only controls, hidden till asked."""
@@ -735,6 +880,22 @@ class CatUI:
         menu.add_command(label="Talk to Siri (xs)", command=self.talk)
         menu.add_command(label="Type instead...",
                          command=self.open_input)
+        mode = getattr(self, "input_mode", "voice")
+        menu.add_command(
+            label=("Switch to voice mode" if mode == "type"
+                   else "Switch to type mode"),
+            command=lambda: self.set_input_mode(
+                "voice" if mode == "type" else "type"))
+        if self.on_teach_circle:
+            menu.add_command(label="Draw circle to teach...",
+                             command=self.on_teach_circle)
+        actions0 = self.menu_actions or {}
+        if actions0.get("watch_toggle"):
+            menu.add_command(label="Watch my screen on/off",
+                             command=actions0["watch_toggle"])
+        if self.on_stop:
+            menu.add_command(label="Stop task (Esc)",
+                             command=self.on_stop)
         menu.add_separator()
         actions = self.menu_actions or {}
         if actions.get("start_with_windows"):
@@ -866,7 +1027,8 @@ class CatUI:
                 self.on_message(text)
 
         entry.bind("<Return>", send)
-        entry.bind("<Escape>", lambda e: win.destroy())
+        entry.bind("<Escape>", lambda e: (win.destroy(),
+                                          self._escape()))
 
     # ---------- confirmation popup ----------
 
@@ -894,6 +1056,7 @@ class CatUI:
         tk.Button(row, text="No", width=12, command=no).pack(
             side="left", padx=6)
         win.protocol("WM_DELETE_WINDOW", no)
+        win.bind("<Escape>", lambda e: no())
         x = self.root.winfo_x() - 80
         y = self.root.winfo_y() + CAT_SIZE + 6
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")

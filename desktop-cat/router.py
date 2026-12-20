@@ -225,6 +225,22 @@ def parse_local(text, apps=(), folders=()):
                            "query": m.group(1).strip()},
                 "reply": "YouTube it is."}
 
+    # --- scroll / shortcuts (v3.1, dangerous gate asks) ---
+    m = re.match(r"scroll (down|up)(?: (\d+))?$", low)
+    if m:
+        return {"action": {"name": "scroll",
+                           "direction": m.group(1),
+                           "amount": int(m.group(2) or 5)},
+                "reply": "Scrolling after your Yes."}
+    m = re.match(r"(?:press|shortcut)[:\s]+(.+)$", low)
+    if m:
+        import dive as dive_module
+        keys = dive_module.SHORTCUTS.get(m.group(1).strip()) \
+            or dive_module.parse_keys(m.group(1))
+        if keys:
+            return {"action": {"name": "press_keys", "keys": keys},
+                    "reply": "Keys after your Yes."}
+
     # --- typing (dangerous: dry-run gate will ask) ---
     m = re.match(r"type[:\s]+(.+)", raw, re.I)
     if m:
