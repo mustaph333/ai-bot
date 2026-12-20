@@ -196,6 +196,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var pendingNotifAt = 0L
     private var awaitingReplyText = false
     private val notifQueue = mutableListOf<NotificationHub.Event>()
+    // Unlock message check: the WhatsApp/Instagram group xs
+    // just summarised on unlock ("3 new messages in WhatsApp
+    // from … Want to check?"), waiting yes/no. Presented
+    // hashes are remembered so the same message is never
+    // asked twice, even across unlocks (no duplicates).
+    private var pendingUnlockCheck =
+        emptyList<NotificationHub.Event>()
+    private var pendingUnlockCheckAt = 0L
+    private val unlockCheckPresented = mutableSetOf<Int>()
     private var lastNotifAnnouncedHash = 0
     private var lastNotifAnnouncedAt = 0L
     // Jarvis pack state: translate conversation mode, German
@@ -298,7 +307,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     // (cooldown in settings), then listen.
                     screenOn = true
                     wakeBackoffMs = WAKE_RESTART_MS
-                    if (maybeMorningGreeting()) {
+                    // New WhatsApp/Instagram waiting beats the
+                    // normal greeting: counts + senders first,
+                    // "want to check?", yes opens the exact
+                    // chat/reel. Morning/unlock greeting then
+                    // follows if he says no to everything.
+                    if (maybeUnlockNotifCheck()) {
+                        refreshListeningVisual()
+                    } else if (maybeMorningGreeting()) {
                         refreshListeningVisual()
                     } else if (!maybeUnlockGreeting()) {
                         resumeListeningNow(showCaption = true)
@@ -427,7 +443,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         private const val FILLER_DELAY_MS = 800L // filler at 800ms: silence feels dead
         // Notification answer window + queue freshness.
         private const val NOTIF_ANSWER_MS = 90000L
-        private const val NOTIF_QUEUE_MS = 5 * 60 * 1000L
+        // Held while locked/screen-off until unlock, so this
+        // is hours, not minutes: a message from an hour ago is
+        // still "new" to Isaac if he never saw it.
+        private const val NOTIF_QUEUE_MS = 2 * 60 * 60 * 1000L
         private const val NOTIF_SNOOZE_MS = 30 * 60 * 1000L
     }
 
@@ -1032,6 +1051,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingConfirmAction = null
             pendingConfirmLabel = ""
             clearPendingNotif()
+            pendingUnlockCheck = emptyList()
             stopSpeaking()
             setPose(R.drawable.pose_idle)
             showCaption("Stopped. Listening…", 2500)
@@ -4022,7 +4042,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun onNotificationEvent(event: NotificationHub.Event) {
         if (destroyed) return
         if (Prefs.notifSnoozeUntil(this) > System.currentTimeMillis()) return
-        val hash = "${event.packageName}|${event.sender}|${event.text}".hashCode()
+        val hash = notifHash(event)
         val now = SystemClock.elapsedRealtime()
         if (hash == lastNotifAnnouncedHash &&
             now - lastNotifAnnouncedAt < 2 * 60 * 1000L
@@ -4033,7 +4053,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
         ) return
         notifQueue.add(event)
-        while (notifQueue.size > 5) notifQueue.removeAt(0)
+        while (notifQueue.size > 10) notifQueue.removeAt(0)
         tryAnnounceQueuedNotif()
     }
 
@@ -4054,7 +4074,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         notifQueue.removeAll { nowMs - it.postedAt > NOTIF_QUEUE_MS }
         if (notifQueue.isEmpty()) return false
         if (Prefs.gameModeQuiet(this)) return false
-        if (speaking || thinking || !screenOn || inCallNow() ||
+        if (speaking || thinking || !screenOn || isLocked() ||
+            pendingUnlockCheck.isNotEmpty() || inCallNow() ||
             manualListeningPaused || pendingConfirmAction != null ||
             pendingClarifyCandidate.isNotEmpty()
         ) return false
@@ -4068,8 +4089,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         pendingNotifAt = SystemClock.elapsedRealtime()
         awaitingReplyText = false
         lastTopic = "notification"
-        lastNotifAnnouncedHash =
-            "${event.packageName}|${event.sender}|${event.text}".hashCode()
+        lastNotifAnnouncedHash = notifHash(event)
         lastNotifAnnouncedAt = SystemClock.elapsedRealtime()
         setPose(R.drawable.pose_wave)
         // Security: scam signs in the message get a warning
@@ -4114,6 +4134,276 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }, 6000)
         }
         backToIdle(12000)
+    }
+
+
+    private fun notifHash(event: NotificationHub.Event): Int =
+        "${event.packageName}|${event.sender}|${event.text}"
+            .hashCode()
+
+    private fun isLocked(): Boolean = try {
+        (getSystemService(KEYGUARD_SERVICE)
+            as? KeyguardManager)?.isKeyguardLocked == true
+    } catch (_: Exception) { false }
+
+    /**
+     * Unlock message check (Isaac 2026-12-20): on unlock, if
+     * WhatsApp messages / Instagram reels queued while the
+     * phone was locked, greet with counts + senders first —
+     * "You have new messages in WhatsApp from … Want to
+     * check?" — and listen. Yes opens the exact chat/reel,
+     * no ignores that app and asks the other one, then the
+     * normal greeting follows. WhatsApp is asked before
+     * Instagram. Each message is presented once only
+     * (presented hashes), message text is never spoken in
+     * the summary (senders only; text arrived code-masked),
+     * nights stay quiet, and the greeting cooldown does not
+     * hide genuinely new messages — dedupe is the cooldown.
+     * Returns true when the check spoke.
+     */
+    private fun maybeUnlockNotifCheck(): Boolean {
+        if (destroyed || speaking || thinking ||
+            manualListeningPaused || isLocked() ||
+            Prefs.gameModeQuiet(this) || inCallNow() ||
+            pendingConfirmAction != null ||
+            pendingUnlockCheck.isNotEmpty() ||
+            !Prefs.unlockCompanionOn(this) ||
+            !Prefs.unlockNotifCheckOn(this) ||
+            Prefs.notifSnoozeUntil(this) >
+                System.currentTimeMillis()
+        ) return false
+        val hour = LocalAbilities.hourNow()
+        if (hour >= 23 || hour < 7) return false // nights quiet
+        val nowMs = System.currentTimeMillis()
+        notifQueue.removeAll {
+            nowMs - it.postedAt > NOTIF_QUEUE_MS ||
+                notifHash(it) in unlockCheckPresented
+        }
+        val group = listOf("WhatsApp", "Instagram")
+            .firstNotNullOfOrNull { app ->
+                notifQueue.filter { it.appLabel == app }
+                    .takeIf { it.isNotEmpty() }
+            } ?: return false
+        notifQueue.removeAll(group.toSet())
+        if (unlockCheckPresented.size > 200) {
+            unlockCheckPresented.clear()
+        }
+        group.forEach {
+            unlockCheckPresented.add(notifHash(it))
+        }
+        pendingUnlockCheck = group
+        pendingUnlockCheckAt = SystemClock.elapsedRealtime()
+        Companion.markUnlockGreeted(this)
+        lastTopic = "notification"
+        val app = group.first().appLabel
+        val senders = group.map { it.sender }.distinct()
+        val from = when {
+            senders.size == 1 -> senders[0]
+            senders.size == 2 ->
+                "${senders[0]} and ${senders[1]}"
+            else -> senders.take(3).joinToString(", ") +
+                if (senders.size > 3) " and others" else ""
+        }
+        val reels = group.count { it.isReel }
+        val msgs = group.size - reels
+        val what = when {
+            app == "Instagram" && msgs == 0 ->
+                if (reels == 1) "a new reel in Instagram"
+                else "$reels new reels in Instagram"
+            app == "Instagram" && reels > 0 ->
+                "$msgs new ${if (msgs == 1) "message" else "messages"}" +
+                    " and $reels new " +
+                    "${if (reels == 1) "reel" else "reels"} " +
+                    "in Instagram"
+            group.size == 1 -> "a new message in $app"
+            else -> "${group.size} new messages in $app"
+        }
+        val otherWaiting = notifQueue.any {
+            it.appLabel == "WhatsApp" ||
+                it.appLabel == "Instagram"
+        }
+        val scamWarn = if (Prefs.companionSecurity(this) &&
+            group.any {
+                Companion.scamCheck(it.text)
+                    .startsWith("Warning")
+            }
+        ) {
+            " Warning, Isaac — one looks like a scam. " +
+                "Do not tap links or send codes."
+        } else ""
+        val line = "Welcome back, Isaac. You have $what " +
+            "from $from. Want to check?" +
+            (if (otherWaiting) {
+                " The other app has something new too."
+            } else "") + scamWarn
+        val caption = "📩 $app · ${group.size} new · $from\n" +
+            "Want to check? Yes / no"
+        setPose(R.drawable.pose_wave)
+        if (Prefs.notifVoiceOn(this)) {
+            companionListenAfterSpeech = true
+            say(line)
+            showCaption(caption, 12000)
+        } else {
+            showCaption(caption, 12000)
+            refreshListeningVisual()
+            scheduleWake(WAKE_RESTART_MS)
+            if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+                handler.postDelayed({
+                    if (pendingUnlockCheck.isNotEmpty() &&
+                        !destroyed
+                    ) startCommandListen()
+                }, 1500)
+            }
+        }
+        backToIdle(12000)
+        return true
+    }
+
+    private fun pendingUnlockCheckFresh(): Boolean {
+        if (pendingUnlockCheck.isEmpty()) return false
+        if (SystemClock.elapsedRealtime() -
+            pendingUnlockCheckAt > NOTIF_ANSWER_MS
+        ) {
+            // No answer: presented once, never re-asked.
+            pendingUnlockCheck = emptyList()
+            return false
+        }
+        return true
+    }
+
+    /** After no-to-everything: morning briefing if due,
+     *  else the normal short phone greeting + listen. */
+    private fun finishUnlockCheck() {
+        if (maybeMorningGreeting()) {
+            refreshListeningVisual()
+            return
+        }
+        val line = "Okay, Isaac. Instagram, WhatsApp, " +
+            "or what do you want to do?"
+        pendingCompanionOffer = Companion.Offer.NONE
+        pendingCompanionScroll = false
+        pendingCompanionKind = "greeting"
+        pendingCompanionAt = SystemClock.elapsedRealtime()
+        setPose(R.drawable.pose_wave)
+        if (Prefs.notifVoiceOn(this)) {
+            companionListenAfterSpeech = true
+            say(line)
+        } else {
+            scheduleWake(WAKE_RESTART_MS)
+            if (listenMode() == Prefs.ListenMode.TAP_ONLY) {
+                handler.postDelayed({
+                    if (!destroyed) startCommandListen()
+                }, 1200)
+            }
+        }
+        showCaption(line, 10000)
+        backToIdle(10000)
+    }
+
+    /**
+     * Isaac's answer to the unlock "want to check?". Yes
+     * opens the exact latest chat/reel (content intent,
+     * app-open fallback); no ignores that app and asks the
+     * other one, then the normal greeting; naming the other
+     * app switches to it; "reply …" reuses the normal
+     * notification reply flow (spoken-yes confirm). Any
+     * other phrase clears the check and routes normally —
+     * his real command always wins.
+     */
+    private fun handleUnlockCheckAnswer(
+        rawHeard: String
+    ): Boolean {
+        if (!pendingUnlockCheckFresh()) return false
+        val group = pendingUnlockCheck
+        val latest = group.maxByOrNull { it.postedAt }
+            ?: return false
+        val app = latest.appLabel
+        val (_, stripped) = splitWake(rawHeard)
+        val text = Comprehension.normalize(this, stripped)
+        if (text.isBlank()) return false
+        lastHeardText = rawHeard.trim()
+        lastHeardAt = SystemClock.elapsedRealtime()
+        fun clear() { pendingUnlockCheck = emptyList() }
+        when {
+            text in setOf(
+                "yes", "yeah", "yep", "ok", "okay", "check",
+                "yes check", "open", "open it", "show me",
+                "read it", "please", "open chat",
+                "open ${app.lowercase(Locale.US)}"
+            ) -> {
+                clear()
+                markAppOpened()
+                val opened = NotificationHub.open(latest) ||
+                    AppCommands.openApp(this, app) != null
+                setPose(R.drawable.pose_happy)
+                say(
+                    if (opened) "Opening $app, Isaac."
+                    else "I could not open $app, Isaac.")
+                showCaption(
+                    "Heard: “$rawHeard” → opening $app " +
+                        "(${latest.sender}).", 6000)
+                scheduleWake(WAKE_RESTART_MS)
+                return true
+            }
+            text in setOf(
+                "no", "nope", "ignore", "ignore it",
+                "ignore that", "later", "not now",
+                "leave it", "dismiss", "nothing"
+            ) -> {
+                clear()
+                showCaption(
+                    "Heard: “$rawHeard” → ignored $app.", 4000)
+                // Other app waiting? Ask it now; else the
+                // normal Instagram/WhatsApp greeting.
+                if (!maybeUnlockNotifCheck()) {
+                    finishUnlockCheck()
+                }
+                return true
+            }
+            text in setOf(
+                "snooze", "snooze it",
+                "snooze notifications", "quiet"
+            ) -> {
+                clear()
+                notifQueue.clear()
+                Prefs.setNotifSnoozeUntil(
+                    this,
+                    System.currentTimeMillis() +
+                        NOTIF_SNOOZE_MS)
+                setPose(R.drawable.pose_sleep)
+                say("Notifications snoozed for " +
+                    "30 minutes, Isaac.")
+                scheduleWake(WAKE_RESTART_MS)
+                return true
+            }
+            // Naming the other app = check that one instead.
+            (text in setOf("instagram", "insta") &&
+                app == "WhatsApp") ||
+                (text in setOf("whatsapp", "whats app") &&
+                    app == "Instagram") -> {
+                clear()
+                if (!maybeUnlockNotifCheck()) {
+                    finishUnlockCheck()
+                }
+                return true
+            }
+            text == "reply" || text == "reply to it" ||
+                text.startsWith("reply ") ||
+                text.startsWith("say ") ||
+                text.startsWith("tell him ") ||
+                text.startsWith("tell her ") -> {
+                clear()
+                pendingNotif = latest
+                pendingNotifAt =
+                    SystemClock.elapsedRealtime()
+                awaitingReplyText = false
+                return handleNotificationAnswer(rawHeard)
+            }
+            else -> {
+                clear()
+                return false // real command routes normally
+            }
+        }
     }
 
     private fun clearPendingNotif() {
@@ -5868,6 +6158,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         backToIdle(5000)
                         return true
                     }
+                    // Bare app name answers the phone
+                    // greeting ("Instagram, WhatsApp, or…?").
+                    "instagram", "insta" -> {
+                        clear()
+                        handleUserText("open instagram")
+                        return true
+                    }
+                    "whatsapp", "whats app" -> {
+                        clear()
+                        handleUserText("open whatsapp")
+                        return true
+                    }
                     else -> { clear(); return false }
                 }
             }
@@ -7618,6 +7920,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingConfirmAction = null
             pendingConfirmLabel = ""
             clearPendingNotif()
+            pendingUnlockCheck = emptyList()
             stopSpeaking()
             thinking = false
             listeningForCommand = false
@@ -7632,6 +7935,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingClarifyCandidate.isEmpty() &&
             pendingConfirmAction == null &&
             pendingNotifFresh() == null &&
+            pendingUnlockCheck.isEmpty() &&
             pendingCompanionKind.isEmpty()
         ) {
             scheduleWake(WAKE_RESTART_MS); return
@@ -7645,6 +7949,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val awaitingAnswer = pendingConfirmAction != null ||
             pendingClarifyCandidate.isNotEmpty() ||
             pendingNotifFresh() != null ||
+            pendingUnlockCheck.isNotEmpty() ||
             pendingCompanionKind.isNotEmpty()
         if (heard.isNotEmpty() && !listeningForCommand &&
             isOwnEcho(heard) && !(awaitingAnswer && !speaking)
@@ -7669,6 +7974,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingConfirmAction == null &&
             pendingClarifyCandidate.isEmpty() &&
             pendingNotifFresh() == null &&
+            pendingUnlockCheck.isEmpty() &&
             pendingCompanionKind.isEmpty() &&
             heard.split(" ").size < 3
         ) {
@@ -7757,6 +8063,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 else -> pendingClarifyCandidate = "" // new phrase wins
             }
+        }
+
+        // Unlock message check answer: bare "yes" / "no" to
+        // "want to check?" — before wake-strip/stray filters.
+        if (pendingUnlockCheckFresh() &&
+            handleUnlockCheckAnswer(heard)
+        ) {
+            listeningForCommand = false
+            scheduleWake(WAKE_RESTART_MS)
+            return
         }
 
         // Notification answer: "reply …" / "open" / "ignore" /

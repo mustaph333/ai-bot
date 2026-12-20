@@ -331,10 +331,11 @@ object NotificationHub {
         } else {
             synchronized(queue) {
                 queue.removeAll {
-                    System.currentTimeMillis() - it.postedAt > 10 * 60 * 1000L
+                    System.currentTimeMillis() - it.postedAt >
+                        2 * 60 * 60 * 1000L
                 }
                 queue.add(event)
-                while (queue.size > 5) queue.removeAt(0)
+                while (queue.size > 10) queue.removeAt(0)
             }
         }
     }
@@ -342,7 +343,8 @@ object NotificationHub {
     /** Events that arrived while the cat was off (fresh only). */
     fun drain(): List<Event> = synchronized(queue) {
         val fresh = queue.filter {
-            System.currentTimeMillis() - it.postedAt <= 10 * 60 * 1000L
+            System.currentTimeMillis() - it.postedAt <=
+                2 * 60 * 60 * 1000L
         }
         queue.clear()
         fresh

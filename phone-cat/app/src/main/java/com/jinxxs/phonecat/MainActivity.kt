@@ -817,7 +817,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "Companion — unlock talk, scroll guard, plan",
             16f, Color.WHITE))
         root.addView(label(
-            "When you unlock the phone, xs greets you, " +
+            "When you unlock the phone, xs first tells " +
+            "you new WhatsApp messages / Instagram reels " +
+            "waiting (counts + senders, want to check?), " +
+            "then greets you, " +
             "adds one useful thing (reminder, usual app, " +
             "battery, scroll total, German), asks what " +
             "you want to do and listens. Cooldown below " +
@@ -862,6 +865,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "Talk when I unlock the phone",
             Prefs.unlockCompanionOn(this)) {
             Prefs.setUnlockCompanionOn(this, it)
+        }
+        companionCheck(
+            "On unlock, tell new WhatsApp/Instagram " +
+                "first (want to check?)",
+            Prefs.unlockNotifCheckOn(this)) {
+            Prefs.setUnlockNotifCheckOn(this, it)
         }
         val freqGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL

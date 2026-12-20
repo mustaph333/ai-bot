@@ -15,19 +15,35 @@ twitches, a wagging tail, mouth opening with his voice,
 head tilt following your touch, a happy bounce when a task
 finishes, and rising Zzz while asleep.
 
-## Companion (2026-12-20, version 2026.12.20.2)
+## Companion (2026-12-20, version 2026.12.20.3)
 
 Settings → **Companion** — every part has its own switch.
 
 - **Unlock talk:** unlock the phone and xs greets you (varied,
   mood-toned), adds one useful thing he knows — today's
   reminder, your usual app now, low battery, heavy scroll
-  day, anime drop, German, focus offer — asks "what do you
-  want to do?" and listens. Answer with any command, "yes"
-  for the offer, or "nothing". Cooldown: every unlock /
-  30 min (default) / 2 hours / morning only. Nights quiet.
-  Morning first unlock keeps the briefing and asks your
-  **3 goals** if none are set.
+  day, anime drop, German, focus offer — asks "Instagram,
+  WhatsApp, or what do you want to do?" and listens. Answer
+  with any command, "yes" for the offer, or "nothing".
+  Cooldown: every unlock / 30 min (default) / 2 hours /
+  morning only. Nights quiet. Morning first unlock keeps
+  the briefing and asks your **3 goals** if none are set.
+- **Unlock message check:** if WhatsApp messages or Instagram
+  reels queued while the phone was locked, unlock greets
+  with those first — counts + senders only, never message
+  text (codes stay masked) — "You have 3 new messages in
+  WhatsApp from … Want to check?" Say **yes** and he opens
+  the exact chat/reel; **no** ignores that app and asks the
+  other one, then the normal Instagram/WhatsApp greeting
+  follows. Naming the other app switches to it; "reply …"
+  uses the usual spoken-yes reply confirm. Each message is
+  asked once only (no duplicates across unlocks), held up
+  to 2 hours while locked, nothing is read aloud on the
+  lock screen, nights stay quiet, and genuinely new
+  messages are not hidden by the greeting cooldown (the
+  check itself resets it). Switch: settings → Companion →
+  "On unlock, tell new WhatsApp/Instagram first". Needs
+  **xs messages** notification access (4c).
 - **Scroll guard:** continuous Instagram/TikTok/YouTube
   (plus Facebook/X/Snapchat/Reddit) check-ins at **15 / 30 /
   45 minutes** (10 / 20 / 30 during focus), escalating but

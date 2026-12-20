@@ -615,6 +615,13 @@ object Prefs {
     fun setUnlockCompanionOn(ctx: Context, on: Boolean) =
         prefs(ctx).edit()
             .putBoolean("unlock_companion_on", on).apply()
+    /** On unlock, summarise queued WhatsApp/Instagram first
+     *  ("want to check?") before the normal greeting. */
+    fun unlockNotifCheckOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("unlock_notif_check_on", true)
+    fun setUnlockNotifCheckOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("unlock_notif_check_on", on).apply()
     /** Greeting cooldown minutes: 0 = every unlock, 30 / 120,
      *  -1 = morning briefing only. Default 30. */
     fun unlockGreetFreqMin(ctx: Context): Int =

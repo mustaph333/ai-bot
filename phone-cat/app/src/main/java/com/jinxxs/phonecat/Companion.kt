@@ -170,6 +170,14 @@ object Companion {
     fun lastUnlockGreetAt(ctx: Context): Long =
         prefs(ctx).getLong("last_unlock_greet_at", 0L)
 
+    /** Unlock message check counts as the unlock greeting
+     *  for cooldown, so he is not greeted twice in a row. */
+    fun markUnlockGreeted(ctx: Context) {
+        prefs(ctx).edit()
+            .putLong("last_unlock_greet_at",
+                System.currentTimeMillis()).apply()
+    }
+
     /**
      * Should the unlock greeting speak now? Cooldown from
      * settings; night (23:00–06:59) stays quiet so a 3am unlock
@@ -234,10 +242,14 @@ object Companion {
             }
         }
         val (suggestion, offer) = suggestion(ctx, hour)
+        // Phone greeting: Instagram/WhatsApp (ARC Raiders is
+        // PC-only and never offered here).
         val ask = when (n % 3) {
-            0 -> "What do you want to do?"
-            1 -> "What are we doing, Isaac?"
-            else -> "Tell me what you need."
+            0 -> "Instagram, WhatsApp, or what do you " +
+                "want to do?"
+            1 -> "WhatsApp, Instagram, or something else?"
+            else -> "Instagram, WhatsApp, or tell me " +
+                "what you need."
         }
         val line = listOf(opener, suggestion, ask)
             .filter { it.isNotBlank() }.joinToString(" ")
