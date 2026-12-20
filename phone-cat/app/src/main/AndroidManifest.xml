@@ -42,6 +42,9 @@
          does: Isaac grants it in settings, and without it
          sentry still alarms/notifies, just no photo. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Companion health: step counter. Isaac grants it in
+         settings; without it steps stay 0 and xs says so. -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-feature android:name="android.hardware.camera"
         android:required="false" />
 

@@ -48,6 +48,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var sentryArmBox: CheckBox? = null
     private var usageStatus: TextView? = null
     private var offlineStatus: TextView? = null
+    private var companionStatus: TextView? = null
     private var voiceStatus: TextView? = null
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
@@ -813,6 +814,183 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
 
         root.addView(label(
+            "Companion — unlock talk, scroll guard, plan",
+            16f, Color.WHITE))
+        root.addView(label(
+            "When you unlock the phone, xs greets you, " +
+            "adds one useful thing (reminder, usual app, " +
+            "battery, scroll total, German), asks what " +
+            "you want to do and listens. Cooldown below " +
+            "stops him talking on every unlock; nights " +
+            "stay quiet. Scroll guard checks in kindly at " +
+            "15 / 30 / 45 minutes straight on Instagram, " +
+            "TikTok or YouTube (10 / 20 / 30 in focus) " +
+            "and offers break, German, video idea or " +
+            "snooze. Daily plan: 3 goals in the morning, " +
+            "evening check, night recap with tomorrow's " +
+            "first step. Learn-before-scroll gives a " +
+            "German or Django bite when a scroll app " +
+            "opens; money guard warns on shopping apps " +
+            "with your weekly spend. Reel coach saves " +
+            "ideas and writes hooks/captions; shop " +
+            "helper compares prices; family reminds " +
+            "birthdays and calls; health counts steps " +
+            "and sleep; security warns on scam links " +
+            "and checks permissions. All local, " +
+            "nothing leaves the phone.",
+            13f, Color.rgb(190, 215, 255)
+        ))
+        val companionStatusView = label(
+            "", 13f, Color.rgb(190, 215, 255))
+        companionStatus = companionStatusView
+        root.addView(companionStatusView)
+        fun companionCheck(
+            text: String, checked: Boolean,
+            save: (Boolean) -> Unit
+        ) {
+            root.addView(CheckBox(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = checked
+                setOnCheckedChangeListener { _, on ->
+                    save(on)
+                    refreshCompanionStatus()
+                }
+            })
+        }
+        companionCheck(
+            "Talk when I unlock the phone",
+            Prefs.unlockCompanionOn(this)) {
+            Prefs.setUnlockCompanionOn(this, it)
+        }
+        val freqGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        val freqOptions = listOf(
+            0 to "Greet every unlock",
+            30 to "Greet at most every 30 minutes (default)",
+            120 to "Greet at most every 2 hours",
+            -1 to "Morning briefing only, no unlock talk"
+        )
+        for ((minutes, text) in freqOptions) {
+            freqGroup.addView(RadioButton(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked =
+                    Prefs.unlockGreetFreqMin(this@MainActivity) ==
+                        minutes
+                setOnClickListener {
+                    Prefs.setUnlockGreetFreqMin(
+                        this@MainActivity, minutes)
+                    refreshCompanionStatus()
+                }
+            })
+        }
+        root.addView(freqGroup)
+        companionCheck(
+            "Proactive suggestion in the greeting " +
+                "(reminder / usual app / battery / German)",
+            Prefs.companionSuggestions(this)) {
+            Prefs.setCompanionSuggestions(this, it)
+        }
+        companionCheck(
+            "Scroll guard — 15/30/45 min kind check-ins",
+            Prefs.scrollGuardOn(this)) {
+            Prefs.setScrollGuardOn(this, it)
+        }
+        companionCheck(
+            "Speak scroll nudges (off = caption only)",
+            Prefs.scrollGuardVoice(this)) {
+            Prefs.setScrollGuardVoice(this, it)
+        }
+        companionCheck(
+            "Evening scroll report on heavy days",
+            Prefs.scrollDailyReport(this)) {
+            Prefs.setScrollDailyReport(this, it)
+        }
+        companionCheck(
+            "Daily plan — 3 goals, evening check",
+            Prefs.companionDailyPlan(this)) {
+            Prefs.setCompanionDailyPlan(this, it)
+        }
+        companionCheck(
+            "Mood tone — greetings match my mood",
+            Prefs.companionMoodTone(this)) {
+            Prefs.setCompanionMoodTone(this, it)
+        }
+        companionCheck(
+            "Learn-before-scroll — German/Django bite",
+            Prefs.companionLearnBeforeScroll(this)) {
+            Prefs.setCompanionLearnBeforeScroll(this, it)
+        }
+        companionCheck(
+            "Money guard — shopping app spend warning",
+            Prefs.companionMoneyGuard(this)) {
+            Prefs.setCompanionMoneyGuard(this, it)
+        }
+        companionCheck(
+            "Prayer heads-up 10 minutes before",
+            Prefs.companionPrayerNudge(this)) {
+            Prefs.setCompanionPrayerNudge(this, it)
+        }
+        companionCheck(
+            "Water + posture nudges (daytime)",
+            Prefs.companionBodyNudges(this)) {
+            Prefs.setCompanionBodyNudges(this, it)
+        }
+        companionCheck(
+            "Night recap + tomorrow first step",
+            Prefs.companionNightRecap(this)) {
+            Prefs.setCompanionNightRecap(this, it)
+        }
+        companionCheck(
+            "Reel coach — save ideas, hooks, captions",
+            Prefs.companionReelCoach(this)) {
+            Prefs.setCompanionReelCoach(this, it)
+        }
+        companionCheck(
+            "Shop helper — price compare, should I buy",
+            Prefs.companionShopHelper(this)) {
+            Prefs.setCompanionShopHelper(this, it)
+        }
+        companionCheck(
+            "Family — birthday + call reminders",
+            Prefs.companionFamily(this)) {
+            Prefs.setCompanionFamily(this, it)
+        }
+        companionCheck(
+            "Health — steps, sleep log, workout coach",
+            Prefs.companionHealth(this)) {
+            Prefs.setCompanionHealth(this, it)
+        }
+        companionCheck(
+            "Security — scam link + permission alerts",
+            Prefs.companionSecurity(this)) {
+            Prefs.setCompanionSecurity(this, it)
+        }
+        root.addView(button(
+            "Allow activity permission (step counting)") {
+            if (Build.VERSION.SDK_INT >= 29) {
+                requestPermissions(
+                    arrayOf(Manifest.permission
+                        .ACTIVITY_RECOGNITION), 77)
+            } else {
+                toast("Steps work without permission " +
+                    "on this Android version.")
+            }
+        })
+        root.addView(label(
+            "Voice: \"scroll report\", \"my goals are …\", " +
+            "\"daily plan\", \"evening check\", \"night " +
+            "recap\", \"save reel idea …\", \"reel coach\", " +
+            "\"compare prices for …\", \"family today\", " +
+            "\"health status\", \"i slept 7 hours\", " +
+            "\"scam check …\", \"security status\", " +
+            "\"snooze scroll\".",
+            13f, Color.rgb(190, 215, 255)
+        ))
+
+        root.addView(label(
             "Offline-first — internet only for research",
             16f, Color.WHITE))
         root.addView(label(
@@ -851,6 +1029,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 setOnCheckedChangeListener { _, on ->
                     save(on)
                     refreshOfflineStatus()
+        refreshCompanionStatus()
                 }
             })
         }
@@ -1755,6 +1934,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun refreshUsageStatus() {
         val view = usageStatus ?: return
         view.text = UsagePatterns.statusLine(this)
+    }
+
+    private fun refreshCompanionStatus() {
+        val view = companionStatus ?: return
+        view.text = Companion.statusLine(this) + "\n" +
+            Companion.planLine(this)
     }
 
     private fun refreshOfflineStatus() {

@@ -48,6 +48,10 @@ import android.view.WindowManager
 import android.widget.TextView
 import java.io.File
 import java.text.SimpleDateFormat
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -184,7 +188,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var pendingSmartClarify = ""
     private var pendingSmartClarifyAt = 0L
     // Notification awareness: the message xs just announced and
-    // is waiting on ("Reply, open, or ignore?"), plus a small
+    // is waiting on ("Reply, open, or ignore?" + scamWarn), plus a small
     // queue held while speaking / on a call / screen off.
     // Notification text is local only — never sent to Gemini,
     // never learned into memory; codes arrive already masked.
@@ -237,6 +241,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var multiTotal = 0
     private var multiIndex = 0
     private var multiGen = 0
+    // Unlock companion + scroll guard: after the greeting /
+    // nudge question xs listens for the answer. A yes runs the
+    // offered action; break/german/video/snooze answer a scroll
+    // nudge; any other phrase clears the offer and routes
+    // normally (his real command always wins). 90s expiry.
+    private var pendingCompanionOffer = Companion.Offer.NONE
+    private var pendingCompanionScroll = false
+    // "", "goals", "evening", "scroll", "offer"
+    private var pendingCompanionKind = ""
+    private var stepListener: SensorEventListener? = null
+    private var pendingCompanionAt = 0L
+    private var companionListenAfterSpeech = false
+    private var lastCompanionCheckAt = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -275,10 +292,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                 5000)
                         }, 6000)
                     }
-                    // First unlock of the morning: weather + reminders.
+                    // First unlock of the morning: weather +
+                    // reminders + "what do you want to do?".
+                    // Later unlocks: unlock companion greeting
+                    // (cooldown in settings), then listen.
                     screenOn = true
                     wakeBackoffMs = WAKE_RESTART_MS
-                    if (!maybeMorningGreeting()) {
+                    if (maybeMorningGreeting()) {
+                        refreshListeningVisual()
+                    } else if (!maybeUnlockGreeting()) {
                         resumeListeningNow(showCaption = true)
                     } else {
                         refreshListeningVisual()
@@ -472,6 +494,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         LocalAbilities.init(this)
         registerNetworkCallback()
         syncSentry() // re-arm motion guard if it was on
+        registerStepCounter()
         resumeListeningNow()
         if (listenMode() != Prefs.ListenMode.TAP_ONLY) {
             // Visible proof listening is armed after (re)start/update.
@@ -870,7 +893,29 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     }
                     headline?.let { parts.add("Top headline: $it") }
                 }
+                if (Prefs.companionDailyPlan(this) &&
+                    Companion.todayGoals(this).isEmpty()
+                ) {
+                    parts.add("What are your 3 goals today? " +
+                        "Name them and I keep the plan.")
+                    pendingCompanionKind = "goals"
+                } else {
+                    if (Prefs.companionDailyPlan(this)) {
+                        parts.add(Companion.planLine(this))
+                    }
+                    parts.add(
+                        "What do you want to do first, Isaac?")
+                }
+                if (Prefs.companionFamily(this)) {
+                    Companion.familyUpcoming(this)
+                        .firstOrNull()?.let {
+                            parts.add("Family: $it.")
+                        }
+                }
                 setPose(R.drawable.pose_wave)
+                companionListenAfterSpeech = true
+                pendingCompanionAt =
+                    SystemClock.elapsedRealtime()
                 say(parts.joinToString(" "))
                 backToIdle(10000)
             }
@@ -993,6 +1038,22 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             refreshListeningVisual()
             scheduleWake(WAKE_RESTART_MS)
             return
+        }
+
+        // ---- companion answer (greeting/scroll/evening) ----
+        if (pendingCompanionKind.isNotBlank() &&
+            SystemClock.elapsedRealtime() - pendingCompanionAt <
+            90_000 && companionAnswer(lower, text)
+        ) {
+            return
+        }
+        if (pendingCompanionKind.isNotBlank() &&
+            SystemClock.elapsedRealtime() - pendingCompanionAt >=
+            90_000
+        ) {
+            pendingCompanionKind = ""
+            pendingCompanionScroll = false
+            pendingCompanionOffer = Companion.Offer.NONE
         }
 
         // ---- recognizer language + accent learning ----
@@ -1326,6 +1387,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Offline.parse(lower)?.let { command ->
             lastCommandText = text
             handleOffline(command)
+            return
+        }
+
+        // ---- companion: unlock/scroll/plan/reel/shop/
+        // family/health/security voice commands ----
+        Companion.parse(lower)?.let { command ->
+            lastCommandText = text
+            handleCompanion(command)
             return
         }
 
@@ -4003,6 +4072,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "${event.packageName}|${event.sender}|${event.text}".hashCode()
         lastNotifAnnouncedAt = SystemClock.elapsedRealtime()
         setPose(R.drawable.pose_wave)
+        // Security: scam signs in the message get a warning
+        // before he taps anything. Local heuristic only.
+        val scamWarn = if (Prefs.companionSecurity(this) &&
+            Companion.scamCheck(event.text)
+                .startsWith("Warning")
+        ) {
+            " Warning, Isaac — this looks like a scam. " +
+                "Do not tap links or send codes."
+        } else ""
         val spokenText = event.text.take(180)
         val question = when {
             event.isReel ->
@@ -4015,7 +4093,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             else ->
                 "New ${event.appLabel} from ${event.sender}: " +
                     "$spokenText. What do you want to do, Isaac? " +
-                    "Open, or ignore?"
+                    "Open, or ignore?" + scamWarn
         }
         val caption = "📩 ${event.appLabel} · ${event.sender}: " +
             "${event.text}\nReply / open / ignore?"
@@ -5599,6 +5677,617 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ---------- unlock companion + scroll guard ----------
+
+    private fun pendingCompanionFresh(): Boolean =
+        pendingCompanionKind.isNotBlank() &&
+            SystemClock.elapsedRealtime() - pendingCompanionAt <
+            90_000
+
+    /** Unlock greeting: varied, one suggestion, asks, listens. */
+    private fun maybeUnlockGreeting(): Boolean {
+        if (destroyed || speaking || thinking ||
+            manualListeningPaused ||
+            Prefs.gameModeQuiet(this) ||
+            pendingConfirmAction != null ||
+            pendingNotifFresh() != null
+        ) return false
+        if (!Companion.unlockDue(
+                this, System.currentTimeMillis())) return false
+        val greeting = Companion.greeting(this)
+        pendingCompanionOffer = greeting.offer
+        pendingCompanionScroll = false
+        pendingCompanionKind =
+            if (greeting.offer != Companion.Offer.NONE)
+                "offer" else "greeting"
+        pendingCompanionAt = SystemClock.elapsedRealtime()
+        companionListenAfterSpeech = true
+        setPose(R.drawable.pose_wave)
+        say(greeting.line)
+        showCaption(greeting.line, 12000)
+        recordHistory("unlock", greeting.line)
+        backToIdle(12000)
+        return true
+    }
+
+    private fun runCompanionOffer(offer: Companion.Offer) {
+        when (offer) {
+            Companion.Offer.USUAL_APP ->
+                UsagePatterns.predict(this)?.let {
+                    openPredicted(it)
+                } ?: say("No usual app learned yet, Isaac.")
+            Companion.Offer.BRIEFING -> speakBriefing()
+            Companion.Offer.GERMAN ->
+                handleUserText("german drill")
+            Companion.Offer.FOCUS ->
+                handleUserText("focus 25 minutes")
+            Companion.Offer.SCROLL_REPORT ->
+                answerLocal(Companion.reportLine(this), "scroll")
+            Companion.Offer.NONE -> {}
+        }
+    }
+
+    /**
+     * Answer to a companion question. Returns true when the
+     * phrase was consumed; false lets his real command route
+     * normally (offer cleared).
+     */
+    private fun companionAnswer(
+        lower: String, text: String
+    ): Boolean {
+        val kind = pendingCompanionKind
+        fun clear() {
+            pendingCompanionKind = ""
+            pendingCompanionScroll = false
+            pendingCompanionOffer = Companion.Offer.NONE
+        }
+        when (kind) {
+            "goals" -> {
+                if (lower in setOf("later", "skip", "no",
+                        "nothing", "not now")) {
+                    clear()
+                    say("No plan today then, Isaac. " +
+                        "Say my goals are, anytime.")
+                    backToIdle(6000)
+                    return true
+                }
+                if (Jarvis2.parse(lower) != null ||
+                    Jarvis.parse(lower) != null ||
+                    AppCommands.parseOpenCommand(lower) != null
+                ) {
+                    clear(); return false
+                }
+                val goals = text
+                    .split(Regex("\\s+(?:and|then)\\s+"))
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }.take(3)
+                if (goals.isEmpty()) { clear(); return false }
+                clear()
+                Companion.setGoals(this, goals)
+                setPose(R.drawable.pose_happy)
+                say("Plan saved, my bro Isaac: " +
+                    goals.mapIndexed { i, g ->
+                        "${i + 1} $g"
+                    }.joinToString(", ") +
+                    ". I check with you tonight.")
+                showCaption(Companion.planLine(this), 10000)
+                backToIdle(9000)
+                return true
+            }
+            "evening" -> {
+                clear()
+                val moodWords = listOf("tired", "happy",
+                    "good", "bad", "stressed", "sad", "fine",
+                    "great", "sick", "angry", "motivated")
+                moodWords.firstOrNull { it in lower }?.let {
+                    Jarvis2.moodAdd(this, it)
+                }
+                val reply = when {
+                    "all" in lower ->
+                        Companion.markGoalDone(this, 0)
+                    "none" in lower || "nothing" in lower ->
+                        "No goals finished today, Isaac. " +
+                            "Tomorrow we take the first one " +
+                            "early, small step."
+                    else -> {
+                        val nums = Regex("[123]")
+                            .findAll(lower)
+                            .map { it.value.toInt() }
+                            .distinct().toList()
+                        if (nums.isEmpty()) {
+                            "Okay Isaac. Say goal one done, " +
+                                "anytime you finish one."
+                        } else {
+                            nums.forEach {
+                                Companion.markGoalDone(this, it)
+                            }
+                            Companion.planLine(this)
+                        }
+                    }
+                }
+                setPose(R.drawable.pose_happy)
+                say(reply + " Rest well tonight.")
+                backToIdle(9000)
+                return true
+            }
+            "scroll" -> {
+                when {
+                    lower in setOf("break", "take a break",
+                        "focus", "focus session") -> {
+                        clear()
+                        Companion.snooze(this, 60)
+                        handleUserText("focus 25 minutes")
+                        return true
+                    }
+                    lower.contains("german") -> {
+                        clear()
+                        Companion.snooze(this, 60)
+                        handleUserText("german drill")
+                        return true
+                    }
+                    lower.contains("video") -> {
+                        clear()
+                        Companion.snooze(this, 60)
+                        handleUserText("video idea")
+                        return true
+                    }
+                    lower in setOf("snooze", "later",
+                        "keep scrolling", "continue", "no",
+                        "leave me", "not now") -> {
+                        clear()
+                        Companion.snooze(this, 30)
+                        say("Okay Isaac, snoozed 30 minutes. " +
+                            "I am here when you need me.")
+                        backToIdle(6000)
+                        return true
+                    }
+                    else -> { clear(); return false }
+                }
+            }
+            else -> { // offer / greeting
+                when (lower) {
+                    "yes", "yeah", "yep", "ok", "okay",
+                    "do it", "sure" -> {
+                        val offer = pendingCompanionOffer
+                        clear()
+                        if (offer != Companion.Offer.NONE) {
+                            runCompanionOffer(offer)
+                        } else {
+                            say("Tell me what to do, Isaac.")
+                            companionListenAfterSpeech = true
+                            pendingCompanionKind = "greeting"
+                            pendingCompanionAt =
+                                SystemClock.elapsedRealtime()
+                        }
+                        return true
+                    }
+                    "no", "nope", "nothing", "just checking",
+                    "later", "not now", "never mind" -> {
+                        clear()
+                        say("Okay, my bro Isaac. I am here.")
+                        backToIdle(5000)
+                        return true
+                    }
+                    else -> { clear(); return false }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun handleCompanion(command: Companion.Command) {
+        when (command) {
+            is Companion.Command.UnlockOn -> {
+                Prefs.setUnlockCompanionOn(this, true)
+                answerLocal("Unlock greeting on, Isaac. " +
+                    "I talk when you open the phone, " +
+                    "with a cooldown so I never nag.",
+                    "companion")
+            }
+            is Companion.Command.UnlockOff -> {
+                Prefs.setUnlockCompanionOn(this, false)
+                answerLocal("Unlock greeting off, Isaac. " +
+                    "Morning briefing still works.",
+                    "companion")
+            }
+            is Companion.Command.ScrollGuardOn -> {
+                Prefs.setScrollGuardOn(this, true)
+                answerLocal("Scroll guard on, Isaac. " +
+                    "Kind check at 15, 30 and 45 minutes.",
+                    "scroll")
+            }
+            is Companion.Command.ScrollGuardOff -> {
+                Prefs.setScrollGuardOn(this, false)
+                answerLocal("Scroll guard off, Isaac.",
+                    "scroll")
+            }
+            is Companion.Command.ScrollStatus ->
+                answerLocal(Companion.statusLine(this), "scroll")
+            is Companion.Command.ScrollReport ->
+                answerLocal(Companion.reportLine(this), "scroll")
+            is Companion.Command.SnoozeScroll -> {
+                Companion.snooze(this, 30)
+                answerLocal("Scroll nudges snoozed " +
+                    "30 minutes, Isaac.", "scroll")
+            }
+            is Companion.Command.DailyPlan ->
+                answerLocal(Companion.planLine(this), "plan")
+            is Companion.Command.SetGoals -> {
+                Companion.setGoals(this, command.goals)
+                answerLocal("Plan saved, my bro Isaac: " +
+                    command.goals.mapIndexed { i, g ->
+                        "${i + 1} $g"
+                    }.joinToString(", ") +
+                    ". Evening check tonight.", "plan")
+            }
+            is Companion.Command.GoalDone ->
+                answerLocal(
+                    Companion.markGoalDone(this, command.which),
+                    "plan")
+            is Companion.Command.EveningCheck -> {
+                pendingCompanionKind = "evening"
+                pendingCompanionAt =
+                    SystemClock.elapsedRealtime()
+                companionListenAfterSpeech = true
+                say(Companion.eveningCheckLine(this))
+                backToIdle(12000)
+            }
+            is Companion.Command.NightRecap -> {
+                Companion.markNightRecap(this)
+                answerLocal(Companion.nightRecapLine(this),
+                    "recap")
+            }
+            is Companion.Command.LearnBeforeScrollOn -> {
+                Prefs.setCompanionLearnBeforeScroll(this, true)
+                answerLocal("Learn-before-scroll on, Isaac. " +
+                    "A German or Django bite before the feed.",
+                    "companion")
+            }
+            is Companion.Command.LearnBeforeScrollOff -> {
+                Prefs.setCompanionLearnBeforeScroll(this, false)
+                answerLocal("Learn-before-scroll off, Isaac.",
+                    "companion")
+            }
+            is Companion.Command.MoneyGuardOn -> {
+                Prefs.setCompanionMoneyGuard(this, true)
+                answerLocal("Money guard on, Isaac. " +
+                    "Shopping apps get a weekly-spend check.",
+                    "money")
+            }
+            is Companion.Command.MoneyGuardOff -> {
+                Prefs.setCompanionMoneyGuard(this, false)
+                answerLocal("Money guard off, Isaac.", "money")
+            }
+            is Companion.Command.CompanionStatus ->
+                answerLocal(Companion.statusLine(this) + " " +
+                    Companion.planLine(this), "companion")
+            is Companion.Command.ReelSave -> {
+                if (!Prefs.companionReelCoach(this)) {
+                    answerLocal("Reel coach is off in " +
+                        "settings, Isaac.", "reel")
+                } else {
+                    val n = Companion.reelSave(
+                        this, command.idea)
+                    answerLocal("Reel idea saved, Isaac. " +
+                        "$n ideas in the bank. Say reel " +
+                        "coach when you build it.", "reel")
+                }
+            }
+            is Companion.Command.ReelIdeas -> {
+                val ideas = Companion.reelIdeas(this)
+                answerLocal(
+                    if (ideas.isEmpty()) {
+                        "No reel ideas saved yet, Isaac. " +
+                            "Say save reel idea, then the idea."
+                    } else {
+                        "Your reel ideas: " +
+                            ideas.takeLast(5)
+                                .joinToString(". ") + "."
+                    }, "reel")
+            }
+            is Companion.Command.ReelCoach -> {
+                if (!Prefs.companionReelCoach(this)) {
+                    answerLocal("Reel coach is off in " +
+                        "settings, Isaac.", "reel")
+                } else {
+                    val topic = command.topic.ifBlank {
+                        Companion.reelIdeas(this)
+                            .lastOrNull() ?: ""
+                    }
+                    askJarvisBrain(
+                        Companion.reelCoachPrompt(
+                            command.kind, topic),
+                        "reel",
+                        saveNotePrefix = "Reel coach: ")
+                }
+            }
+            is Companion.Command.ShopCompare -> {
+                if (!Prefs.companionShopHelper(this)) {
+                    answerLocal("Shop helper is off in " +
+                        "settings, Isaac.", "money")
+                } else {
+                    askJarvisBrain(
+                        Companion.shopComparePrompt(
+                            this, command.item),
+                        "money")
+                    handler.postDelayed({
+                        if (!destroyed) AppCommands.webSearch(
+                            this,
+                            "${command.item} prix maroc " +
+                                "avito jumia")
+                    }, 6000)
+                }
+            }
+            is Companion.Command.FamilyToday -> {
+                if (!Prefs.companionFamily(this)) {
+                    answerLocal("Family reminders off in " +
+                        "settings, Isaac.", "family")
+                } else {
+                    val upcoming =
+                        Companion.familyUpcoming(this)
+                    answerLocal(
+                        if (upcoming.isEmpty()) {
+                            "No birthdays this week, Isaac. " +
+                                Jarvis2.birthdaysText(this)
+                                    .ifBlank {
+                                        "Save one: say a name, " +
+                                            "birthday is, then " +
+                                            "the date."
+                                    }
+                        } else {
+                            "Family: " +
+                                upcoming.joinToString(". ") +
+                                "."
+                        }, "family")
+                }
+            }
+            is Companion.Command.HealthStatus ->
+                answerLocal(Companion.healthLine(this), "health")
+            is Companion.Command.SleepLog -> {
+                Companion.sleepLog(this, command.hours)
+                answerLocal(
+                    "Sleep logged: ${command.hours} hours, " +
+                        "Isaac." +
+                        if (command.hours < 6)
+                            " Too little — early night " +
+                                "tonight, my bro."
+                        else " Good rest.", "health")
+            }
+            is Companion.Command.StepsToday -> {
+                val steps = Companion.stepsToday(this)
+                answerLocal(
+                    if (steps > 0L) {
+                        "About $steps steps today, Isaac."
+                    } else {
+                        "No steps counted yet, Isaac. " +
+                            "Allow activity permission in " +
+                            "settings, companion section, " +
+                            "and I count from then."
+                    }, "health")
+            }
+            is Companion.Command.ScamCheck -> {
+                if (!Prefs.companionSecurity(this)) {
+                    answerLocal("Security guard is off in " +
+                        "settings, Isaac.", "security")
+                } else {
+                    answerLocal(
+                        Companion.scamCheck(command.text),
+                        "security")
+                }
+            }
+            is Companion.Command.SecurityStatus ->
+                answerLocal(Companion.securityLine(this),
+                    "security")
+        }
+    }
+
+    /**
+     * Companion watchdog (~30s): scroll stretch nudges,
+     * learn-before-scroll + shopping money guard on app open,
+     * evening goal check, night recap, prayer heads-up,
+     * water/posture. One spoken thing at a time, quiet in
+     * game mode / tap-pause / speaking / thinking.
+     */
+    private fun companionWatchdog() {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastCompanionCheckAt < 30_000) return
+        lastCompanionCheckAt = nowMs
+        if (!screenOn || speaking || thinking ||
+            manualListeningPaused ||
+            Prefs.gameModeQuiet(this) ||
+            pendingConfirmAction != null ||
+            pendingCompanionFresh()
+        ) return
+        val focusActive =
+            Jarvis2.focusEndsAt(this) > nowMs
+
+        // Foreground transitions: learn bite / money guard.
+        when (val event = Companion.foregroundEvent(this)) {
+            is Companion.Event.LearnBite -> {
+                setPose(R.drawable.pose_wave)
+                if (System.currentTimeMillis() / 3600_000 % 2L
+                    == 0L
+                ) {
+                    val (de, en) = Jarvis.germanToday()
+                    say("Before ${event.appLabel}, Isaac — " +
+                        "one German bite: $de It means: $en " +
+                        "Now scroll in peace.")
+                    showCaption("German bite: $de\n$en", 10000)
+                } else {
+                    val item = Jarvis2.quizItem("django")
+                    pendingQuiz = item
+                    pendingQuizAt =
+                        SystemClock.elapsedRealtime()
+                    say("Before ${event.appLabel}, Isaac — " +
+                        "one Django bite. ${item.question}")
+                    showCaption(item.question, 12000)
+                    companionListenAfterSpeech = true
+                }
+                backToIdle(12000)
+                return
+            }
+            is Companion.Event.Money -> {
+                setPose(R.drawable.pose_think)
+                say(Companion.moneyGuardLine(
+                    this, event.appLabel))
+                showCaption("Money guard — " +
+                    event.appLabel, 10000)
+                backToIdle(10000)
+                return
+            }
+            else -> {}
+        }
+
+        // Scroll stretch nudges 15/30/45 (focus 10/20/30).
+        Companion.tick(this, focusActive)?.let { nudge ->
+            val line = Companion.nudgeLine(nudge)
+            pendingCompanionKind = "scroll"
+            pendingCompanionScroll = true
+            pendingCompanionAt = SystemClock.elapsedRealtime()
+            companionListenAfterSpeech = true
+            setPose(R.drawable.pose_wave)
+            if (Prefs.scrollGuardVoice(this)) {
+                say(line)
+            } else {
+                companionListenAfterSpeech = false
+            }
+            showCaption(line, 14000)
+            recordHistory("scroll guard", line)
+            backToIdle(14000)
+            return
+        }
+
+        // Evening goal check, once.
+        if (Companion.eveningCheckDue(this)) {
+            Companion.markEveningCheck(this)
+            pendingCompanionKind = "evening"
+            pendingCompanionAt = SystemClock.elapsedRealtime()
+            companionListenAfterSpeech = true
+            setPose(R.drawable.pose_wave)
+            say(Companion.eveningCheckLine(this))
+            backToIdle(14000)
+            return
+        }
+
+        // Night recap + tomorrow step, once.
+        if (Companion.nightRecapDue(this)) {
+            Companion.markNightRecap(this)
+            setPose(R.drawable.pose_sleep)
+            say(Companion.nightRecapLine(this))
+            backToIdle(14000)
+            return
+        }
+
+        // Evening scroll report on heavy days (if recap off).
+        if (Companion.eveningReportDue(this) &&
+            !Prefs.companionNightRecap(this)
+        ) {
+            Companion.markEveningReport(this)
+            say(Companion.reportLine(this))
+            backToIdle(12000)
+            return
+        }
+
+        // Prayer heads-up 10 minutes before (cached times).
+        if (Prefs.companionPrayerNudge(this)) {
+            val times = Jarvis2.cachedPrayerTimes(this)
+            if (times != null) {
+                val cal = Calendar.getInstance()
+                val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 +
+                    cal.get(Calendar.MINUTE)
+                for ((name, hhmm) in times) {
+                    if (name == "Sunrise") continue
+                    val parts = hhmm.split(":")
+                    val at = (parts.getOrNull(0)
+                        ?.toIntOrNull() ?: continue) * 60 +
+                        (parts.getOrNull(1)?.toIntOrNull()
+                            ?: continue)
+                    val key = LocalAbilities.todayKey() +
+                        ":pre:$name"
+                    if (at - nowMin in 9..11 &&
+                        Jarvis2.lastPrayerAnnounced(this) != key
+                    ) {
+                        Jarvis2.setLastPrayerAnnounced(this, key)
+                        say("Isaac, $name prayer in about " +
+                            "10 minutes, at $hhmm.")
+                        showCaption("$name in 10 min — $hhmm",
+                            9000)
+                        backToIdle(9000)
+                        return
+                    }
+                }
+            }
+        }
+
+        // Water 2h / posture 1h, daytime. (Jarvis2 health
+        // toggle is the old switch; companion body nudges
+        // is the new one — either on enables, timers shared
+        // so they never double-speak.)
+        if (Prefs.companionBodyNudges(this) &&
+            !Prefs.jarvis2Health(this)
+        ) {
+            val hour = LocalAbilities.hourNow()
+            if (hour in 8..22) {
+                if (nowMs - Jarvis2.lastWaterAt(this) >
+                    2 * 3600_000L &&
+                    Jarvis2.lastWaterAt(this) > 0L
+                ) {
+                    Jarvis2.setLastWaterAt(this, nowMs)
+                    say("Water break, Isaac. Drink a glass.")
+                    showCaption("Drink water.", 7000)
+                    backToIdle(8000)
+                    return
+                }
+                if (Jarvis2.lastWaterAt(this) == 0L) {
+                    Jarvis2.setLastWaterAt(this, nowMs)
+                }
+                if (nowMs - Jarvis2.lastPostureAt(this) >
+                    3600_000L &&
+                    Jarvis2.lastPostureAt(this) > 0L
+                ) {
+                    Jarvis2.setLastPostureAt(this, nowMs)
+                    say("Posture check, Isaac — sit " +
+                        "straight, roll your shoulders, " +
+                        "look far for 20 seconds.")
+                    showCaption("Posture + eye break.", 7000)
+                    backToIdle(8000)
+                    return
+                }
+                if (Jarvis2.lastPostureAt(this) == 0L) {
+                    Jarvis2.setLastPostureAt(this, nowMs)
+                }
+            }
+        }
+    }
+
+    /** Step counter sensor (needs activity permission). */
+    private fun registerStepCounter() {
+        if (!Prefs.companionHealth(this)) return
+        try {
+            val sm = getSystemService(SENSOR_SERVICE)
+                as SensorManager
+            val sensor = sm.getDefaultSensor(
+                Sensor.TYPE_STEP_COUNTER) ?: return
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(
+                    event: SensorEvent?
+                ) {
+                    val total = event?.values?.firstOrNull()
+                        ?.toLong() ?: return
+                    Companion.noteSteps(
+                        this@OverlayService, total)
+                }
+                override fun onAccuracyChanged(
+                    sensor: Sensor?, accuracy: Int
+                ) {}
+            }
+            stepListener = listener
+            sm.registerListener(
+                listener, sensor,
+                SensorManager.SENSOR_DELAY_NORMAL)
+        } catch (_: Exception) {}
+    }
+
     /** Full briefing: weather, reminders, anime, battery,
      *  German phrase, subscriptions, one headline. */
     private fun speakBriefing() {
@@ -6064,6 +6753,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun onVoiceDone(gen: Int) {
         if (gen != speechGen) return // replaced; not ours
         speaking = false
+        // Companion asked a question: listen for the answer
+        // (covers tap-only mode; ambient hears it anyway).
+        if (companionListenAfterSpeech && !destroyed) {
+            companionListenAfterSpeech = false
+            handler.postDelayed({
+                if (!destroyed && !speaking && !thinking) {
+                    startCommandListen()
+                }
+            }, 400)
+            return
+        }
         // A notification held while he was speaking goes next.
         if (tryAnnounceQueuedNotif()) return
         // Speaking was the only pause: straight back to listening.
@@ -6432,6 +7132,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         checkLocationReminders()
         usagePatternsWatchdog()
         jarvis2Watchdog()
+        companionWatchdog()
         if (shouldAmbientListen() && !speaking && !thinking &&
             !listeningForCommand && !recognizerBusy
         ) {
@@ -6930,7 +7631,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if ((speaking || thinking) && !listeningForCommand &&
             pendingClarifyCandidate.isEmpty() &&
             pendingConfirmAction == null &&
-            pendingNotifFresh() == null
+            pendingNotifFresh() == null &&
+            pendingCompanionKind.isEmpty()
         ) {
             scheduleWake(WAKE_RESTART_MS); return
         }
@@ -6942,7 +7644,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // post-speech answer is Isaac, not echo.
         val awaitingAnswer = pendingConfirmAction != null ||
             pendingClarifyCandidate.isNotEmpty() ||
-            pendingNotifFresh() != null
+            pendingNotifFresh() != null ||
+            pendingCompanionKind.isNotEmpty()
         if (heard.isNotEmpty() && !listeningForCommand &&
             isOwnEcho(heard) && !(awaitingAnswer && !speaking)
         ) {
@@ -6966,6 +7669,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingConfirmAction == null &&
             pendingClarifyCandidate.isEmpty() &&
             pendingNotifFresh() == null &&
+            pendingCompanionKind.isEmpty() &&
             heard.split(" ").size < 3
         ) {
             scheduleWake(WAKE_RESTART_MS); return
@@ -7131,11 +7835,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 // Feedback on the last brain answer.
                 "wrong", "incorrect"
             )
+            val answeringCompanion =
+                pendingCompanionKind.isNotEmpty() &&
+                SystemClock.elapsedRealtime() -
+                    pendingCompanionAt < 90_000
             val answeringClarify = pendingSmartClarify.isNotBlank() &&
                 SystemClock.elapsedRealtime() -
                     pendingSmartClarifyAt < 90_000
             if (alwaysHear() && !anyWake && topWords.size < 2 &&
-                !answeringClarify &&
+                !answeringClarify && !answeringCompanion &&
                 Comprehension.clean(commandAlts[0]) !in oneWordCommands
             ) {
                 showCaption("Heard: “$heard”", 2000)

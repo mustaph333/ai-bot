@@ -606,6 +606,123 @@ object Prefs {
     fun setAnswerCacheOn(ctx: Context, on: Boolean) =
         prefs(ctx).edit().putBoolean("answer_cache_on", on).apply()
 
+    // ---- unlock companion + scroll guard (2026-12-20) ----
+    /** Talk on unlock: varied greeting + one real suggestion
+     *  + "what do you want to do?", then listen. Default ON
+     *  (Isaac asked for it), cooldown below stops annoyance. */
+    fun unlockCompanionOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("unlock_companion_on", true)
+    fun setUnlockCompanionOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("unlock_companion_on", on).apply()
+    /** Greeting cooldown minutes: 0 = every unlock, 30 / 120,
+     *  -1 = morning briefing only. Default 30. */
+    fun unlockGreetFreqMin(ctx: Context): Int =
+        prefs(ctx).getInt("unlock_greet_freq_min", 30)
+    fun setUnlockGreetFreqMin(ctx: Context, minutes: Int) =
+        prefs(ctx).edit()
+            .putInt("unlock_greet_freq_min", minutes).apply()
+    /** Proactive suggestion inside the unlock greeting
+     *  (reminder / usual app / battery / scroll / German). */
+    fun companionSuggestions(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_suggestions", true)
+    fun setCompanionSuggestions(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_suggestions", on).apply()
+    /** Scroll guard: kind nudges at 15/30/45 min continuous
+     *  Instagram/TikTok/YouTube (10/20/30 in focus). */
+    fun scrollGuardOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("scroll_guard_on", true)
+    fun setScrollGuardOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("scroll_guard_on", on).apply()
+    /** Speak scroll nudges (true) or caption only (false). */
+    fun scrollGuardVoice(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("scroll_guard_voice", true)
+    fun setScrollGuardVoice(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("scroll_guard_voice", on).apply()
+    /** Evening scroll report once (21:00-22:30, heavy days). */
+    fun scrollDailyReport(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("scroll_daily_report", true)
+    fun setScrollDailyReport(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("scroll_daily_report", on).apply()
+
+    /** Daily plan: 3 goals, morning ask + evening check. */
+    fun companionDailyPlan(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_daily_plan", true)
+    fun setCompanionDailyPlan(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_daily_plan", on).apply()
+    /** Mood tone: last logged mood colours greetings. */
+    fun companionMoodTone(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_mood_tone", true)
+    fun setCompanionMoodTone(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_mood_tone", on).apply()
+    /** German/Django bite when a scroll app opens. */
+    fun companionLearnBeforeScroll(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_learn_scroll", true)
+    fun setCompanionLearnBeforeScroll(
+        ctx: Context, on: Boolean
+    ) = prefs(ctx).edit()
+        .putBoolean("companion_learn_scroll", on).apply()
+    /** Weekly-spend warning when a shopping app opens. */
+    fun companionMoneyGuard(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_money_guard", true)
+    fun setCompanionMoneyGuard(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_money_guard", on).apply()
+    /** Prayer heads-up 10 min before (cached times). */
+    fun companionPrayerNudge(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_prayer_nudge", true)
+    fun setCompanionPrayerNudge(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_prayer_nudge", on).apply()
+    /** Water every 2h + posture every 1h, daytime screen-on. */
+    fun companionBodyNudges(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_body_nudges", true)
+    fun setCompanionBodyNudges(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_body_nudges", on).apply()
+    /** Night recap + tomorrow first step, once 21:00-23:00. */
+    fun companionNightRecap(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_night_recap", true)
+    fun setCompanionNightRecap(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_night_recap", on).apply()
+
+    /** Reel coach: save ideas, hook/caption by voice. */
+    fun companionReelCoach(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_reel_coach", true)
+    fun setCompanionReelCoach(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_reel_coach", on).apply()
+    /** Shop helper: price compare + should-I-buy verdicts. */
+    fun companionShopHelper(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_shop_helper", true)
+    fun setCompanionShopHelper(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_shop_helper", on).apply()
+    /** Family: birthday + call reminders, gift ideas. */
+    fun companionFamily(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_family", true)
+    fun setCompanionFamily(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_family", on).apply()
+    /** Health: steps, sleep log, workout coach nudges. */
+    fun companionHealth(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_health", true)
+    fun setCompanionHealth(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_health", on).apply()
+    /** Security: scam link warnings + permission alerts. */
+    fun companionSecurity(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("companion_security", true)
+    fun setCompanionSecurity(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("companion_security", on).apply()
+
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
         val old = notes(ctx)

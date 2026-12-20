@@ -15,6 +15,58 @@ twitches, a wagging tail, mouth opening with his voice,
 head tilt following your touch, a happy bounce when a task
 finishes, and rising Zzz while asleep.
 
+## Companion (2026-12-20, version 2026.12.20.2)
+
+Settings → **Companion** — every part has its own switch.
+
+- **Unlock talk:** unlock the phone and xs greets you (varied,
+  mood-toned), adds one useful thing he knows — today's
+  reminder, your usual app now, low battery, heavy scroll
+  day, anime drop, German, focus offer — asks "what do you
+  want to do?" and listens. Answer with any command, "yes"
+  for the offer, or "nothing". Cooldown: every unlock /
+  30 min (default) / 2 hours / morning only. Nights quiet.
+  Morning first unlock keeps the briefing and asks your
+  **3 goals** if none are set.
+- **Scroll guard:** continuous Instagram/TikTok/YouTube
+  (plus Facebook/X/Snapchat/Reddit) check-ins at **15 / 30 /
+  45 minutes** (10 / 20 / 30 during focus), escalating but
+  kind, offering break / German / video idea / snooze /
+  keep scrolling. Daily totals on-phone: say **"scroll
+  report"**; heavy days get an evening report. Needs usage
+  access for true continuous time; without it, phone
+  control's foreground app still tracks stretches.
+- **Daily plan:** "my goals are …" (3 goals), "daily plan",
+  "goal one done", **evening check** 20:00–22:00 (which
+  finished + mood), **night recap** 21:00–23:00 with goals,
+  scroll, weekly spend, mood, journal and tomorrow's
+  first step.
+- **Learn-before-scroll:** opening a scroll app gives one
+  German phrase or Django quiz bite first (max 4/day,
+  90-min cooldown). He cannot block the app — the bite is
+  a pause, not a lock.
+- **Money guard + shop helper:** opening Temu/AliExpress/
+  Amazon/Jumia/Avito/SHEIN/eBay speaks your weekly spend
+  (4h cooldown). "compare prices for …" gives Avito/Jumia-
+  first advice + verdict and opens a Morocco price search;
+  "should I buy …" already existed. No live price is invented.
+- **Reel coach:** "save reel idea …", "my reel ideas",
+  "reel coach", "reel hook for …", "caption for reel …" —
+  Fusha hooks/captions saved to notes.
+- **Family:** birthdays today/this week in the morning
+  greeting + "family today" with call reminder and saved
+  gift idea ("gift ideas for …" already existed).
+- **Health:** step counting (allow activity permission in
+  Companion settings), "i slept 7 hours", "health status",
+  workout plans already existed. Water 2h + posture 1h
+  nudges daytime, prayer heads-up 10 min before (cached
+  Tangier times).
+- **Security:** "scam check …" scans a link/message locally
+  (short links, scam words, fake brand sites) and incoming
+  message announcements warn when scam signs appear;
+  "security status" reports phone-control / message-alert /
+  usage-access state. He never opens the link for you.
+
 ## Improvements (2026-12-20, version 2026.12.20)
 - **Wake name Siri:** "Siri / hey Siri / ok Siri" + anything after =
   command; bare "Siri" → "Yes, Isaac?" + listen. Mishearings
@@ -444,6 +496,12 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | `news` / `anime news` / `madrid score` | Free headlines (BBC world RSS / Anime News Network RSS) and Real Madrid last result + next match (TheSportsDB free API). If a feed is down he says so; football falls back to web search — never an invented score. |
 | `prayer times` / `next prayer` / `when is maghrib` | **Prayer (wave 2):** Tangier times from the free Aladhan API (Morocco method), cached for the day. He announces at prayer time when the screen is on (switch in settings). Offline with no cache he says so. |
 | `focus` / `focus 45 minutes` | **Focus Pomodoro:** timer with spoken finish + break nudge. `focus status`, `stop focus`. Anti-scroll: 30+ minutes in Instagram/TikTok/YouTube/etc (15 during focus) earns one nudge per hour — needs usage access. |
+| `scroll report` / `snooze scroll` | **Scroll guard:** today's Instagram/TikTok/YouTube totals + current stretch; snooze nudges 30 min. Unlock greeting + frequency in settings → Companion. |
+| `my goals are …` / `daily plan` / `goal one done` | **Daily plan:** 3 goals, evening check, night recap + tomorrow step. |
+| `save reel idea …` / `reel coach` | **Reel coach:** idea bank, Fusha hook/caption by voice. |
+| `compare prices for …` | **Shop helper:** Avito/Jumia-first compare + verdict + Morocco price search. |
+| `family today` / `health status` / `i slept 7 hours` | Birthdays + call reminders; steps/sleep/mood; sleep log. |
+| `scam check …` / `security status` | Local scam-link scan + permission state. Never opens the link. |
 | `screen time` | Today's app usage + top apps (needs **Allow usage access** in settings → Jarvis wave 2; without it he guides you instead of inventing numbers). |
 | `I spent 50 dirham on food` | **Money diary:** logs it on the phone. `money diary` = weekly total + recent entries, `undo spending` removes the last one. |
 | `add milk to shopping list` | **Shopping list:** `shopping list` reads it, `remove milk from shopping list`, `clear shopping list` (asks your yes). |
@@ -539,6 +597,7 @@ The APK is built by GitHub Actions, free:
    unless you switch it on. Banking/password apps are
    never watched. Test after a day of normal use: say
    `my usual apps`, then `open my usual app`.
+4j. **Companion** (settings → **Companion**, each part switchable): unlock talk + scroll guard + daily plan are on by default. For true scroll minutes allow **usage access** (4f); for steps tap **Allow activity permission**. Test: lock and unlock (he greets + asks), scroll Instagram 15 minutes (kind check-in), say `scroll report`, `my goals are learn german and make a video`, `save reel idea black holes`, `scam check bit.ly free money`.
 4i. **Offline-first** (settings → **Offline-first**): nothing
    to allow. Test: turn on airplane mode, say `tell me a
    joke`, `weather`, `define algorithm`, then ask a hard
