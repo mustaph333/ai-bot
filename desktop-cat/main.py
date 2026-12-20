@@ -19,7 +19,11 @@ from datetime import datetime
 import actions
 import brain as brain_module
 import briefing as briefing_module
+import filebrain
+import gamecoach
 import gamemode
+import phonelink
+import tray as tray_module
 import memory as memory_module
 import router
 import startup
@@ -53,12 +57,17 @@ GREETING = getattr(config, "GREETING", True)
 ANIME_SITE = getattr(config, "ANIME_SITE", "animenana")
 ANIME_SITE_URL = getattr(config, "ANIME_SITE_URL", "")
 START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", False)
-WAKE_WORD = getattr(config, "WAKE_WORD", "xs") or "xs"
+WAKE_WORD = getattr(config, "WAKE_WORD", "siri") or "siri"
 WAKE_ENABLED = getattr(config, "WAKE_ENABLED", True)
 WAKE_LOW_RESOURCE = getattr(config, "WAKE_LOW_RESOURCE", True)
 GAME_MODE = getattr(config, "GAME_MODE", True)
 BRIEFING = getattr(config, "BRIEFING", True)
 CHARACTER = getattr(config, "CHARACTER", "bluecat") or "bluecat"
+FILE_ROOTS = getattr(config, "FILE_ROOTS", None)
+PHONE_LINK_ENABLED = getattr(config, "PHONE_LINK_ENABLED", False)
+PHONE_LINK_TOKEN = getattr(config, "PHONE_LINK_TOKEN", "") or ""
+PHONE_LINK_PORT = getattr(config, "PHONE_LINK_PORT", 8765)
+TRAY_ENABLED = getattr(config, "TRAY_ENABLED", True)
 
 
 class DesktopCat:
@@ -89,6 +98,16 @@ class DesktopCat:
             "clipboard_get": self._clipboard_get,
             "clipboard_set": self._clipboard_set,
             "describe_screen": self.describe_screen,
+            "find_file": self._find_file,
+            "open_file": self._open_file,
+            "summarise_file": self._summarise_file,
+            "game_coach": lambda a: (True, gamecoach.fps_advice(
+                a.get("game", ""))),
+            "driver_check": lambda a: (True,
+                                       gamecoach.driver_advice()),
+            "phone_status": lambda a: (True,
+                                       self.phone_link.status()),
+            "send_to_phone": self._send_to_phone,
         }
         if WATCH_REMINDERS:
             watch.ensure_default_reminders(self.memory)
@@ -100,6 +119,26 @@ class DesktopCat:
             wake_word=WAKE_WORD, enabled=WAKE_ENABLED,
             low_resource=WAKE_LOW_RESOURCE,
             paused_fn=lambda: self.game.active)
+        self.phone_link = phonelink.PhoneLink(
+            on_command=self.handle_message,
+            token=PHONE_LINK_TOKEN, port=PHONE_LINK_PORT,
+            enabled=PHONE_LINK_ENABLED, log=actions.log)
+        self.tray = tray_module.TrayIcon(
+            enabled=TRAY_ENABLED,
+            actions={
+                "talk": lambda: self.ui.root.after(0, self.ui.talk),
+                "type": lambda: self.ui.root.after(
+                    0, self.ui.open_input),
+                "settings": lambda: self.ui.root.after(
+                    0, self._open_settings),
+                "start_with_windows": lambda: self.ui.root.after(
+                    0, lambda: self._menu_startup(True)),
+                "stop_starting_with_windows":
+                    lambda: self.ui.root.after(
+                        0, lambda: self._menu_startup(False)),
+                "close": lambda: self.ui.root.after(
+                    0, self.ui.root.destroy),
+            })
         self._restore_reminders()
 
     # ---------- right-click menu / wake state ----------
@@ -219,6 +258,42 @@ class DesktopCat:
             return actions.ActionResult(
                 True, result["reply"] + " Plan shown - your Yes decides.")
         return actions.ActionResult(True, result["reply"])
+
+    # ---------- file brain / phone link (v3.0) ----------
+
+    def _find_file(self, action):
+        return filebrain.describe_matches(
+            action.get("query", ""), roots=FILE_ROOTS)
+
+    def _open_file(self, action):
+        return filebrain.open_file(
+            action.get("query", ""), roots=FILE_ROOTS)
+
+    def _summarise_file(self, action):
+        name, text = filebrain.read_text(
+            action.get("query", ""), roots=FILE_ROOTS)
+        if not name:
+            return False, text
+        summary = filebrain.local_summary(name, text)
+        # Gemini polish when a key exists; local summary is
+        # the honest offline fallback, file text capped.
+        if API_KEY:
+            result = self.brain.think(
+                user_text=("Summarise this file in 3 short "
+                           "lines, verdict first. File "
+                           f"{name}:\n{text[:6000]}"),
+                memory_text="", apps={}, folders={})
+            reply = (result.get("reply") or "").strip()
+            if reply and "hiccup" not in reply:
+                return True, f"{name}: {reply}"
+        return True, summary
+
+    def _send_to_phone(self, action):
+        count = phonelink.queue_to_phone(action.get("text", ""))
+        if not count:
+            return False, "Queue what for your phone?"
+        return True, (f"Queued for your phone ({count} waiting). "
+                      "Phone xs picks it up on your Wi-Fi.")
 
     # ---------- conversation ----------
 
@@ -514,6 +589,14 @@ class DesktopCat:
         if WAKE_ENABLED:
             ok, _msg = self.wake_listener.start()
             # Not installed = quietly off; typing still works.
+        if PHONE_LINK_ENABLED:
+            ok, msg = self.phone_link.start()
+            actions.log(f"phone link: {msg}")
+            if not ok:
+                self.ui.root.after(1200, lambda: self.ui.show_reply(
+                    msg, seconds=16))
+        if TRAY_ENABLED:
+            self.tray.start()  # optional pystray; quiet if absent
         self._start_updater()
         if PROACTIVE:
             threading.Thread(target=self._proactive_loop,

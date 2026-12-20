@@ -7,11 +7,12 @@ edge-tts
 # OPTIONAL (only if you want these features):
 # pyautogui          -> cat can click / type / press keys (after your Yes)
 # pyttsx3            -> offline voice fallback when no internet
-# SpeechRecognition  -> talk to the cat (click-to-talk + 'xs' wake word)
+# SpeechRecognition  -> talk to the cat (click-to-talk + 'Siri' wake word)
 # sounddevice        -> microphone access (prebuilt Windows wheel;
 #                       pyaudio has NO Python 3.14/3.15 wheel and
 #                       fails building without MSVC - do not use it)
+# pystray            -> system tray icon (right-click menu by clock)
 # psutil             -> smoother ARC Raiders detection for game mode
 #                       (without it, Windows tasklist is used)
 # Install optional ones with:
-#   pip install pyautogui pyttsx3 SpeechRecognition sounddevice psutil
+#   pip install pyautogui pyttsx3 SpeechRecognition sounddevice psutil pystray

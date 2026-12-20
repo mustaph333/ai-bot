@@ -38,6 +38,7 @@ CODE_FILES = {
     "memory.py", "router.py", "vision.py", "voice.py",
     "skills.py", "updater.py", "watch.py", "startup.py",
     "wake.py", "gamemode.py", "briefing.py",
+    "filebrain.py", "gamecoach.py", "phonelink.py", "tray.py",
     "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }
@@ -49,7 +50,8 @@ ASSET_FILE_RE = re.compile(
     r"^assets/pose-[a-z0-9][a-z0-9-]*\.png\.b64$")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Belt and braces: these are refused even if a manifest lists them.
-PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md"}
+PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md",
+             "phone_queue.jsonl", "cat.log"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

@@ -22,6 +22,17 @@ _SCREEN_PHRASES = (
     "ماذا ترى", "ما الذي على الشاشة",
 )
 
+# Screen helper (v3.0): error/code on screen -> screenshot +
+# Gemini explain/fix. Read-only; click only if he asks click.
+_SCREEN_HELP = (
+    "what is this error", "what's this error", "explain this error",
+    "explain the error", "fix this error", "fix the error",
+    "what does this error mean", "explain this code",
+    "fix this code", "what is wrong with my code",
+    "what's wrong with my code", "explain this screen",
+    "help me with this", "what do i do here",
+)
+
 
 def parse_local(text, apps=(), folders=()):
     raw = (text or "").strip()
@@ -101,6 +112,66 @@ def parse_local(text, apps=(), folders=()):
                 "reply": f"Reminder set: {what}"}
     if low in ("my reminders", "list reminders", "show reminders"):
         return {"action": {"name": "list_reminders"}, "reply": "Checking."}
+
+    # --- screen helper: error / code explain (v3.0) ---
+    if any(p in low for p in _SCREEN_HELP):
+        return {"action": {"name": "describe_screen",
+                           "question": (
+                               "Screen helper: read the error/code "
+                               "on screen exactly, explain it in "
+                               "one plain line, then the safest "
+                               "fix step by step. Never repeat "
+                               "passwords/keys/codes visible. "
+                               "Isaac asked: " + raw)},
+                "reply": "Looking at it..."}
+
+    # --- game coach + driver watch (v3.0, local) ---
+    m = re.match(r"(?:fps settings|best settings|graphics settings|"
+                 r"settings) for (.+)", low)
+    if m or low in ("game coach", "fps coach", "fps settings",
+                    "best fps settings"):
+        game = m.group(1).strip() if m else ""
+        return {"action": {"name": "game_coach", "game": game},
+                "reply": "Checking settings..."}
+    if low in ("check my driver", "driver check", "check drivers",
+               "check my drivers", "driver update"):
+        return {"action": {"name": "driver_check"},
+                "reply": "Driver check..."}
+    if low in ("open driver page", "open nvidia driver page",
+               "open drivers page"):
+        return {"action": {"name": "open_website",
+                           "url": "https://www.nvidia.com/en-us/drivers/"},
+                "reply": "Official NVIDIA driver page only."}
+
+    # --- file brain: find / open / summarise (v3.0) ---
+    m = re.match(r"(?:find|search for) (?:my |the )?file (.+)", raw, re.I) \
+        or re.match(r"find (?:my )?(.+?) file$", raw, re.I)
+    if m:
+        return {"action": {"name": "find_file",
+                           "query": m.group(1).strip()},
+                "reply": "Searching your folders..."}
+    m = re.match(r"open (?:the )?file (.+)", raw, re.I)
+    if m:
+        return {"action": {"name": "open_file",
+                           "query": m.group(1).strip()},
+                "reply": "Opening that file - plan first."}
+    m = re.match(r"(?:summarise|summarize|summary of) "
+                 r"(?:the )?(?:file )?(.+)", raw, re.I)
+    if m:
+        return {"action": {"name": "summarise_file",
+                           "query": m.group(1).strip()},
+                "reply": "Reading it..."}
+
+    # --- phone link (v3.0) ---
+    if low in ("phone link", "phone link status", "phone status"):
+        return {"action": {"name": "phone_status"},
+                "reply": "Checking phone link..."}
+    m = re.match(r"(?:send to phone|tell my phone|queue for phone)"
+                 r"[:\s]+(.+)", raw, re.I)
+    if m:
+        return {"action": {"name": "send_to_phone",
+                           "text": m.group(1).strip()},
+                "reply": "Queueing for your phone..."}
 
     # --- screen vision ---
     if any(p in low for p in _SCREEN_PHRASES):

@@ -99,12 +99,15 @@ ANIME_SITE_URL = ""
 START_WITH_WINDOWS = False
 
 # --- v2.5 settings ---
-# Wake word: say "xs", then your command - hands free.
+# Wake word: say "Siri, ..." then your command - hands free
+# (Isaac renamed him Siri; "xs" still wakes him too, and
+# "hey Siri" / bare "Siri" work). He is xs the blue cat,
+# not Apple's Siri.
 # Needs: pip install SpeechRecognition sounddevice
 # Not installed = quietly off. False = never listen.
 # The listener pauses itself while game mode is on.
 WAKE_ENABLED = True
-WAKE_WORD = "xs"
+WAKE_WORD = "siri"
 
 # Low-resource wake (v2.9): longer listen chunks + pauses
 # and backoff while nobody talks, so always-listening
@@ -142,3 +145,29 @@ CHARACTER = "bluecat"
 # close). Glowing blue rings pulse around him (waveform
 # listening, pulse speaking, shimmer thinking, dim sleep).
 # The dry-run Yes/No safety popup always stays.
+
+# --- v3.0 settings ---
+# File brain: folders "find my cv" / "open file report" /
+# "summarise notes" may search. ONLY these folders, secret-
+# looking files invisible, programs/scripts never opened.
+FILE_ROOTS = [
+    r"C:\Users\%USERNAME%\Documents",
+    r"C:\Users\%USERNAME%\Downloads",
+    r"C:\Users\%USERNAME%\Desktop",
+    r"C:\Users\%USERNAME%\Pictures",
+]
+
+# Phone link: phone Siri commands this PC over your Wi-Fi
+# (POST /command on port 8765, same dry-run Yes gate).
+# OFF until you turn it on AND invent a long token (16+
+# characters, letters+numbers). Put the SAME token + this
+# PC's Wi-Fi address in phone xs settings. Never share it.
+PHONE_LINK_ENABLED = False
+PHONE_LINK_TOKEN = ""
+PHONE_LINK_PORT = 8765
+
+# System tray icon (right-click menu by the clock).
+# Needs: pip install pystray   (optional; cat menu works
+# without it). No cmd window: run "pythonw main.py", and
+# start-with-Windows already launches pythonw.
+TRAY_ENABLED = True

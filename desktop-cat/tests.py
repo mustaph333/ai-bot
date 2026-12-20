@@ -12,6 +12,10 @@ import actions
 import brain
 import cat_ui
 import briefing
+import filebrain
+import gamecoach
+import phonelink
+import tray as tray_module
 import gamemode
 import memory as memory_module
 import router
@@ -963,13 +967,14 @@ class TestSiriVoiceOnly(unittest.TestCase):
     def test_wake_low_resource_defaults(self):
         listener = wake.WakeListener(on_command=lambda c: None)
         self.assertTrue(listener.low_resource)
-        self.assertEqual(listener.chunk_timeout, 4)
-        self.assertGreaterEqual(listener.chunk_pause, 1.0)
-        self.assertEqual(listener.max_pause, 8.0)
+        # v3.0 faster hearing, silence still backs off.
+        self.assertEqual(listener.chunk_timeout, 2.5)
+        self.assertEqual(listener.chunk_pause, 0.5)
+        self.assertEqual(listener.max_pause, 4.0)
         fast = wake.WakeListener(on_command=lambda c: None,
                                  low_resource=False)
-        self.assertEqual(fast.chunk_timeout, 2)
-        self.assertEqual(fast.chunk_pause, 0.4)
+        self.assertEqual(fast.chunk_timeout, 1.5)
+        self.assertEqual(fast.chunk_pause, 0.25)
 
 
 class TestMicRecording(unittest.TestCase):
@@ -1054,6 +1059,180 @@ class TestMicRecording(unittest.TestCase):
                 name)
             self.assertNotIn("SpeechRecognition + pyaudio",
                              text, name)
+
+
+class TestSiriWake(unittest.TestCase):
+    """v3.0: Siri wake name + xs kept, contextual mishearings."""
+
+    def test_siri_variants(self):
+        self.assertEqual(wake.match_wake("Siri, open chrome"),
+                         (True, "open chrome"))
+        self.assertEqual(wake.match_wake("hey Siri weather"),
+                         (True, "weather"))
+        self.assertEqual(wake.match_wake("ok Siri"), (True, None))
+        self.assertEqual(wake.match_wake("siri"), (True, None))
+        self.assertEqual(wake.match_wake("xs open chrome"),
+                         (True, "open chrome"))
+
+    def test_mishearings_contextual(self):
+        self.assertEqual(wake.match_wake("series"),
+                         (True, None))
+        self.assertEqual(wake.match_wake("sorry, open whatsapp"),
+                         (True, "open whatsapp"))
+        self.assertEqual(wake.match_wake("sorry I am late"),
+                         (False, None))
+        self.assertEqual(wake.match_wake("the series finale"),
+                         (False, None))
+
+
+class TestScreenHelperGameCoach(unittest.TestCase):
+    def test_router_screen_help(self):
+        got = router.parse_local("what is this error")
+        self.assertEqual(got["action"]["name"], "describe_screen")
+        self.assertIn("Screen helper", got["action"]["question"])
+        got = router.parse_local("fix this code")
+        self.assertEqual(got["action"]["name"], "describe_screen")
+
+    def test_game_coach_and_driver(self):
+        self.assertIn("ARC Raiders",
+                      gamecoach.fps_advice("arc raiders"))
+        self.assertIn("RTX 2060", gamecoach.fps_advice("unknown"))
+        self.assertIn("nvidia.com", gamecoach.driver_advice())
+        got = router.parse_local("fps settings for valorant")
+        self.assertEqual(got["action"],
+                         {"name": "game_coach", "game": "valorant"})
+        got = router.parse_local("driver check")
+        self.assertEqual(got["action"]["name"], "driver_check")
+        self.assertEqual(actions.classify_action(
+            {"name": "game_coach"}), actions.SAFE)
+
+
+class TestFileBrain(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = self.tmp.name
+        for name, body in (
+                ("my-cv.txt", "Mustapha Rais python django\n" * 3),
+                ("report.md", "# Report\nmoney money shops\n"),
+                ("config.py", "GEMINI_API_KEY='secret'"),
+                ("passwords.txt", "hunter2"),
+                ("setup.exe", "MZ"),
+                (".env", "TOKEN=x")):
+            with open(os.path.join(root, name), "w") as f:
+                f.write(body)
+        self.roots = [root]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_find_and_summarise(self):
+        matches = filebrain.find_files("cv", roots=self.roots)
+        self.assertTrue(matches[0].endswith("my-cv.txt"))
+        name, text = filebrain.read_text("cv", roots=self.roots)
+        self.assertEqual(name, "my-cv.txt")
+        self.assertIn("themes", filebrain.local_summary(name, text))
+
+    def test_secrets_invisible_and_programs_refused(self):
+        self.assertEqual(filebrain.find_files(
+            "config", roots=self.roots), [])
+        self.assertEqual(filebrain.find_files(
+            "passwords", roots=self.roots), [])
+        ok, msg = filebrain.open_file("setup", roots=self.roots)
+        self.assertFalse(ok)
+        self.assertIn("never open", msg)
+        opened = []
+        ok, _msg = filebrain.open_file(
+            "report", roots=self.roots, opener=opened.append)
+        self.assertTrue(ok)
+        self.assertTrue(opened[0].endswith("report.md"))
+
+    def test_router_and_risk(self):
+        got = router.parse_local("open file report")
+        self.assertEqual(got["action"]["name"], "open_file")
+        self.assertEqual(actions.classify_action(
+            {"name": "open_file"}), actions.CAUTION)
+        self.assertEqual(actions.classify_action(
+            {"name": "find_file"}), actions.SAFE)
+
+
+class TestPhoneLink(unittest.TestCase):
+    def test_off_and_token_wall(self):
+        link = phonelink.PhoneLink(on_command=lambda c: None)
+        ok, msg = link.start()
+        self.assertFalse(ok)
+        self.assertIn("off", msg)
+        link = phonelink.PhoneLink(on_command=lambda c: None,
+                                   enabled=True, token="short")
+        ok, msg = link.start()
+        self.assertFalse(ok)
+        self.assertIn("16+", msg)
+
+    def test_queue_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = os.path.join(tmp, "phone_queue.jsonl")
+            self.assertEqual(
+                phonelink.queue_to_phone("hello phone", q), 1)
+            self.assertEqual(
+                phonelink.read_queue(q)[0]["text"], "hello phone")
+            phonelink.clear_queue(q)
+            self.assertEqual(phonelink.read_queue(q), [])
+
+    def test_http_command_needs_token(self):
+        import urllib.error
+        import urllib.request
+        got = []
+        link = phonelink.PhoneLink(
+            on_command=got.append, enabled=True,
+            token="test-token-1234567890", port=0)
+        # Port 0 = OS picks; read it back from the server.
+        ok, _msg = link.start()
+        self.assertTrue(ok)
+        try:
+            port = link._server.server_address[1]
+            url = f"http://127.0.0.1:{port}/command"
+            bad = urllib.request.Request(
+                url, data=b'{"command": "weather"}',
+                headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad, timeout=5)
+            self.assertEqual(ctx.exception.code, 401)
+            good = urllib.request.Request(
+                url, data=b'{"command": "weather"}',
+                headers={"Content-Type": "application/json",
+                         "X-XS-Token": "test-token-1234567890"})
+            with urllib.request.urlopen(good, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            import time as _time
+            for _ in range(50):
+                if got:
+                    break
+                _time.sleep(0.05)
+            self.assertEqual(got, ["weather"])
+        finally:
+            link.stop()
+
+
+class TestTray(unittest.TestCase):
+    def test_tray_degrades_without_pystray(self):
+        tray = tray_module.TrayIcon(actions={}, enabled=False)
+        ok, msg = tray.start()
+        self.assertFalse(ok)
+        self.assertIn("off", msg)
+        if not tray_module.tray_available():
+            tray = tray_module.TrayIcon(actions={}, enabled=True)
+            ok, msg = tray.start()
+            self.assertFalse(ok)
+            self.assertIn("pystray", msg)
+
+
+class TestUpdaterV3(unittest.TestCase):
+    def test_new_modules_deliverable_protected_stay(self):
+        for name in ("filebrain.py", "gamecoach.py",
+                     "phonelink.py", "tray.py"):
+            self.assertTrue(updater._is_safe_name(name), name)
+        for name in ("config.py", "phone_queue.jsonl",
+                     "../evil.py", "filebrain.py/../config.py"):
+            self.assertFalse(updater._is_safe_name(name), name)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v2.9.3 — your own free AI agent, like bro
+# Desktop Cat 💙 v3.0.0 — Siri on your PC, your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -6,9 +6,52 @@ your Yes → act → report → remember.** Short, warm, direct,
 a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 
 ```
-No buttons. Click the cat → talk. Or just say "xs, ...".
-Drag it anywhere. Right-click it for the menu.
+No buttons. Click the cat → talk. Or just say "Siri, ...".
+Drag it anywhere. Right-click it (or the tray icon) for the menu.
 ```
+
+## What's new in v3.0.0 — Siri wake, screen helper, file brain, phone link 🎙️
+
+Isaac renamed him **Siri** (2026-12-20): say **"Siri, open
+chrome"**, **"hey Siri, weather"**, or bare **"Siri"** →
+"Yes, Isaac?" then your command. **"xs" still wakes him**
+too. Mishearings series/sorry only wake bare or before a
+command ("sorry I am late" never does). He is xs the blue
+cat, not Apple's Siri. Hearing is faster: shorter chunks,
+shorter end-of-phrase pause, silence still backs off.
+
+- **Screen helper:** "what is this error" / "explain this
+  code" / "fix this code" — screenshot → Gemini quotes the
+  error, explains in one plain line, safest fix step by
+  step. Passwords/keys on screen are never repeated.
+  Clicking still needs your Yes, always.
+- **Game coach:** "fps settings for ARC Raiders" — local
+  RTX 2060 1080p settings per game. "driver check" — safe
+  advice only, "open driver page" opens official
+  nvidia.com/drivers after your Yes. He never installs
+  drivers, never runs shell commands.
+- **File brain:** "find my cv file", "open file report",
+  "summarise notes" — searches ONLY `FILE_ROOTS`
+  (Documents/Downloads/Desktop/Pictures by default).
+  Secret-looking files (config.py, .env, password/key/token
+  names) are invisible; programs/scripts (.exe/.bat/.ps1…)
+  are never opened by voice. Summaries are local first,
+  Gemini-polished when a key exists. No delete/move/rename.
+- **Phone link:** phone Siri → this PC over Wi-Fi. OFF by
+  default: set `PHONE_LINK_ENABLED = True` and invent a
+  long `PHONE_LINK_TOKEN` (16+ chars) in config.py, put the
+  same token + this PC's Wi-Fi address in phone xs settings
+  (PC link, port 8765). Token required, LAN only, commands
+  go through the same dry-run Yes gate — dangerous still
+  asks on the PC, delete/send/pay/password/shell refused.
+  "send to phone ..." queues a line phone xs can collect;
+  "phone link status" reports. Never share the token.
+- **Tray + no cmd window:** optional tray icon by the clock
+  (`pip install pystray`; quiet without it) with Talk /
+  Type / Settings / Start with Windows / Close. Run
+  `pythonw main.py` for no console; start-with-Windows
+  already launches pythonw, so closing cmd never kills him
+  when he starts that way.
 
 ## What's new in v2.9.3 — Gemini 4 Hydrogen brain
 

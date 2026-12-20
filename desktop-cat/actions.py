@@ -38,6 +38,13 @@ ALLOWED_ACTIONS = {
     "click_at",          # click planned by vision (always confirm)
     "type_text",         # always confirm
     "press_keys",        # always confirm
+    "find_file",         # file brain search (safe roots only)
+    "open_file",         # open doc/image/text (never programs)
+    "summarise_file",    # read + local summary (text files)
+    "game_coach",        # FPS advice, local
+    "driver_check",      # safe driver advice, installs nothing
+    "phone_status",      # phone link status
+    "send_to_phone",     # queue a line for phone xs (LAN queue)
 }
 
 # Words that make any action dangerous, whatever its name.
@@ -59,6 +66,10 @@ _RISK = {
     "play_youtube_search": SAFE, "open_folder": SAFE,
     "system_info": SAFE, "list_reminders": SAFE, "read_notes": SAFE,
     "describe_screen": SAFE,
+    "find_file": SAFE, "summarise_file": SAFE,
+    "game_coach": SAFE, "driver_check": SAFE,
+    "phone_status": SAFE,
+    "open_file": CAUTION, "send_to_phone": CAUTION,
     "set_reminder": CAUTION, "take_note": CAUTION,
     "clipboard_set": CAUTION,
     "startup_install": CAUTION, "startup_remove": CAUTION,
@@ -109,7 +120,8 @@ def describe_action(action):
         return "do something unclear"
     name = str(action.get("name", "?"))
     detail = (action.get("app") or action.get("url")
-              or action.get("query") or action.get("folder")
+              or action.get("query") or action.get("game")
+              or action.get("folder")
               or action.get("text") or action.get("note") or "")
     if name == "click_at":
         detail = (f"{action.get('label', 'a spot')} at "
@@ -134,6 +146,12 @@ def describe_action(action):
         " to your Startup folder)",
         "startup_remove": "Stop starting with Windows (remove"
         " DesktopCat.bat from your Startup folder)",
+        "find_file": "Find file", "open_file": "Open file",
+        "summarise_file": "Summarise file",
+        "game_coach": "FPS settings for",
+        "driver_check": "Driver check (advice only)",
+        "phone_status": "Phone link status",
+        "send_to_phone": "Queue for phone",
     }.get(name, name)
     return f"{nice}: {detail}".strip().rstrip(":")
 
@@ -362,6 +380,15 @@ def _dispatch(name, action, config, callbacks):
         import pyautogui
         pyautogui.hotkey(*[str(k).lower() for k in keys])
         return ActionResult(True, f"Pressed {'+'.join(map(str, keys))}.")
+
+    if name in ("find_file", "open_file", "summarise_file",
+                "game_coach", "driver_check", "phone_status",
+                "send_to_phone"):
+        cb = callbacks.get(name)
+        if not cb:
+            return ActionResult(False, "That helper is not wired up.")
+        ok, msg = cb(action)
+        return ActionResult(ok, msg)
 
     if name in ("startup_install", "startup_remove"):
         import startup as startup_module

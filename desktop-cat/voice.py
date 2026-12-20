@@ -56,9 +56,9 @@ def voice_input_available():
 # refuse 16 kHz in shared mode, so fall back to common rates;
 # AudioData carries the real rate either way.
 _SAMPLE_RATES = (16000, 44100, 48000)
-_BLOCK_SECONDS = 0.064        # ~64 ms per callback block
-_SILENCE_SECONDS = 0.8        # pause that ends a phrase
-_PREROLL_BLOCKS = 5           # ~0.3 s kept before speech starts
+_BLOCK_SECONDS = 0.032        # ~32 ms blocks: faster reaction
+_SILENCE_SECONDS = 0.55       # pause that ends a phrase (v3.0 faster)
+_PREROLL_BLOCKS = 10          # ~0.3 s kept before speech starts
 _MIN_SPEECH_RMS = 300         # int16 RMS floor (quiet room)
 _MAX_PHRASE_FALLBACK = 12
 
@@ -80,7 +80,7 @@ def _collect_phrase(get_block, timeout=6, phrase_limit=12,
     no sounddevice, no numpy needed to verify the logic.
 
     Waits up to `timeout` for speech to start, then records
-    until ~0.8 s of silence or `phrase_limit` seconds.
+    until ~0.55 s of silence or `phrase_limit` seconds.
     Threshold adapts to the room's noise floor while waiting.
     """
     timeout = max(0.1, float(timeout or 6))

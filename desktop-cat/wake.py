@@ -1,9 +1,12 @@
 # ============================================================
-#  wake.py - wake word "xs" (v2.5)
+#  wake.py - wake words "Siri" + "xs" (v3.0)
 #
-#  Isaac says "xs", then his command - hands free, no click.
-#  Speech-to-text hears the short word many ways, so we match
-#  the variants: xs / ex es / x s / ex-es / excess / exs.
+#  Isaac renamed him Siri (2026-12-20): "Siri, open chrome",
+#  "hey Siri, weather", bare "Siri" -> "Yes, Isaac?" then he
+#  listens. "xs" variants still wake him too. He is xs the
+#  blue cat, not Apple's Siri, and never claims otherwise.
+#  Mishearings series/sorry/seeri wake ONLY bare or before a
+#  command starter - "sorry I am late" never wakes him.
 #
 #  OPTIONAL: needs SpeechRecognition + sounddevice.
 #      pip install SpeechRecognition sounddevice
@@ -34,17 +37,30 @@ WAKE_VARIANTS = (
 # Words that may follow the wake word and are not command:
 _FILLER = ("hey", "ok", "okay", "please", "cat", "bro")
 
+# Siri is always a wake name (plus xs variants), whatever
+# WAKE_WORD says, so renaming in config can't break it.
+SIRI_VARIANTS = ("siri", "hey siri", "ok siri", "okay siri",
+                 "yes siri")
+# Contextual mishearings: wake only bare or before a command.
+SIRI_MISHEARINGS = ("series", "sorry", "seeri", "siry", "ciri")
+_COMMAND_STARTERS = (
+    "open", "close", "weather", "time", "remind", "search",
+    "play", "note", "type", "click", "find", "summarise",
+    "summarize", "briefing", "what", "how", "why", "when",
+    "tell", "show", "read", "copy", "game", "fps", "driver",
+    "phone", "send", "start", "stop", "skills")
+
 
 def _variants_for(wake_word):
-    word = (wake_word or "xs").strip().lower()
-    variants = list(WAKE_VARIANTS) if word == "xs" else [word]
+    word = (wake_word or "siri").strip().lower()
+    variants = list(WAKE_VARIANTS) + list(SIRI_VARIANTS)
     if word not in variants:
         variants.insert(0, word)
-    # Longest first so "ex es" wins over "exs" style partials.
+    # Longest first so "hey siri"/"ex es" win over partials.
     return sorted(set(variants), key=len, reverse=True)
 
 
-def match_wake(text, wake_word="xs"):
+def match_wake(text, wake_word="siri"):
     """Check one heard phrase for the wake word.
 
     Returns (heard, command):
@@ -76,6 +92,16 @@ def match_wake(text, wake_word="xs"):
             elif command.startswith(filler + " "):
                 command = command[len(filler):].strip(" .,!?")
         return True, (command or None)
+    # Contextual Siri mishearings: bare, or command follows.
+    for variant in SIRI_MISHEARINGS:
+        m = re.match(re.escape(variant) + r"\b[ .,!?]*(.*)$", low)
+        if not m:
+            continue
+        command = m.group(1).strip(" .,!?")
+        if not command:
+            return True, None
+        if command.split()[0] in _COMMAND_STARTERS:
+            return True, command
     return False, None
 
 
@@ -110,25 +136,27 @@ class WakeListener:
     dry-run / dangerous-action gates still apply downstream.
     """
 
-    def __init__(self, on_command, on_wake=None, wake_word="xs",
+    def __init__(self, on_command, on_wake=None, wake_word="siri",
                  enabled=True, listen_fn=None, paused_fn=None,
                  chunk_pause=None, command_timeout=6,
                  low_resource=True):
         self.on_command = on_command
         self.on_wake = on_wake
-        self.wake_word = wake_word or "xs"
+        self.wake_word = wake_word or "siri"
         self.enabled = enabled
         self.listen_fn = listen_fn or _listen_chunk
         self.paused_fn = paused_fn or (lambda: False)
         self.low_resource = bool(low_resource)
-        # Low-resource: 4s chunks + 1.2s pause, backoff to 8s.
-        # Classic: 2s chunks + 0.4s pause, no backoff.
-        self.chunk_timeout = 4 if self.low_resource else 2
-        self.phrase_limit = 5 if self.low_resource else 4
-        self.base_pause = (1.2 if self.low_resource else 0.4)
+        # Faster hearing (v3.0): low-resource 2.5s chunks +
+        # 0.5s pause, backoff to 4s while silent; classic
+        # 1.5s chunks + 0.25s pause. Commands land sooner,
+        # silence still backs off so cost stays low.
+        self.chunk_timeout = 2.5 if self.low_resource else 1.5
+        self.phrase_limit = 4 if self.low_resource else 4
+        self.base_pause = (0.5 if self.low_resource else 0.25)
         self.chunk_pause = (self.base_pause if chunk_pause is None
                             else chunk_pause)
-        self.max_pause = 8.0 if self.low_resource else self.chunk_pause
+        self.max_pause = 4.0 if self.low_resource else self.chunk_pause
         self._pause = self.chunk_pause
         self.command_timeout = command_timeout
         self._stop = threading.Event()
@@ -152,7 +180,7 @@ class WakeListener:
         self._thread = threading.Thread(target=self._loop,
                                         daemon=True)
         self._thread.start()
-        return True, f"Listening for '{self.wake_word}'."
+        return True, "Listening for 'Siri' (or 'xs')."
 
     def stop(self):
         self._stop.set()
