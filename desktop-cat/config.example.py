@@ -92,11 +92,14 @@ ANIME_SITE = "animenana"
 # "" = search for ANIME_SITE instead.
 ANIME_SITE_URL = ""
 
-# Start with Windows: True = cat makes sure it opens itself
-# at login (a DesktopCat.bat in your Startup folder).
-# You can also just tell the cat "start with windows" /
-# "stop starting with windows" any time.
-START_WITH_WINDOWS = False
+# Start with Windows: True (default) = Nova opens himself
+# at login, and the first run puts his blue-cat icon on
+# your Desktop + Start Menu. False = never autostart.
+# Any time: say "install desktop icon" / "start with
+# windows" / "stop starting with windows", right-click
+# Nova (or his tray icon), or double-click
+# "Install Nova.bat" in this folder.
+START_WITH_WINDOWS = True
 
 # --- v2.5 settings ---
 # Wake name: say "Nova, ..." then your command - hands free

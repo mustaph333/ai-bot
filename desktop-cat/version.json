@@ -1,5 +1,5 @@
 {
-  "version": "3.2.1",
+  "version": "3.3.0",
   "files": [
     "main.py",
     "actions.py",
@@ -39,6 +39,10 @@
     "assets/pose-sleep.png.b64",
     "assets/pose-think.png.b64",
     "assets/pose-happy.png.b64",
-    "assets/pose-angry.png.b64"
+    "assets/pose-angry.png.b64",
+    "install_nova.py",
+    "Install Nova.bat",
+    "assets/nova.png.b64",
+    "assets/nova.ico.b64"
   ]
 }

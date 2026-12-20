@@ -39,20 +39,25 @@ CODE_FILES = {
     "skills.py", "updater.py", "watch.py", "startup.py",
     "wake.py", "gamemode.py", "briefing.py",
     "filebrain.py", "gamecoach.py", "phonelink.py", "tray.py",
-    "dive.py", "streamvision.py",
+    "dive.py", "streamvision.py", "install_nova.py",
+    "Install Nova.bat",
     "version.py", "tests.py",
     "config.example.py", "requirements.txt", "README.md",
 }
 # Bro's playbooks: skills/<name>.md only, strict name shape.
 SKILL_FILE_RE = re.compile(r"^skills/[a-z0-9][a-z0-9-]*\.md$")
-# Character sprites: assets/pose-<name>.png.b64 only
-# (base64 text on the wire, decoded to .png on disk).
+# Character sprites + Nova icon: assets/pose-<name>.png.b64,
+# assets/nova.png.b64, assets/nova.ico.b64 only (base64
+# text on the wire, decoded to the real file on disk).
 ASSET_FILE_RE = re.compile(
-    r"^assets/pose-[a-z0-9][a-z0-9-]*\.png\.b64$")
+    r"^assets/(pose-[a-z0-9][a-z0-9-]*\.png"
+    r"|nova\.(?:png|ico))\.b64$")
+ICO_SIGNATURE = b"\x00\x00\x01\x00"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Belt and braces: these are refused even if a manifest lists them.
 PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md",
-             "phone_queue.jsonl", "cat.log", "routines.json"}
+             "phone_queue.jsonl", "cat.log", "routines.json",
+             ".nova_installed"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -141,8 +146,11 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
                         b"".join(data.split()), validate=True)
                 except (binascii.Error, ValueError):
                     raise ValueError(f"not base64: {name}")
-                if not data.startswith(PNG_SIGNATURE):
-                    raise ValueError(f"not a PNG: {name}")
+                signature = (ICO_SIGNATURE
+                             if name.endswith(".ico.b64")
+                             else PNG_SIGNATURE)
+                if not data.startswith(signature):
+                    raise ValueError(f"bad asset bytes: {name}")
             downloads[_local_name(name)] = data
 
         changed = []

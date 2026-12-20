@@ -902,6 +902,10 @@ class CatUI:
                              command=self.on_stop)
         menu.add_separator()
         actions = self.menu_actions or {}
+        if actions.get("install_icon"):
+            menu.add_command(
+                label="Install desktop icon + autostart",
+                command=actions["install_icon"])
         if actions.get("start_with_windows"):
             menu.add_command(
                 label="Start with Windows",

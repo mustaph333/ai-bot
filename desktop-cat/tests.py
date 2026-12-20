@@ -1268,6 +1268,178 @@ class TestTray(unittest.TestCase):
             self.assertIn("pystray", msg)
 
 
+
+class TestNovaIconInstall(unittest.TestCase):
+    """v3.3: Nova.ico + Desktop/Start Menu/Startup icons."""
+
+    def _env(self, tmp):
+        return {"APPDATA": os.path.join(tmp, "AppData"),
+                "USERPROFILE": tmp}
+
+    def _fake_runner(self, scripts, fail=False):
+        class Result:
+            returncode = 1 if fail else 0
+            stderr = "boom" if fail else ""
+        def runner(script):
+            scripts.append(script)
+            if not fail:
+                # Simulate WScript.Shell writing the .lnk:
+                # path is the first quoted string in script.
+                import re
+                m = re.search(r"CreateShortcut\('([^']+)'\)",
+                              script)
+                if m:
+                    os.makedirs(os.path.dirname(m.group(1)),
+                                exist_ok=True)
+                    with open(m.group(1), "wb") as f:
+                        f.write(b"LNK")
+            return Result()
+        return runner
+
+    def test_icon_file_is_real_ico(self):
+        ico = startup.icon_path()
+        self.assertTrue(os.path.exists(ico))
+        with open(ico, "rb") as f:
+            self.assertEqual(f.read(4), b"\x00\x00\x01\x00")
+        try:
+            from PIL import Image
+            sizes = Image.open(ico).info.get("sizes", set())
+            self.assertIn((16, 16), sizes)
+            self.assertIn((256, 256), sizes)
+        except ImportError:
+            pass
+
+    def test_ensure_icon_regenerates_from_sprite(self):
+        tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(tmp, "assets"))
+        import shutil
+        shutil.copy(os.path.join("assets", "pose-idle.png"),
+                    os.path.join(tmp, "assets", "pose-idle.png"))
+        ico = startup.ensure_icon(tmp)
+        self.assertTrue(ico and os.path.exists(ico))
+        self.assertTrue(os.path.exists(
+            os.path.join(tmp, "assets", "nova.png")))
+
+    def test_shortcut_paths_and_script(self):
+        tmp = tempfile.mkdtemp()
+        paths = startup.shortcut_paths(self._env(tmp), "win32")
+        self.assertTrue(paths["desktop"].endswith(
+            os.path.join("Desktop", "Nova.lnk")))
+        self.assertTrue(paths["start_menu"].endswith(
+            os.path.join("Programs", "Nova.lnk")))
+        self.assertTrue(paths["startup"].endswith(
+            os.path.join("Programs", "Startup", "Nova.lnk")))
+        script = startup.shortcut_script(
+            paths["desktop"], base_dir=r"C:\Isaac's Cat",
+            pythonw=r"C:\Python\pythonw.exe",
+            icon=r"C:\Isaac's Cat\assets\nova.ico")
+        self.assertIn("WScript.Shell", script)
+        self.assertIn("pythonw.exe", script)
+        self.assertIn("main.py", script)
+        self.assertIn("nova.ico,0", script)
+        self.assertIn("Isaac''s Cat", script)  # PS escaping
+
+    def test_install_all_creates_three_shortcuts(self):
+        tmp = tempfile.mkdtemp()
+        env = self._env(tmp)
+        scripts = []
+        ok, msg = startup.install_all(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe",
+            runner=self._fake_runner(scripts))
+        self.assertTrue(ok, msg)
+        self.assertIn("Desktop icon", msg)
+        self.assertIn("autostart", msg)
+        for path in startup.shortcut_paths(env, "win32").values():
+            self.assertTrue(os.path.exists(path), path)
+        self.assertTrue(startup.autostart_enabled(env, "win32"))
+        self.assertEqual(len(scripts), 3)
+
+    def test_install_startup_shortcut_removes_legacy_bat(self):
+        tmp = tempfile.mkdtemp()
+        env = self._env(tmp)
+        bat = startup.startup_bat_path(env=env, platform="win32")
+        os.makedirs(os.path.dirname(bat), exist_ok=True)
+        open(bat, "w").write("old")
+        ok, _ = startup.install_startup(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe",
+            runner=self._fake_runner([]))
+        self.assertTrue(ok)
+        self.assertFalse(os.path.exists(bat))  # no double launch
+        self.assertTrue(os.path.exists(
+            startup.startup_shortcut_path(env, "win32")))
+
+    def test_install_startup_bat_fallback(self):
+        tmp = tempfile.mkdtemp()
+        env = self._env(tmp)
+        ok, msg = startup.install_startup(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe",
+            runner=self._fake_runner([], fail=True))
+        self.assertTrue(ok, msg)
+        bat = startup.startup_bat_path(env=env, platform="win32")
+        self.assertIn("pythonw.exe", open(bat).read())
+
+    def test_remove_startup_keeps_desktop_icon(self):
+        tmp = tempfile.mkdtemp()
+        env = self._env(tmp)
+        startup.install_all(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe",
+            runner=self._fake_runner([]))
+        ok, _ = startup.remove_startup(env=env, platform="win32")
+        self.assertTrue(ok)
+        self.assertFalse(startup.autostart_enabled(env, "win32"))
+        paths = startup.shortcut_paths(env, "win32")
+        self.assertTrue(os.path.exists(paths["desktop"]))
+        ok, msg = startup.uninstall_shortcuts(
+            env=env, platform="win32")
+        self.assertTrue(ok)
+        self.assertFalse(os.path.exists(paths["desktop"]))
+
+    def test_first_run_install_once_marker(self):
+        tmp = tempfile.mkdtemp()
+        env = self._env(tmp)
+        scripts = []
+        did, _ = startup.first_run_install(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe",
+            runner=self._fake_runner(scripts))
+        self.assertTrue(did)
+        self.assertTrue(os.path.exists(
+            startup.installed_marker_path(tmp)))
+        did, _ = startup.first_run_install(
+            base_dir=tmp, env=env, platform="win32",
+            pythonw=r"C:\Python\pythonw.exe",
+            runner=self._fake_runner(scripts))
+        self.assertFalse(did)  # deleted icon stays deleted
+        self.assertEqual(len(scripts), 3)
+
+    def test_install_graceful_off_windows(self):
+        ok, msg = startup.install_all(platform="linux")
+        self.assertFalse(ok)
+        self.assertIn("only works on Windows", msg)
+        self.assertTrue(
+            startup.acquire_single_instance(platform="linux"))
+
+    def test_router_and_updater_wiring(self):
+        parsed = router.parse_local("install desktop icon")
+        self.assertEqual(parsed["action"]["name"],
+                         "startup_install_all")
+        self.assertEqual(actions.classify_action(
+            {"name": "startup_install_all"}), actions.CAUTION)
+        self.assertTrue(actions.needs_confirmation(
+            {"name": "startup_install_all"}, dry_run=True))
+        for name in ("install_nova.py", "Install Nova.bat",
+                     "assets/nova.ico.b64",
+                     "assets/nova.png.b64"):
+            self.assertTrue(updater._is_safe_name(name), name)
+        for name in ("assets/evil.ico.b64", ".nova_installed",
+                     "assets/nova.exe.b64"):
+            self.assertFalse(updater._is_safe_name(name), name)
+
+
 class TestUpdaterV3(unittest.TestCase):
     def test_new_modules_deliverable_protected_stay(self):
         for name in ("filebrain.py", "gamecoach.py",

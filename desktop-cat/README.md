@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v3.2.1 — Nova on your PC, your own free AI agent, like bro
+# Desktop Cat 💙 v3.3.0 — Nova on your PC, your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,34 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "Nova, ...".
 Drag it anywhere. Right-click it (or the tray icon) for the menu.
 ```
+
+## What's new in v3.3.0 — Nova icon + autostart 🖥️
+
+Isaac asked: *"make him icon in pc so if i start up pc
+works automatically."* Done:
+
+- **Real Nova icon:** `assets/nova.ico` (blue-cat head,
+  16–256px) + `assets/nova.png`. Tray icon uses it too.
+- **First run installs everything once:** Desktop icon,
+  Start Menu entry, and autostart at Windows login
+  (`Nova.lnk` in your Startup folder → `pythonw main.py`,
+  no console window). A marker file (`.nova_installed`)
+  means an icon you delete stays deleted.
+- **One-click reinstall:** double-click **`Install Nova.bat`**
+  in this folder (installs + starts Nova). Options:
+  `python install_nova.py --no-autostart` / `--uninstall`.
+- **Voice/menu:** say **"install desktop icon"** (plan +
+  your Yes), or right-click Nova / his tray icon →
+  *Install desktop icon + autostart*.
+- **Settings toggle:** `START_WITH_WINDOWS = True` in
+  config.py (default) keeps autostart on; `False` = never
+  autostart. "stop starting with windows" removes
+  autostart only — the Desktop icon stays.
+- **No double cats:** a Windows mutex means double-clicking
+  the icon while Nova already runs does nothing.
+- Shortcut creation uses PowerShell + WScript.Shell (built
+  into Windows); if that ever fails, autostart falls back
+  to the old `DesktopCat.bat`.
 
 ## What's new in v3.2.1 — Nova wake name 💙
 
@@ -296,11 +324,12 @@ anime, or play ARC Raiders?"* — with three buttons:
 Once per start only — an auto-update restart won't greet
 twice. Off switch: `GREETING = False` in config.py.
 
-**Start with Windows:** tell the cat `start with windows`
-(plan first, your Yes) and it drops `DesktopCat.bat` in
-your Startup folder so it opens itself at login, no
-console window. `stop starting with windows` removes only
-that file. Or set `START_WITH_WINDOWS = True` in config.py.
+**Start with Windows:** since v3.3 Nova installs his
+Desktop/Start Menu icons + autostart on first run (see
+top). Tell the cat `start with windows` / `install
+desktop icon` (plan first, your Yes) any time;
+`stop starting with windows` removes autostart only.
+Toggle: `START_WITH_WINDOWS` in config.py (default True).
 
 ## What's new in v2.3 — gaming, drivers, anime 🎮
 
@@ -459,6 +488,7 @@ optional libraries never crash it — that feature just says so.
 | `run routine morning` / `my routines` | Routines |
 | `type mode` / `voice mode` | Voice/type switch |
 | `no, do X instead` / `stop` / Esc | Correct / stop mid-task |
+| `install desktop icon` | Desktop + Start Menu icons + autostart |
 | `start with windows` / `stop starting with windows` | Cat opens itself at login, or stops |
 | `remember that I study German at 21:00` | Learns a fact |
 | `I prefer short answers` | Learns a preference |

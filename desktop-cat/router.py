@@ -66,6 +66,15 @@ def parse_local(text, apps=(), folders=()):
                "daily briefing"):
         return {"briefing": True}
 
+    # --- Nova icon install (Desktop + Start Menu + boot) ---
+    if low in ("install desktop icon", "make a desktop icon",
+               "make desktop icon", "add desktop shortcut",
+               "put yourself on my desktop", "install nova",
+               "install yourself", "create desktop icon"):
+        return {"action": {"name": "startup_install_all"},
+                "reply": "I'll put my Nova icon on your "
+                         "Desktop and Start Menu and start "
+                         "myself at login -"}
     # --- start with Windows ---
     if low in ("start with windows", "start when windows starts",
                "open when my pc opens", "start on boot",

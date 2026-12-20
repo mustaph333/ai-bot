@@ -33,8 +33,9 @@ ALLOWED_ACTIONS = {
     "open_folder", "system_info", "set_reminder", "list_reminders",
     "take_note", "read_notes", "clipboard_get", "clipboard_set",
     "describe_screen",   # screenshot -> Gemini vision (read-only)
-    "startup_install",   # start with Windows (own .bat only)
-    "startup_remove",    # remove only that .bat
+    "startup_install",   # autostart Nova.lnk (bat fallback)
+    "startup_remove",    # remove autostart only
+    "startup_install_all",  # Desktop+Start Menu+autostart
     "click_at",          # click planned by vision (always confirm)
     "move_mouse",        # agent cursor move (always confirm)
     "scroll",            # mouse wheel (always confirm standalone)
@@ -76,6 +77,7 @@ _RISK = {
     "set_reminder": CAUTION, "take_note": CAUTION,
     "clipboard_set": CAUTION,
     "startup_install": CAUTION, "startup_remove": CAUTION,
+    "startup_install_all": CAUTION,
     "clipboard_get": DANGEROUS,   # clipboard may hold a password
     "type_text": DANGEROUS, "press_keys": DANGEROUS,
     "click_at": DANGEROUS, "move_mouse": DANGEROUS,
@@ -154,10 +156,12 @@ def describe_action(action):
         "click_at": "Click", "type_text": "Type",
         "move_mouse": "Move mouse to", "scroll": "Scroll",
         "press_keys": "Press keys",
-        "startup_install": "Start with Windows (add DesktopCat.bat"
-        " to your Startup folder)",
+        "startup_install": "Start with Windows (Nova icon in"
+        " your Startup folder)",
         "startup_remove": "Stop starting with Windows (remove"
-        " DesktopCat.bat from your Startup folder)",
+        " Nova from your Startup folder)",
+        "startup_install_all": "Install Nova icon on Desktop"
+        " + Start Menu + autostart at login",
         "find_file": "Find file", "open_file": "Open file",
         "summarise_file": "Summarise file",
         "game_coach": "FPS settings for",
@@ -419,10 +423,13 @@ def _dispatch(name, action, config, callbacks):
         ok, msg = cb(action)
         return ActionResult(ok, msg)
 
-    if name in ("startup_install", "startup_remove"):
+    if name in ("startup_install", "startup_remove",
+                "startup_install_all"):
         import startup as startup_module
         if name == "startup_install":
             ok, msg = startup_module.install_startup()
+        elif name == "startup_install_all":
+            ok, msg = startup_module.install_all()
         else:
             ok, msg = startup_module.remove_startup()
         return ActionResult(ok, msg)

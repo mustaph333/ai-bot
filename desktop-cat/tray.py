@@ -27,11 +27,18 @@ def tray_available():
 
 
 def _icon_image():
-    """Blue-cat idle sprite if present, else a blue disc."""
+    """Nova head icon (assets/nova.png) if present, else
+    the idle sprite, else a blue disc."""
     from PIL import Image, ImageDraw
-    sprite = os.path.join(HERE, "assets", "pose-idle.png")
+    for name in ("nova.png", "pose-idle.png"):
+        sprite = os.path.join(HERE, "assets", name)
+        try:
+            return (Image.open(sprite).convert("RGBA")
+                    .resize((64, 64)))
+        except Exception:
+            continue
     try:
-        return Image.open(sprite).convert("RGBA").resize((64, 64))
+        raise FileNotFoundError("no sprite")
     except Exception:
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
@@ -80,6 +87,8 @@ class TrayIcon:
                 item("Talk to Nova (xs)", "talk"),
                 item("Type instead...", "type"),
                 item("Settings (config.py)", "settings"),
+                item("Install desktop icon + autostart",
+                     "install_icon"),
                 item("Start with Windows", "start_with_windows"),
                 item("Stop starting with Windows",
                      "stop_starting_with_windows"),

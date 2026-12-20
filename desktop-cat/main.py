@@ -58,7 +58,9 @@ WATCH_REMINDERS = getattr(config, "WATCH_REMINDERS", True)
 GREETING = getattr(config, "GREETING", True)
 ANIME_SITE = getattr(config, "ANIME_SITE", "animenana")
 ANIME_SITE_URL = getattr(config, "ANIME_SITE_URL", "")
-START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", False)
+# Settings toggle: True (default) = Nova autostarts at
+# login + first run installs Desktop/Start Menu icons.
+START_WITH_WINDOWS = getattr(config, "START_WITH_WINDOWS", True)
 WAKE_WORD = getattr(config, "WAKE_WORD", "nova") or "nova"
 WAKE_ENABLED = getattr(config, "WAKE_ENABLED", True)
 WAKE_LOW_RESOURCE = getattr(config, "WAKE_LOW_RESOURCE", True)
@@ -108,6 +110,7 @@ class DesktopCat:
             sleeping_fn=lambda: bool(
                 getattr(getattr(self, "game", None), "active", False)),
             menu_actions={
+                "install_icon": self._menu_install_icon,
                 "start_with_windows": lambda: self._menu_startup(True),
                 "stop_starting_with_windows":
                     lambda: self._menu_startup(False),
@@ -179,6 +182,8 @@ class DesktopCat:
                     0, self.ui.open_input),
                 "settings": lambda: self.ui.root.after(
                     0, self._open_settings),
+                "install_icon": lambda: self.ui.root.after(
+                    0, self._menu_install_icon),
                 "start_with_windows": lambda: self.ui.root.after(
                     0, lambda: self._menu_startup(True)),
                 "stop_starting_with_windows":
@@ -200,7 +205,39 @@ class DesktopCat:
         fn = (startup.install_startup if install
               else startup.remove_startup)
         _ok, msg = fn()
+        if not install and START_WITH_WINDOWS:
+            msg += (" (config.py START_WITH_WINDOWS = True "
+                    "re-adds it - set False to keep it off.)")
         self._say(msg)
+
+    def _menu_install_icon(self):
+        def work():
+            _ok, msg = startup.install_all()
+            self.ui.root.after(0, lambda: self._say(msg))
+        threading.Thread(target=work, daemon=True).start()
+        self.ui.show_reply("Installing my Nova icon...",
+                           seconds=6)
+
+    def _ensure_icons_autostart(self):
+        """Background: first v3.3+ run installs Desktop +
+        Start Menu icons + autostart once (marker file);
+        after that the START_WITH_WINDOWS toggle just keeps
+        autostart present. Quiet; log only."""
+        try:
+            did, msg = startup.first_run_install()
+            if did:
+                actions.log(f"nova install: {msg}")
+                self.ui.root.after(0, lambda: self.ui.show_reply(
+                    "Nova icon is on your Desktop now, and "
+                    "I'll start myself when Windows starts.",
+                    seconds=14))
+                return
+            if (START_WITH_WINDOWS
+                    and not startup.autostart_enabled()):
+                ok, msg = startup.install_startup()
+                actions.log(f"autostart ensure: {ok} {msg}")
+        except Exception as exc:
+            actions.log(f"nova install failed: {exc}")
 
     def _open_settings(self):
         import subprocess
@@ -1435,10 +1472,17 @@ class DesktopCat:
         voice.speak(text, enabled=VOICE_OUT, voice_name=VOICE_NAME)
 
     def run(self):
+        # Icon + autostart double-clicks must not open a
+        # second cat. Auto-update restart waits a few sec
+        # for the old process to release the mutex.
+        wait = 5 if startup.already_greeted() else 0
+        if not startup.acquire_single_instance(
+                wait_seconds=wait):
+            return  # Nova already running
         if GAME_MODE:
             self.game.poll_once()  # know before greeting speaks
-        if START_WITH_WINDOWS:
-            startup.install_startup()  # quiet; no-op off Windows
+        threading.Thread(target=self._ensure_icons_autostart,
+                         daemon=True).start()
         if GREETING:
             self.ui.root.after(600, self._greet)
         elif not API_KEY:
