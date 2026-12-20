@@ -14,7 +14,11 @@
 #  (talk/type/start-with-Windows/settings/close).
 #  Smooth glowing blue rings pulse around him: breathing
 #  idle, waveform while listening, pulse while speaking,
-#  shimmer while thinking, dim in sleep. The dry-run
+#  shimmer while thinking, dim in sleep. v3.0.1 living-cat
+#  overlays on the exact sprite: blink, ear twitch, tail
+#  wag, mouth synced to speaking, head tilt following the
+#  mouse, happy bounce on task done, rising Zzz in sleep.
+#  ~30fps eased canvas, low CPU. The dry-run
 #  Yes/No safety popup stays - that is not a main button.
 # ============================================================
 
@@ -92,6 +96,16 @@ class CatUI:
         self._sleeping = False      # explicit sleep pose
         self._thinking = False      # think pose (waiting on brain)
         self._pose_override = None  # e.g. "wave" / "angry"
+        self._anim_t = 0.0          # seconds, blink/twitch/Zzz
+        self._next_blink = 2.2
+        self._blink_amt = 0.0
+        self._next_twitch = 4.5
+        self._twitch_ear = 1
+        self._twitch_amt = 0.0
+        self._look = [0.0, 0.0]     # eased head look -1..1
+        self._look_target = [0.0, 0.0]
+        self._bounce_at = -10.0     # anim_t of last celebrate
+        self._speech_level = 0.0    # mouth-sync estimate
         self._pose_until = 0.0
         self._sprites = {}          # pose -> PhotoImage (bluecat)
 
@@ -122,6 +136,8 @@ class CatUI:
         self.root.bind("<Control-space>", lambda e: self.open_input())
         # Right-click: menu (no visible buttons on the cat).
         self.canvas.bind("<Button-3>", self._show_menu)
+        # Head tilt follows the mouse over/near the cat.
+        self.canvas.bind("<Motion>", self._mouse_look)
 
         self._animate()
 
@@ -140,7 +156,37 @@ class CatUI:
     def set_speaking(self, seconds=4):
         """Happy eyes while a reply bubble is up."""
         self._speaking_until = time.monotonic() + max(1, seconds)
+        self._anim()._speech_level = 0.75
         self.note_activity()
+
+    def celebrate(self):
+        """Happy bounce: a task just finished."""
+        self._bounce_at = getattr(self, "_anim_t", 0.0)
+        self.set_pose("happy", seconds=3)
+
+    def _mouse_look(self, event):
+        self._look_target = [
+            max(-1.0, min(1.0, (event.x / CAT_SIZE - 0.5) * 2)),
+            max(-1.0, min(1.0, (event.y / CAT_SIZE - 0.5) * 2))]
+
+    def _anim(self):
+        """Lazy-init animation state (tests build UI bare)."""
+        if not hasattr(self, "_anim_t"):
+            self._anim_t = 0.0; self._next_blink = 2.2
+            self._blink_amt = 0.0; self._next_twitch = 4.5
+            self._twitch_ear = 1; self._twitch_amt = 0.0
+            self._look = [0.0, 0.0]; self._look_target = [0.0, 0.0]
+            self._bounce_at = -10.0; self._speech_level = 0.0
+        return self
+
+    def _bounce(self):
+        """(hop_px, squash) decaying double-hop after celebrate."""
+        t = self._anim_t - self._bounce_at
+        if t < 0 or t > 1.1:
+            return 0.0, 1.0
+        decay = 1 - t / 1.1
+        hop = abs(math.sin(t * math.pi * 2.2)) * decay * 16
+        return hop, 1 - 0.08 * decay * math.cos(t * math.pi * 4.4)
 
     def _load_sprites(self):
         """Load pose-*.png cut-outs, resized to fit the window.
@@ -312,20 +358,21 @@ class CatUI:
         mood = self._mood(eyes_closed)
         sprites = getattr(self, "_sprites", None) or {}
         if self.character == "bluecat" and sprites:
+            self._anim()
             pose = self._current_pose(eyes_closed)
             image = sprites.get(pose) or sprites["idle"]
             self.canvas.delete("all")
             self._draw_siri_glow(bob_y, eyes_closed)
-            self.canvas.create_image(
-                CAT_SIZE // 2, CAT_SIZE // 2 + bob_y, image=image)
+            hop, _squash = self._bounce()
+            cx = CAT_SIZE // 2 + round(self._look[0] * 5)
+            cy = (CAT_SIZE // 2 + bob_y - round(hop)
+                  + round(self._look[1] * 3))
+            self._draw_tail_wag(cx, cy, pose)
+            self.canvas.create_image(cx, cy, image=image)
+            if pose in ("idle", "happy", "wave"):
+                self._draw_face_overlays(cx, cy)
             if pose == "sleep":
-                lift = (self.bob // 6) % 6
-                self.canvas.create_text(
-                    CAT_SIZE - 24, 30 - lift, text="z",
-                    fill="#7fb8e8", font=("Segoe UI", 11, "bold"))
-                self.canvas.create_text(
-                    CAT_SIZE - 13, 17 - lift, text="Z",
-                    fill="#bfe3ff", font=("Segoe UI", 14, "bold"))
+                self._draw_zzz(cx, cy)
             return
         if self.character == "blackhole":
             self._draw_blackhole(bob_y, mood)
@@ -334,6 +381,69 @@ class CatUI:
         else:  # bluecat, the default
             self._draw_cat(bob_y, mood, _BLUE_CAT)
         self._draw_siri_glow(bob_y, eyes_closed)
+
+    def _draw_tail_wag(self, cx, cy, pose):
+        """Wagging tail behind the sprite, tip swinging."""
+        speed = 1.2 if pose == "sleep" else 3.4
+        wag = math.sin(self._anim_t * speed * math.pi) * 7
+        c = self.canvas
+        c.create_line(cx + 34, cy + 46, cx + 60 + wag * 0.6,
+                      cy + 44, cx + 58 + wag, cy + 18,
+                      smooth=True, fill="#1869e6", width=11,
+                      capstyle="round")
+        c.create_oval(cx + 52 + wag, cy + 11, cx + 64 + wag,
+                      cy + 23, fill="#82c3ff", outline="")
+
+    def _draw_face_overlays(self, cx, cy):
+        """Blink lids, ear twitch, speaking mouth on sprite.
+
+        Coordinates measured on the idle art (132px box):
+        ears ~(55,18)/(105,18) rel. centre, eyes y-16,
+        mouth y+8. Subtle overlays; sprite art untouched.
+        """
+        c = self.canvas
+        if self._twitch_amt:
+            ex = cx + (-24 if self._twitch_ear < 0 else 24)
+            flick = round(self._twitch_amt * 3 * self._twitch_ear)
+            c.create_polygon(ex - 8, cy - 38, ex + flick, cy - 58,
+                             ex + 8, cy - 38, fill="#1e7df5",
+                             outline="")
+            c.create_polygon(ex - 4, cy - 40, ex + flick, cy - 52,
+                             ex + 4, cy - 40, fill="#ff9eb5",
+                             outline="")
+        if self._blink_amt > 0.03:
+            for dx in (-19, 13):
+                eh = 13 * self._blink_amt
+                c.create_oval(cx + dx - 10, cy - 29, cx + dx + 10,
+                              cy - 29 + 2 * eh, fill="#1264eb",
+                              outline="")
+                c.create_arc(cx + dx - 10, cy - 29, cx + dx + 10,
+                             cy - 3, start=195, extent=150,
+                             style="arc", outline="#08235f",
+                             width=2)
+        speaking = time.monotonic() < self._speaking_until
+        if speaking and self._speech_level > 0.03:
+            open_amt = (0.3 + 0.7 * self._speech_level) * (
+                0.7 + 0.3 * math.sin(self._anim_t * 22))
+            mh = max(2, round(7 * open_amt))
+            c.create_oval(cx - 8, cy + 3, cx + 4, cy + 3 + 2 * mh,
+                          fill="#782346", outline="")
+            c.create_oval(cx - 5, cy + 3 + mh, cx + 1,
+                          cy + 3 + 2 * mh, fill="#ff8caa",
+                          outline="")
+
+    def _draw_zzz(self, cx, cy):
+        """Three Z's rising in a loop (tk has no alpha, so
+        colour steps pale->deep as each Z climbs)."""
+        colours = ("#bfe3ff", "#7fb8e8", "#3d7ac2")
+        for i in range(3):
+            t = (self._anim_t * 0.35 + i / 3.0) % 1.0
+            size = round(9 + t * 8)
+            self.canvas.create_text(
+                cx + 42 + round(t * 18), cy - 34 - round(t * 34),
+                text="z" if i == 0 else "Z",
+                fill=colours[min(2, int(t * 3))],
+                font=("Segoe UI", size, "bold"))
 
     def _draw_blackhole(self, bob_y, mood):
         c = self.canvas
@@ -473,10 +583,15 @@ class CatUI:
         for dx in (-18, 18):
             c.create_oval(cx + dx - 10, cy + 42, cx + dx + 10, cy + 56,
                           fill=fur, outline=dark, width=2)
-        # Ears + pink inner ears
-        c.create_polygon(cx - 34, cy - 26, cx - 40, cy - 54, cx - 11, cy - 39,
+        self._anim()
+        hx = round(self._look[0] * 4)  # head follows mouse
+        hy = round(self._look[1] * 2)
+        # Ears + pink inner ears (twitching ear flicks)
+        tw = round(self._twitch_amt * 3) if self._twitch_ear < 0 else 0
+        c.create_polygon(cx - 34 + hx, cy - 26 + hy, cx - 40 + hx - tw, cy - 54 + hy, cx - 11 + hx, cy - 39 + hy,
                          fill=fur, outline=dark, width=2)
-        c.create_polygon(cx + 34, cy - 26, cx + 40, cy - 54, cx + 11, cy - 39,
+        tw = round(self._twitch_amt * 3) if self._twitch_ear > 0 else 0
+        c.create_polygon(cx + 34 + hx, cy - 26 + hy, cx + 40 + hx + tw, cy - 54 + hy, cx + 11 + hx, cy - 39 + hy,
                          fill=fur, outline=dark, width=2)
         c.create_polygon(cx - 30, cy - 32, cx - 34, cy - 47, cx - 18, cy - 38,
                          fill=pink, outline="")
@@ -520,7 +635,8 @@ class CatUI:
         c.create_polygon(cx - 5, cy + 1, cx + 5, cy + 1, cx, cy + 7,
                          fill=pink, outline="")
         if mood == "happy":
-            c.create_arc(cx - 7, cy + 4, cx + 7, cy + 18,
+            mh = round(6 + 12 * self._speech_level)
+            c.create_arc(cx - 7, cy + 4, cx + 7, cy + 4 + mh,
                          start=200, extent=140, style="pieslice",
                          fill="#c25a7a", outline=dark, width=1)
         elif mood == "sleep":
@@ -544,13 +660,40 @@ class CatUI:
                               fill="white", width=1)
 
     def _animate(self):
-        """Gentle floating bob; blink every few seconds."""
+        """~30fps eased animation, low CPU: bob, blink,
+        ear twitch, look easing, mouth decay, bounce."""
+        self._anim()
+        dt = 0.033
+        self._anim_t += dt
         self.bob += 1
         bob_y = round(3 * math.sin(self.bob / 9.0))
+        t = self._anim_t
+        if t >= self._next_blink:
+            bt = (t - self._next_blink) / 0.18
+            self._blink_amt = (math.sin(bt * math.pi)
+                               if bt < 1 else 0.0)
+            if bt >= 1:
+                self._next_blink = t + 2.4 + (t * 7919 % 2.1)
+        if t >= self._next_twitch:
+            tt = (t - self._next_twitch) / 0.30
+            self._twitch_amt = (math.sin(tt * math.pi * 2)
+                                if tt < 1 else 0.0)
+            if tt >= 1:
+                self._twitch_ear = -self._twitch_ear
+                self._next_twitch = t + 4 + (t * 104729 % 5)
+        for i in (0, 1):  # ease look, drift back to centre
+            self._look[i] += (self._look_target[i]
+                              - self._look[i]) * 0.18
+            self._look_target[i] *= 0.985
+        if time.monotonic() < self._speaking_until:
+            self._speech_level = 0.45 + 0.35 * abs(
+                math.sin(t * 7.3))
+        else:
+            self._speech_level *= 0.85
         self.blink += 1
-        eyes_closed = (self.blink % 60) >= 57  # brief blink
+        eyes_closed = self._blink_amt > 0.55
         self._draw(bob_y, eyes_closed)
-        self.root.after(50, self._animate)  # smooth Siri pulse
+        self.root.after(33, self._animate)
 
     # ---------- dragging / clicking ----------
 
@@ -626,6 +769,8 @@ class CatUI:
             if lowered.startswith(("cancelled", "can't", "cannot",
                                    "refused", "no.")):
                 self.set_pose("angry", seconds=4)
+            elif lowered.startswith(("done", "opening", "✅", "🎉")):
+                self.celebrate()  # happy bounce, task done
         self.set_speaking(min(seconds, 9))
         self.root.after(0, lambda: self._show_reply(text, seconds))
 

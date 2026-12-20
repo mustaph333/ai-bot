@@ -7,6 +7,14 @@ long-press for settings.
 **Always hear** is on by default (2026-12-18): just talk, no wake word. His name is **Siri** now (2026-12-20): say **"Siri, open WhatsApp"** — anything after Siri is the command; bare "Siri" gets "Yes, Isaac?" then he listens. "x"/"xs" wake still works. He is xs your blue cat, not Apple's Siri. Mic beep muted.
 
 ## What he does
+## Animation (2026-12-20, version 2026.12.20.1)
+
+The exact blue-cat sprite is untouched; living-cat overlays
+draw on top at ~60fps with eased motion: blinking, ear
+twitches, a wagging tail, mouth opening with his voice,
+head tilt following your touch, a happy bounce when a task
+finishes, and rising Zzz while asleep.
+
 ## Improvements (2026-12-20, version 2026.12.20)
 - **Wake name Siri:** "Siri / hey Siri / ok Siri" + anything after =
   command; bare "Siri" → "Yes, Isaac?" + listen. Mishearings

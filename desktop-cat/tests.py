@@ -807,6 +807,35 @@ class TestCharacters(unittest.TestCase):
         kinds = [name for name, _, _ in ui3.canvas.calls]
         self.assertIn("create_polygon", kinds)
 
+    def test_living_animation_overlays(self):
+        ui = self._ui(character="bluecat")
+        ui._sprites = {pose: object() for pose in cat_ui.POSES}
+        ui._thinking = False; ui._pose_override = None
+        ui._pose_until = 0.0
+        ui._anim(); ui._anim_t = 5.0
+        ui._blink_amt = 0.9; ui._twitch_amt = 0.8
+        ui.celebrate()
+        hop, squash = ui._bounce()
+        self.assertGreaterEqual(hop, 0)
+        ui._anim_t = 5.25
+        self.assertGreater(ui._bounce()[0], 1)  # mid-hop
+        ui.set_speaking(5)
+        ui._draw(0, False)
+        kinds = [n for n, _, _ in ui.canvas.calls]
+        self.assertIn("create_image", kinds)     # exact sprite
+        self.assertIn("create_polygon", kinds)   # ear twitch
+        self.assertGreaterEqual(kinds.count("create_oval"), 4)
+        # Sleep: rising Zzz texts.
+        ui2 = self._ui(character="bluecat", sleeping_fn=lambda: True)
+        ui2._sprites = {pose: object() for pose in cat_ui.POSES}
+        ui2._thinking = False; ui2._pose_override = None
+        ui2._pose_until = 0.0
+        ui2._draw(0, False)
+        texts = [kw.get("text") for n, _, kw in ui2.canvas.calls
+                 if n == "create_text"]
+        self.assertIn("Z", texts)
+        self.assertIn("z", texts)
+
     def test_sprite_assets_are_transparent_pngs(self):
         import os
         for pose in cat_ui.POSES:

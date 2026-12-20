@@ -6,12 +6,15 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.view.Choreographer
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 enum class CatState { IDLE, LISTENING, THINKING, SPEAKING, SLEEP }
@@ -23,7 +26,10 @@ enum class CatState { IDLE, LISTENING, THINKING, SPEAKING, SLEEP }
  *  - listening: rings expand with your voice (mic RMS) + waveform bars
  *  - thinking:  slow orbiting shimmer
  *  - speaking:  brighter pulse in time with his voice
- *  - sleep:     dim, slow, small
+ *  - sleep:     dim, slow, small, rising Zzz
+ * Living-cat overlays on the exact sprite (art untouched):
+ * blink, ear twitch, tail wag, mouth synced to speechLevel,
+ * head tilt following touch, happy bounce on task done.
  * State changes ease in/out (values lerp every frame, ~60fps via
  * Choreographer), so nothing ever snaps.
  */
@@ -50,6 +56,21 @@ class SiriCatView(context: Context) : View(context) {
     private var catScale = 1f
     private var level = 0f         // smoothed mic level
     private var phase = 0f         // continuous time for sine waves
+    private var animTime = 0f      // seconds, drives blink/twitch/Zzz
+    private var nextBlinkAt = 2.2f
+    private var blinkAmt = 0f      // 0 open .. 1 closed
+    private var nextTwitchAt = 4.5f
+    private var twitchEar = 1      // -1 left, +1 right
+    private var twitchAmt = 0f
+    /** Touch look target -1..1, set by OverlayService. */
+    @Volatile var lookTargetX = 0f
+    @Volatile var lookTargetY = 0f
+    private var lookX = 0f
+    private var lookY = 0f
+    private var bounceStart = -10f // animTime of last celebrate()
+
+    /** Happy bounce: task done. Two decaying hops + squash. */
+    fun celebrate() { bounceStart = animTime }
     private var lastFrameNs = 0L
     private var running = false
 
@@ -63,6 +84,17 @@ class SiriCatView(context: Context) : View(context) {
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.argb(230, 120, 220, 255)
+    }
+    private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val zPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -121,6 +153,38 @@ class SiriCatView(context: Context) : View(context) {
         speech = if (sTarget > speech) ease(speech, sTarget, dt, 14f)
             else ease(speech, sTarget, dt, 3.5f)
         phase += dt * pulseSpeed
+        animTime += dt
+        // Blink: 180ms envelope every ~2.4-4.5s (not in sleep).
+        if (state != CatState.SLEEP && animTime >= nextBlinkAt) {
+            val t = (animTime - nextBlinkAt) / 0.18f
+            blinkAmt = if (t >= 1f) 0f else sin(t * PI.toFloat())
+            if (t >= 1f) nextBlinkAt = animTime + 2.4f +
+                ((animTime * 7919f) % 2.1f)
+        } else blinkAmt = 0f
+        // Ear twitch: quick 300ms flick, alternating ears.
+        if (state != CatState.SLEEP && animTime >= nextTwitchAt) {
+            val t = (animTime - nextTwitchAt) / 0.30f
+            twitchAmt = if (t >= 1f) 0f else sin(t * PI.toFloat() * 2f)
+            if (t >= 1f) {
+                twitchEar = -twitchEar
+                nextTwitchAt = animTime + 4f + ((animTime * 104729f) % 5f)
+            }
+        } else twitchAmt = 0f
+        // Head look eases toward touch, drifts back to centre.
+        lookX = ease(lookX, lookTargetX, dt, 5f)
+        lookY = ease(lookY, lookTargetY, dt, 5f)
+        lookTargetX = ease(lookTargetX, 0f, dt, 0.7f)
+        lookTargetY = ease(lookTargetY, 0f, dt, 0.7f)
+    }
+
+    /** Bounce offset/squash from celebrate(), decaying hops. */
+    private fun bounce(): Pair<Float, Float> {
+        val t = animTime - bounceStart
+        if (t < 0f || t > 1.1f) return 0f to 1f
+        val decay = 1f - t / 1.1f
+        val hop = abs(sin(t * PI.toFloat() * 2.2f)) * decay
+        return hop to (1f - 0.10f * decay *
+            cos(t * PI.toFloat() * 4.4f))
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -160,18 +224,27 @@ class SiriCatView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, baseR * 1.12f * breathe * (1f + voiceBoost * 0.5f), ringPaint)
         }
 
-        // The cat himself, breathing.
+        // The cat himself, breathing, tilting toward touch,
+        // bouncing when a task just finished.
         poseBitmap?.let { bmp ->
+            val (hop, squash) = bounce()
             val size = baseR * 2f * catScale * breathe
             val scale = size / max(bmp.width, bmp.height)
             val w = bmp.width * scale
-            val h = bmp.height * scale
-            val bob = sin(phase * 2f * PI.toFloat() * 0.5f) * baseR * 0.05f
-            canvas.drawBitmap(
-                bmp, null,
-                RectF(cx - w / 2f, cy - h / 2f + bob, cx + w / 2f, cy + h / 2f + bob),
-                bitmapPaint
-            )
+            val h = bmp.height * scale * squash
+            val bob = sin(phase * 2f * PI.toFloat() * 0.5f) *
+                baseR * 0.05f - hop * baseR * 0.38f
+            val left = cx - w / 2f + lookX * baseR * 0.10f
+            val top = cy - h / 2f + bob + lookY * baseR * 0.06f
+            val rect = RectF(left, top, left + w, top + h)
+            drawTailWag(canvas, rect, baseR)
+            canvas.save()
+            canvas.rotate(lookX * 7f + twitchAmt * twitchEar * 1.5f,
+                cx, cy + bob)
+            canvas.drawBitmap(bmp, null, rect, bitmapPaint)
+            drawFaceOverlays(canvas, rect)
+            canvas.restore()
+            if (state == CatState.SLEEP) drawZzz(canvas, cx, cy, baseR)
         }
 
         // Waveform bars under the cat: mic RMS while listening,
@@ -197,6 +270,104 @@ class SiriCatView(context: Context) : View(context) {
                 )
                 x += barW + gap
             }
+        }
+    }
+
+    /** Wagging tail drawn behind the sprite, tip swinging. */
+    private fun drawTailWag(canvas: Canvas, r: RectF, baseR: Float) {
+        val wagSpeed = if (state == CatState.SLEEP) 1.2f else 3.4f
+        val wag = sin(animTime * wagSpeed * PI.toFloat()) *
+            r.width() * 0.055f
+        val baseX = r.left + r.width() * 0.80f
+        val baseY = r.top + r.height() * 0.86f
+        val tipX = r.left + r.width() * 0.94f + wag
+        val tipY = r.top + r.height() * 0.70f - abs(wag) * 0.4f
+        val path = Path().apply {
+            moveTo(baseX, baseY)
+            quadTo(r.left + r.width() * 0.97f + wag * 0.6f,
+                r.top + r.height() * 0.86f, tipX, tipY)
+        }
+        strokePaint.color = Color.argb(235, 24, 105, 230)
+        strokePaint.strokeWidth = baseR * 0.17f
+        canvas.drawPath(path, strokePaint)
+        overlayPaint.color = Color.argb(235, 130, 195, 255)
+        canvas.drawCircle(tipX, tipY, baseR * 0.085f, overlayPaint)
+    }
+
+    /** Blink lids, ear twitch tip, speaking mouth — sprite
+     *  coordinates measured on the idle art; only on poses
+     *  with the same front-facing head. */
+    private fun drawFaceOverlays(canvas: Canvas, r: RectF) {
+        if (poseRes != R.drawable.pose_idle &&
+            poseRes != R.drawable.pose_happy &&
+            poseRes != R.drawable.pose_wave) return
+        val w = r.width(); val h = r.height()
+        fun px(fx: Float) = r.left + w * fx
+        fun py(fy: Float) = r.top + h * fy
+        // Ear twitch: small tip flick on the twitching ear.
+        if (twitchAmt != 0f) {
+            val ex = if (twitchEar < 0) 0.17f else 0.80f
+            val flick = twitchAmt * w * 0.018f * twitchEar
+            overlayPaint.color = Color.argb(255, 30, 125, 245)
+            val ear = Path().apply {
+                moveTo(px(ex - 0.055f), py(0.16f))
+                lineTo(px(ex) + flick, py(0.015f))
+                lineTo(px(ex + 0.055f), py(0.16f))
+                close()
+            }
+            canvas.drawPath(ear, overlayPaint)
+            overlayPaint.color = Color.argb(255, 255, 158, 181)
+            val inner = Path().apply {
+                moveTo(px(ex - 0.028f), py(0.14f))
+                lineTo(px(ex) + flick, py(0.055f))
+                lineTo(px(ex + 0.028f), py(0.14f))
+                close()
+            }
+            canvas.drawPath(inner, overlayPaint)
+        }
+        // Blink: blue lids sweep down over both eyes.
+        if (blinkAmt > 0.03f) {
+            for (ex in floatArrayOf(0.265f, 0.65f)) {
+                val ew = w * 0.115f; val eh = h * 0.105f
+                overlayPaint.color = Color.argb(255, 18, 100, 235)
+                canvas.drawOval(RectF(px(ex) - ew, py(0.385f) - eh,
+                    px(ex) + ew,
+                    py(0.385f) - eh + 2 * eh * blinkAmt), overlayPaint)
+                strokePaint.color = Color.argb(255, 8, 35, 95)
+                strokePaint.strokeWidth = w * 0.012f
+                canvas.drawArc(RectF(px(ex) - ew, py(0.385f) - eh,
+                    px(ex) + ew, py(0.385f) + eh),
+                    15f, 150f, false, strokePaint)
+            }
+        }
+        // Mouth opens with his voice while speaking.
+        if (state == CatState.SPEAKING && speech > 0.03f) {
+            val open = (0.25f + speech * 0.75f) *
+                (0.7f + 0.3f * sin(animTime * 22f))
+            val mw = w * 0.045f
+            val mh = h * 0.038f * open.coerceIn(0.1f, 1f)
+            overlayPaint.color = Color.argb(255, 120, 35, 70)
+            canvas.drawOval(RectF(px(0.462f) - mw, py(0.525f),
+                px(0.462f) + mw, py(0.525f) + 2 * mh), overlayPaint)
+            overlayPaint.color = Color.argb(255, 255, 140, 170)
+            canvas.drawOval(RectF(px(0.462f) - mw * 0.6f,
+                py(0.525f) + mh * 1.1f, px(0.462f) + mw * 0.6f,
+                py(0.525f) + 2 * mh), overlayPaint)
+        }
+    }
+
+    /** Three Z's rising and fading in a loop while asleep. */
+    private fun drawZzz(canvas: Canvas, cx: Float, cy: Float,
+                        baseR: Float) {
+        for (i in 0..2) {
+            val t = ((animTime * 0.35f + i / 3f) % 1f)
+            val alpha = (sin(t * PI.toFloat()) * 230f).toInt()
+                .coerceIn(0, 255)
+            zPaint.color = Color.argb(alpha, 170, 220, 255)
+            zPaint.textSize = baseR * (0.28f + t * 0.30f)
+            canvas.drawText("Z",
+                cx + baseR * (0.75f + t * 0.45f),
+                cy - baseR * (0.55f + t * 0.85f), zPaint)
         }
     }
 }

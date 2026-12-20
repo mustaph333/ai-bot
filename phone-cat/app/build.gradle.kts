@@ -13,8 +13,8 @@ android {
         targetSdk = 34
         // Bump BOTH on every push: the settings screen shows versionName,
         // so Isaac can tell at a glance if he has the latest build.
-        versionCode = 32
-        versionName = "2026.12.20"
+        versionCode = 33
+        versionName = "2026.12.20.1"
         // S9 is arm64; shipping one ABI keeps the APK small.
         ndk { abiFilters += "arm64-v8a" }
     }

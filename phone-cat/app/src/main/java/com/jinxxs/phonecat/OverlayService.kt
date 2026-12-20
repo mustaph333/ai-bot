@@ -618,6 +618,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         catView.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    catView.lookTargetX =
+                        ((e.x / catView.width) - 0.5f) * 2f
+                    catView.lookTargetY =
+                        ((e.y / catView.height) - 0.5f) * 2f
                     downX = e.rawX; downY = e.rawY
                     startX = catParams.x; startY = catParams.y
                     moved = false; longPressed = false
@@ -625,6 +629,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    catView.lookTargetX =
+                        ((e.x / catView.width) - 0.5f) * 2f
+                    catView.lookTargetY =
+                        ((e.y / catView.height) - 0.5f) * 2f
                     val dx = (e.rawX - downX).toInt(); val dy = (e.rawY - downY).toInt()
                     if (abs(dx) + abs(dy) > 18) {
                         moved = true
@@ -3128,6 +3136,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (destroyed || gen != controlFlowGen) return
         if (index >= steps.size) {
             setPose(R.drawable.pose_happy)
+            catView.celebrate()
             say("Done, Isaac.")
             captionAction("Done: $goal")
             recordHistory(goal, "Agent completed plan.")
@@ -3691,6 +3700,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val task = multiQueue.removeFirstOrNull()
         if (task == null) {
             if (multiTotal > 0) {
+                catView.celebrate()
                 say("Done, Isaac — all $multiTotal tasks.")
                 showCaption(
                     "Multi-task done: $multiTotal/$multiTotal.",

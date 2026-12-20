@@ -1,4 +1,4 @@
-# Desktop Cat 💙 v3.0.0 — Siri on your PC, your own free AI agent, like bro
+# Desktop Cat 💙 v3.0.1 — Siri on your PC, your own free AI agent, like bro
 
 A small blue cat on your Windows desktop that works like bro:
 **memory read before every reply → plan first (dry-run) →
@@ -9,6 +9,13 @@ a little attitude. Built by bro for Isaac. Cost: **0 DH**.
 No buttons. Click the cat → talk. Or just say "Siri, ...".
 Drag it anywhere. Right-click it (or the tray icon) for the menu.
 ```
+
+## What's new in v3.0.1 — living-cat animation ✨
+
+Exact blue-cat sprite untouched, overlays on top: blinking,
+ear twitches, wagging tail, mouth opening with his voice,
+head tilt following your mouse, happy bounce when a task
+finishes, rising Zzz in sleep. ~30fps eased canvas, low CPU.
 
 ## What's new in v3.0.0 — Siri wake, screen helper, file brain, phone link 🎙️
 
