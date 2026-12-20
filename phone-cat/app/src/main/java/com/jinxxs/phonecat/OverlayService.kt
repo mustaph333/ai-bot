@@ -831,7 +831,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val now = System.currentTimeMillis()
         if (now - Prefs.lastGreetingAt(this) < GREETING_GAP_MS) return
         Prefs.setLastGreetingAt(this, now)
-        val msg = "Welcome back, Isaac. How is your day? Want to watch anime, or play ARC Raiders?"
+        val msg = "Welcome back, Isaac. How is your day? What do you want to do?"
         handler.postDelayed({
             if (destroyed) return@postDelayed
             setPose(R.drawable.pose_wave)
