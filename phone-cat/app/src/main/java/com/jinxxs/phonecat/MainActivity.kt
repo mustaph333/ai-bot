@@ -39,6 +39,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var voiceSpinner: Spinner? = null
     private var voiceTouched = false
     private var wakeStatus: TextView? = null
+    private var wakeModelStatus: TextView? = null
+    private var wakeDownloadButton: Button? = null
     private var controlStatus: TextView? = null
     private var notifStatus: TextView? = null
     private var eyesStatus: TextView? = null
@@ -1156,10 +1158,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
 
         root.addView(label("How he listens", 16f, Color.WHITE))
+        root.addView(label(
+            "Bixby-like Nova wake is the new default: a small " +
+            "offline ear hears only \"Nova\" (screen on or off), " +
+            "then he listens for your command — like Bixby, but " +
+            "normal apps cannot use Samsung's wake chip, so this " +
+            "uses more battery than Bixby and the mic dot shows. " +
+            "Download the wake model once below (41 MB, Wi-Fi); " +
+            "until then he listens for \"Nova\" the old way, " +
+            "screen on only. Audio for wake detection never " +
+            "leaves this phone and is never saved.",
+            13f, Color.rgb(190, 215, 255)))
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val modeOptions = listOf(
+            Prefs.ListenMode.BIXBY_WAKE to
+                "Bixby-like \"Nova\" wake (default) — offline " +
+                "keyword spotting, screen on or off (toggle " +
+                "below). Say \"Nova\", hear the chime, say the " +
+                "command. Pauses: tap him, say \"sleep\", while " +
+                "he speaks, battery 10% or less screen-on / 20% " +
+                "or less screen-off unplugged. Less battery " +
+                "than Always hear, more than Bixby's chip.",
             Prefs.ListenMode.ALWAYS_HEAR to
-                "Always hear (default) — just talk, no wake word. " +
+                "Always hear — just talk, no wake word. " +
                 "He listens the whole time your screen is on (rings " +
                 "pulse, 5-second watchdog restarts him if a listen " +
                 "ever dies; no idle stop). Only stops: screen off, " +
@@ -1188,6 +1209,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     )
                     toast(
                         when (mode) {
+                            Prefs.ListenMode.BIXBY_WAKE ->
+                                if (NovaWake.isInstalled(this@MainActivity))
+                                    "Bixby wake on. Say \"Nova\"."
+                                else "Bixby wake on — download the " +
+                                    "wake model below for offline ears."
                             Prefs.ListenMode.ALWAYS_HEAR ->
                                 "Always hear on — just talk to him."
                             Prefs.ListenMode.WAKE_X ->
@@ -1195,6 +1221,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                             else -> "Tap-only. Tap him to talk."
                         }
                     )
+                    refreshWakeStatus()
                 }
             })
         }
@@ -1214,6 +1241,65 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 moveTaskToBack(true)
             }
         })
+
+        val wakeModelView = label("", 13f, Color.rgb(190, 215, 255))
+        wakeModelStatus = wakeModelView
+        root.addView(wakeModelView)
+        val downloadBtn = button(
+            "Download Nova wake model (~41 MB, Wi-Fi)") {
+            downloadWakeModel()
+        }
+        wakeDownloadButton = downloadBtn
+        root.addView(downloadBtn)
+        root.addView(button("Delete wake model (free the space)") {
+            NovaWake.deleteModel(this)
+            sendBroadcast(
+                Intent(OverlayService.ACTION_WAKE_CHANGED)
+                    .setPackage(packageName))
+            toast("Wake model deleted. Bixby wake falls back " +
+                "to screen-on listening for \"Nova\".")
+            refreshWakeStatus()
+        })
+        root.addView(CheckBox(this).apply {
+            text = "Hear \"Nova\" with screen off (like Bixby; " +
+                "more battery, pauses at 20% unplugged)"
+            setTextColor(Color.rgb(190, 215, 255))
+            isChecked = Prefs.wakeScreenOff(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setWakeScreenOff(this@MainActivity, on)
+                sendBroadcast(
+                    Intent(OverlayService.ACTION_WAKE_CHANGED)
+                        .setPackage(packageName))
+                toast(if (on) "Screen-off Nova wake on."
+                    else "Screen-off wake off — screen on only.")
+                refreshWakeStatus()
+            }
+        })
+        root.addView(label("Wake sensitivity", 14f, Color.WHITE))
+        val sensGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        listOf(
+            0 to "Low — fewer false wakes (TV/people), " +
+                "say Nova clear and close",
+            1 to "Normal (default)",
+            2 to "High — catches quiet/far Nova, " +
+                "more false wakes"
+        ).forEach { (level, text) ->
+            sensGroup.addView(RadioButton(this).apply {
+                this.text = text
+                setTextColor(Color.rgb(190, 215, 255))
+                isChecked = Prefs.wakeSensitivity(this@MainActivity) == level
+                setOnClickListener {
+                    Prefs.setWakeSensitivity(this@MainActivity, level)
+                    sendBroadcast(
+                        Intent(OverlayService.ACTION_WAKE_CHANGED)
+                            .setPackage(packageName))
+                    toast("Wake sensitivity saved.")
+                }
+            })
+        }
+        root.addView(sensGroup)
 
         root.addView(label("Teach xs my voice (experimental)", 16f, Color.WHITE))
         val voiceStatusView = label("", 13f, Color.rgb(190, 215, 255))
@@ -1247,15 +1333,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             toast("Voiceprint deleted from this phone.")
         })
         root.addView(label(
-            "Honest notes: always-hear keeps the mic loop running " +
-            "while your screen is on (0.8s restart after every " +
-            "phrase/error, 5s watchdog, beep muted, green mic dot " +
-            "still shows — Android privacy indicator, cannot be " +
-            "hidden). That is the biggest battery cost in the app: " +
-            "screen-on listening all day will drain the S9 faster, " +
-            "especially on mobile data (online recognizer). It " +
-            "stops only for screen-off, tap-pause, spoken sleep, " +
-            "while he speaks, or battery 10% or less unplugged. " +
+            "Honest notes: Bixby wake keeps the mic open but " +
+            "the offline decoder only runs when there is sound " +
+            "(energy gate), so silence is cheap; speech/TV wakes " +
+            "the decoder and can false-trigger — sensitivity " +
+            "Low helps. It is NOT Samsung's wake chip (normal " +
+            "apps cannot use it), so battery cost is real, " +
+            "especially screen-off all night unplugged (it " +
+            "pauses at 20%). Always-hear is the hungriest: " +
+            "recognizer loop while screen on, beep muted, " +
+            "green mic dot shows — Android privacy indicator, " +
+            "cannot be hidden. " +
             "Voice recognition is a simple pitch/timbre " +
             "voiceprint stored only on this phone — NOT security. " +
             "The live gate is paused because parallel mic capture " +
@@ -2111,6 +2199,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }.start()
     }
 
+    /** One-time 41 MB offline wake model download (Wi-Fi).
+     *  Verified by size + SHA-256 in NovaWake; progress here. */
+    private fun downloadWakeModel() {
+        val btn = wakeDownloadButton
+        btn?.isEnabled = false
+        wakeModelStatus?.text =
+            "Downloading wake model… keep Wi-Fi on."
+        Thread {
+            try {
+                NovaWake.download(this) { pct ->
+                    mainHandler.post {
+                        wakeModelStatus?.text =
+                            "Downloading wake model… $pct%"
+                    }
+                }
+                mainHandler.post {
+                    btn?.isEnabled = true
+                    toast("Wake model installed. Say \"Nova\".")
+                    sendBroadcast(
+                        Intent(OverlayService.ACTION_WAKE_CHANGED)
+                            .setPackage(packageName))
+                    refreshWakeStatus()
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    btn?.isEnabled = true
+                    toast("Wake model download failed: " +
+                        (e.message ?: "try again on Wi-Fi"))
+                    refreshWakeStatus()
+                }
+            }
+        }.start()
+    }
+
     private fun refreshWakeStatus() {
         val view = wakeStatus ?: return
         fun ago(at: Long): String {
@@ -2123,10 +2245,31 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         val mode = when (Prefs.listenMode(this)) {
+            Prefs.ListenMode.BIXBY_WAKE ->
+                if (NovaWake.isInstalled(this))
+                    "Bixby-like Nova wake (offline" +
+                        (if (Prefs.wakeScreenOff(this))
+                            ", screen off too" else ", screen on") +
+                        ")"
+                else "Bixby-like Nova wake (model missing — " +
+                    "fallback, screen on)"
             Prefs.ListenMode.ALWAYS_HEAR -> "always hear (just talk)"
             Prefs.ListenMode.WAKE_X -> "wake word x"
             else -> "tap only (listening OFF)"
         }
+        wakeModelStatus?.text =
+            if (NovaWake.isInstalled(this))
+                "Wake model: installed " +
+                    "(${NovaWake.installedSizeMb(this)} MB on phone, " +
+                    "offline, free). Say \"Nova\" — chime, then command."
+            else
+                "Wake model: NOT downloaded yet. Tap Download " +
+                    "(~41 MB, Wi-Fi once). Until then Bixby wake " +
+                    "uses the old recognizer loop, screen on only."
+        wakeDownloadButton?.text =
+            if (NovaWake.isInstalled(this))
+                "Wake model installed — download again"
+            else "Download Nova wake model (~41 MB, Wi-Fi)"
         val err = Prefs.wakeError(this)
         view.text = "Hearing status: $mode. " +
             "Last listen session: ${ago(Prefs.wakeSessionAt(this))}. " +

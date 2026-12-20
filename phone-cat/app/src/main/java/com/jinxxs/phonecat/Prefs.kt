@@ -120,37 +120,47 @@ object Prefs {
             if (name in EdgeTts.VOICES) name else EdgeTts.DEFAULT_VOICE
         ).apply()
 
-    /** How xs listens. ALWAYS_HEAR (default since 2026-12-18):
-     *  continuous listening, every clear phrase is a command, no
-     *  wake word needed. WAKE_X: only phrases starting with "x"
-     *  (or xs variants). TAP_ONLY: mic only on tap.
+    /** How xs listens. BIXBY_WAKE (default since 2026-12-20,
+     *  Isaac: "i want him to hear like bixby"): a small offline
+     *  keyword spotter (Vosk grammar, energy-gated) hears only
+     *  "Nova", then the normal recognizer opens for the command.
+     *  ALWAYS_HEAR: continuous recognizer, every clear phrase is
+     *  a command. WAKE_X: recognizer loop, only x/xs phrases
+     *  count. TAP_ONLY: mic only on tap.
      *  LOW_BATTERY/ALWAYS are legacy values, mapped to WAKE_X. */
-    enum class ListenMode { ALWAYS_HEAR, WAKE_X, TAP_ONLY, LOW_BATTERY, ALWAYS }
+    enum class ListenMode {
+        BIXBY_WAKE, ALWAYS_HEAR, WAKE_X, TAP_ONLY, LOW_BATTERY, ALWAYS
+    }
 
     /**
-     * v6 migration (2026-12-18): Isaac ordered "just x, always hear"
-     * because "xs" was not caught. First read after this update
-     * forces ALWAYS_HEAR once, overriding older choices. Only an
-     * explicit settings pick after this update (listen_explicit_v6)
-     * sticks and is never overridden again.
+     * v7 migration (2026-12-20): Isaac asked for Bixby-like
+     * hearing, so first read after this update forces BIXBY_WAKE
+     * once, overriding older choices. Only an explicit settings
+     * pick after this update (listen_explicit_v7) sticks and is
+     * never overridden again. Until the offline wake model is
+     * downloaded in settings, BIXBY_WAKE falls back to the
+     * recognizer wake loop (screen on), so he never goes deaf.
      */
     fun listenMode(ctx: Context): ListenMode {
         val p = prefs(ctx)
-        if (!p.getBoolean("listen_default_v6", false) &&
-            !p.getBoolean("listen_explicit_v6", false)
+        if (!p.getBoolean("listen_default_v7", false) &&
+            !p.getBoolean("listen_explicit_v7", false)
         ) {
             p.edit()
-                .putString("listen_mode", ListenMode.ALWAYS_HEAR.name)
+                .putString("listen_mode", ListenMode.BIXBY_WAKE.name)
+                .putBoolean("listen_default_v7", true)
+                .putBoolean("listen_default_notice_v7", true)
                 .putBoolean("listen_default_v6", true)
                 .putBoolean("listen_default_v5", true)
-                .putBoolean("listen_default_notice_v6", true)
+                .putBoolean("listen_default_notice_v6", false)
                 .remove("listen_default_notice_v5")
                 .apply()
-            return ListenMode.ALWAYS_HEAR
+            return ListenMode.BIXBY_WAKE
         }
-        val saved = p.getString("listen_mode", null) ?: return ListenMode.ALWAYS_HEAR
+        val saved = p.getString("listen_mode", null)
+            ?: return ListenMode.BIXBY_WAKE
         val mode = try { ListenMode.valueOf(saved) } catch (_: Exception) {
-            ListenMode.ALWAYS_HEAR
+            ListenMode.BIXBY_WAKE
         }
         return when (mode) {
             ListenMode.LOW_BATTERY, ListenMode.ALWAYS -> ListenMode.WAKE_X
@@ -158,11 +168,11 @@ object Prefs {
         }
     }
 
-    /** True once, after v6 switched the default to always-hear. */
+    /** True once, after v7 switched the default to Bixby wake. */
     fun consumeListenDefaultNotice(ctx: Context): Boolean {
         val p = prefs(ctx)
-        val show = p.getBoolean("listen_default_notice_v6", false)
-        if (show) p.edit().putBoolean("listen_default_notice_v6", false).apply()
+        val show = p.getBoolean("listen_default_notice_v7", false)
+        if (show) p.edit().putBoolean("listen_default_notice_v7", false).apply()
         return show
     }
 
@@ -170,15 +180,34 @@ object Prefs {
     fun setListenMode(ctx: Context, mode: ListenMode) =
         prefs(ctx).edit()
             .putString("listen_mode", mode.name)
+            .putBoolean("listen_default_v7", true)
+            .putBoolean("listen_explicit_v7", true)
             .putBoolean("listen_default_v6", true)
             .putBoolean("listen_explicit_v6", true)
             .putBoolean("listen_default_v5", true)
             .putBoolean("listen_explicit_v5", true)
+            .putBoolean("listen_default_notice_v7", false)
             .putBoolean("listen_default_notice_v6", false)
             .remove("listen_default_notice_v5")
             .apply()
 
-    // ---- voiceprint (experimental speaker check, local only) ----
+    /** Bixby wake with the screen off (default ON, like Bixby).
+     *  Costs more battery than screen-on only; the wake engine
+     *  still pauses at <=20% unplugged with the screen off. */
+    fun wakeScreenOff(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("wake_screen_off", true)
+    fun setWakeScreenOff(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("wake_screen_off", on).apply()
+
+    /** Bixby wake sensitivity: 0 low (fewer false wakes),
+     *  1 normal (default), 2 high (catches quiet/far "Nova"). */
+    fun wakeSensitivity(ctx: Context): Int =
+        prefs(ctx).getInt("wake_sensitivity", 1).coerceIn(0, 2)
+    fun setWakeSensitivity(ctx: Context, level: Int) =
+        prefs(ctx).edit()
+            .putInt("wake_sensitivity", level.coerceIn(0, 2)).apply()
+
+ (experimental speaker check, local only) ----
     fun voicePrint(ctx: Context): String = prefs(ctx).getString("voice_print", "") ?: ""
     fun setVoicePrint(ctx: Context, serialized: String) =
         prefs(ctx).edit().putString("voice_print", serialized).apply()

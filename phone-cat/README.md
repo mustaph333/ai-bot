@@ -2,9 +2,14 @@
 
 Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
-he listens while your screen is on; tap him to pause/resume, drag to move,
-long-press for settings.
-**Always hear** is on by default (2026-12-18): just talk, no wake word. His phone name is **Nova** now (2026-12-20): say **"Nova, open WhatsApp"** — anything after Nova is the command; bare "Nova" gets "Yes, Isaac?" then he listens. "Siri"/"x"/"xs" still work as phone wake aliases. He is Nova, xs your blue cat. PC cat is Nova too, with Siri/x/xs aliases. Mic beep muted.
+tap him to pause/resume, drag to move, long-press for settings.
+**Bixby-like "Nova" wake** is the default (2026-12-20, version
+2026.12.20.7): say **"Nova"**, hear the chime, say the command —
+screen on or off. One-time setup: settings → **How he listens** →
+**Download Nova wake model** (~41 MB, Wi-Fi once). Until then he
+listens for "Nova" the old way, screen on only. Always-hear,
+wake-word "x" and tap-only are still in settings. He is Nova, xs
+your blue cat. PC cat is Nova too. Mic beep muted.
 
 ## What he does
 ## Animation (2026-12-20, version 2026.12.20.1)
@@ -375,7 +380,36 @@ Settings → **Companion** — every part has its own switch.
   by voice once per level per day, unplugged only. No other nagging.
 - No idle sleep: while the screen is on he keeps listening and the
   rings keep pulsing. Sleep pose only after you say "sleep".
-- **Always hear (default)** — Isaac's orders 2026-12-18 ("just make
+- **Bixby-like "Nova" wake (default, 2026.12.20.7)** — Isaac:
+  "i want him to hear like bixby". Honest split: Bixby uses a
+  Samsung low-power wake chip normal apps cannot touch, so Nova
+  uses the closest free route: an **offline keyword spotter**
+  (Vosk small English model, grammar restricted to "nova" /
+  "hey nova" / "ok nova" + [unk], Apache-2.0, no account/key)
+  that hears only his name, chimes, then opens the normal
+  recognizer for the command. Setup once: settings → **How he
+  listens** → **Download Nova wake model** (~41 MB download,
+  71 MB on phone, SHA-256 verified, app-private; delete button
+  frees it). Until downloaded — or if the ear ever fails — he
+  falls back to the recognizer wake loop, screen on, and says
+  why. **Low battery:** mic stays open (mic dot shows) but the
+  decoder only runs while there is sound (energy gate +
+  adaptive noise floor + 0.6s pre-roll), so silence is cheap;
+  speech/TV wakes the decoder and can false-trigger (sensitivity
+  **Low/Normal/High** in settings). **Screen off:** toggle on by
+  default like Bixby (microphone foreground service + partial
+  wake lock only in the dark); pauses at **20% battery or less
+  unplugged** screen-off (10% screen-on), tap-pause, spoken
+  "sleep", while he speaks/thinks, and during voice enrollment.
+  Wake audio never leaves the phone and is never saved.
+  Researched alternatives: openWakeWord is smaller (~2.8 MB
+  models, "Nova" models exist) but downloads need a sign-in on
+  openwakeword.com (personal/non-commercial), so Nova cannot
+  fetch one himself — a future upgrade if Isaac downloads a
+  model; Porcupine custom keywords need Picovoice's paid tier.
+  Samsung battery tip still applies: if the ear dies screen-off,
+  set xs Battery → **Unrestricted**.
+- **Always hear** — Isaac's orders 2026-12-18 ("just make
   it x and always hear", then "when he is idle not listening i want
   him to listen as long my screen is on"): continuous listening
   loop for the whole screen-on time, mic restarts 0.8s after each
@@ -393,8 +427,8 @@ Settings → **Companion** — every part has its own switch.
   stripped, bare "x" gets "Yes, Isaac?", single stray words and
   his own TTS echo are ignored, and the caption shows what he
   heard (live partials too). On start he shows "Always hearing
-  you — just talk". Settings: **Always hear / Wake word "x" /
-  Tap only** — an explicit pick sticks across updates; the
+  you — just talk". Settings: **Bixby-like "Nova" wake /
+  Always hear / Wake word "x" / Tap only** — an explicit pick sticks across updates; the
   one-time default only overrides older choices.
   - **Wake word "x"**: he still listens whenever the screen is on,
     but only phrases starting with x/ex/eggs/axis/hey x (xs
@@ -513,7 +547,7 @@ Settings → **Companion** — every part has its own switch.
   reads markdown, emoji or links out loud.
 
 ## Voice commands (hands-free)
-Just talk (always-hear default), say **"x"** then the command (wake-x mode), or tap the cat and speak. Voice only — there is no typing.
+Say **"Nova"**, hear the chime, say the command (Bixby wake default). Or just talk (always-hear), say **"x"** then the command (wake-x mode), or tap the cat and speak. Voice only — there is no typing.
 
 | Say | He does |
 |---|---|
@@ -672,7 +706,11 @@ The APK is built by GitHub Actions, free:
    question — he queues it; turn airplane mode off and he
    answers it by himself. For full offline hearing, download
    offline English in phone speech settings.
-5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
+5. **Bixby ears (one tap):** settings → **How he listens** →
+   **Download Nova wake model** (~41 MB, Wi-Fi). Then say
+   **"Nova"** screen on or off — chime, then your command.
+   Optional: pick another listening mode (Always hear /
+   Wake word "x" / Tap only); your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
 6. **His voice**: nothing to download or pick. Gemini cloud
    speaks first (needs your key, step 1), Edge Andrew is the
    free fallback, phone voice is emergency only. Tap
@@ -796,11 +834,11 @@ Stop him anytime: open the app → **Stop floating cat**.
   stopped reliable hearing/answering, so no parallel capture or
   voice-check caption runs. Enrollment still saves a voiceprint
   (recognition is paused while recording samples), but it does not
-  filter voices yet. Tap-to-talk is the cheap way. There is no
-  free magic wake word like "Hey Google" — that uses a special chip
-  normal apps cannot use. Screen-on listening, the 10% battery
-  floor and 0.8s restarts keep the cost bounded, not zero — expect
-  noticeably faster drain while the screen stays on.
+  filter voices yet. Tap-to-talk is the cheap way. Bixby wake is
+  the middle ground: offline keyword spotting with an energy
+  gate, cheaper than always-hear, dearer than Bixby's special
+  chip (normal apps cannot use it) — screen-off all night
+  unplugged will cost real battery, hence the 20% floor.
 - **Mic beep / green dot over and over?** That is Android's privacy indicator —
   it appears (and some phones beep) every time any app opens the microphone.
   Always-hear/wake-x must reopen the mic in a loop, so the
@@ -809,12 +847,10 @@ Stop him anytime: open the app → **Stop floating cat**.
   recognizer start/end (including natural results/errors and cancels)
   and restores their exact prior mute states — ringtone never touched,
   a stream you muted yourself stays muted, overlapping windows extend
-  instead of restoring early. Always-hear is the default after
-  this update, restarting the mic 0.8s after each listen/error
-  with a 5s watchdog behind it, for as long as the screen is on.
-  He pauses only while speaking/thinking, after tap-pause, for
-  5 minutes after "sleep", while the screen is off, and at 10%
-  battery or less unplugged. Pick
+  instead of restoring early. Bixby-like "Nova" wake is the
+  default after this update (offline ear, screen on or off,
+  5s watchdog behind it); always-hear/wake-x restart the mic
+  0.8s after each listen/error while the screen is on. Pick
   tap-only in settings if you want the mic to open only on tap; your
   explicit pick sticks across updates.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.
@@ -835,4 +871,4 @@ Stop him anytime: open the app → **Stop floating cat**.
 Android Studio: open this folder, Run ▶. Or command line with JDK 17 + Android SDK 34:
 `gradle assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
 
-Project: Kotlin, single module, minSdk 26 (Android 8+), no third-party libraries.
+Project: Kotlin, single module, minSdk 26 (Android 8+). One third-party library: Vosk Android 0.3.75 (Apache-2.0) for the offline Nova wake ear; its model downloads in-app, not bundled.

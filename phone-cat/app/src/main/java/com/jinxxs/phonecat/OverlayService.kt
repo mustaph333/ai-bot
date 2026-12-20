@@ -22,6 +22,8 @@ import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -62,12 +64,13 @@ import kotlin.math.abs
  *  - Tap the cat        -> stop/resume ambient listening (tap-only: talk/stop).
  *  - Drag               -> move him.
  *  - Long-press         -> open settings (key / voice / permissions live there).
- *  - Always hear        -> default since 2026-12-18: continuous
- *                          listening for as long as the screen is on,
- *                          every clear phrase is a command (no wake
- *                          word; "x" variants also work). Or wake-word
- *                          "x" only, or tap only. A 5s watchdog revives
- *                          the recognizer if a session ever dies.
+ *  - Bixby wake         -> default since 2026-12-20: offline
+ *                          keyword spotter hears only "Nova"
+ *                          (screen on or off), then the recognizer
+ *                          opens for the command. Always-hear,
+ *                          wake-word "x", and tap-only remain in
+ *                          settings. A 5s watchdog revives
+ *                          whichever ear should be running.
  * A small caption under the cat shows what he heard/said, then fades away.
  */
 class OverlayService : Service(), TextToSpeech.OnInitListener {
@@ -83,6 +86,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private lateinit var cloudTts: GeminiTts
     private lateinit var edgeTts: EdgeTts
     private var recognizer: SpeechRecognizer? = null
+    // Bixby-like offline wake ear (NovaWake.kt). Created in
+    // onCreate; pauses whenever Nova speaks / a command listen
+    // owns the mic, resumes after. If it ever fails, the
+    // recognizer wake loop covers for 10 minutes (screen on).
+    private var novaWake: NovaWakeEngine? = null
+    private var novaWakeFailedUntil = 0L
+    private var bixbyModelNoticeShown = false
+    private var wakeLock: PowerManager.WakeLock? = null
     private var listeningForCommand = false
     private var destroyed = false
     private val handler = Handler(Looper.getMainLooper())
@@ -266,7 +277,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    // One of the only stops: screen off.
+                    // Screen off stops always-hear/wake-x. Bixby
+                    // wake keeps hearing "Nova" screen-off (his
+                    // toggle, battery gate still applies).
                     screenOn = false
                     UsagePatterns.onScreenOff(this@OverlayService)
                     // Sentry grace restarts at lock: 10s to
@@ -279,6 +292,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     handler.removeCallbacks(wakeRunnable)
                     cancelWakeSession()
                     catView.micLevel = 0f
+                    if (bixbyWakeMode() && Prefs.wakeScreenOff(
+                            this@OverlayService) &&
+                        NovaWake.isInstalled(this@OverlayService)
+                    ) {
+                        // Bixby ear takes over for the dark screen.
+                        resumeListeningNow()
+                    }
                     refreshListeningVisual()
                 }
                 Intent.ACTION_SCREEN_ON -> {
@@ -354,6 +374,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         // A settings pick is an explicit resume.
                         manualListeningPaused = false
                         wakeBackoffMs = WAKE_RESTART_MS
+                        novaWakeFailedUntil = 0L
+                        bixbyModelNoticeShown = false
+                        if (!bixbyWakeMode()) {
+                            // Leaving Bixby mode frees the model RAM.
+                            novaWake?.shutdown()
+                        }
+                        cancelWakeSession()
                         resumeListeningNow(showCaption = true)
                     } else {
                         manualListeningPaused = false
@@ -381,7 +408,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                 refreshListeningVisual()
                                 if (screenOn && !manualListeningPaused) {
                                     showCaption(
-                                        "Listening paused — battery 10% or less. " +
+                                        "Listening paused — battery low. " +
                                             "Plug in, or tap me to talk.",
                                         6000
                                     )
@@ -417,7 +444,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         private const val WAKE_RESTART_MS = 800L // every error/no-match restarts here
         private const val WAKE_RECHECK_MS = 800L // guard re-check, never a dead loop
         private const val WATCHDOG_MS = 5000L    // screen-on listening watchdog
-        private const val LOW_BATTERY_MIN_PCT = 10 // only <=10% unplugged pauses
+        private const val LOW_BATTERY_MIN_PCT = 10 // screen on: <=10% unplugged pauses
+        private const val LOW_BATTERY_SCREEN_OFF_PCT = 20 // Bixby ear, screen off
         private const val SLEEP_PAUSE_MS = 5 * 60 * 1000L // spoken "sleep" only
         private const val GREETING_GAP_MS = 6 * 60 * 60 * 1000L
         private const val SAY_DEDUPE_MS = 30000L
@@ -461,7 +489,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         CrashLog.install(this)
         isRunning = true
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        startForeground(1, buildNotification())
+        startForegroundWithMic()
+        novaWake = NovaWakeEngine(
+            this,
+            onWake = { handler.post { onNovaWakeHeard() } },
+            onError = { why -> handler.post { onNovaWakeError(why) } },
+            onLevel = { level ->
+                handler.post {
+                    if (!destroyed && screenOn && !speaking &&
+                        !listeningForCommand
+                    ) {
+                        catView.micLevel = level * 0.7f
+                    }
+                }
+            }
+        )
         cloudTts = GeminiTts(handler)
         edgeTts = EdgeTts(this, handler)
         tts = TextToSpeech(this, this)
@@ -519,8 +561,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 ) {
                     refreshListeningVisual()
                     showCaption(
-                        if (alwaysHear()) "Listening… always hearing you"
-                        else "Listening for \"x\"…", 4000)
+                        when {
+                            alwaysHear() ->
+                                "Listening… always hearing you"
+                            bixbyWakeMode() &&
+                                NovaWake.isInstalled(this) ->
+                                "Listening for \"" +
+                                    Prefs.assistantName(this) +
+                                    "\" — offline, like Bixby"
+                            bixbyWakeMode() ->
+                                "Say \"Nova\" — download the wake " +
+                                    "model in settings for Bixby ears"
+                            else -> "Listening for \"x\"…"
+                        }, 4000)
                     backToIdle(4200)
                 }
             }, 1200)
@@ -528,9 +581,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (Prefs.consumeListenDefaultNotice(this)) {
             handler.postDelayed({
                 if (!destroyed) showCaption(
-                    "Now I always hear you — just talk, no wake word. " +
-                    "Say \"x\" anytime too. Beep muted; change listening " +
-                    "in settings (long-press me).",
+                    "Now I hear like Bixby — say \"Nova\" and I " +
+                    "listen. Download the wake model in settings " +
+                    "(long-press me, How he listens) for offline " +
+                    "ears, screen off too.",
                     9000
                 )
             }, 3500)
@@ -587,6 +641,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         isRunning = false
         NotificationHub.listener = null
         NotificationHub.callListener = null
+        novaWake?.shutdown()
+        releaseWakeLock()
         stopFindRing() // never leave the find-my-phone ring on
         sentryDetector?.stop()
         stopSentryAlarm()
@@ -614,6 +670,38 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 
+    /**
+     * Foreground service with the microphone type, so the
+     * Bixby wake ear may keep the mic with the screen off
+     * (Android 10+ while-in-use rule; type declared in the
+     * manifest). If mic permission is not granted yet, fall
+     * back to specialUse — granting it and restarting the cat
+     * upgrades the type. Never crash the cat over this.
+     */
+    private fun startForegroundWithMic() {
+        val notif = buildNotification()
+        val micGranted = checkSelfPermission(
+            Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (micGranted && Build.VERSION.SDK_INT >= 29) {
+            try {
+                val type =
+                    if (Build.VERSION.SDK_INT >= 34)
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    else
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                startForeground(1, notif, type)
+                return
+            } catch (_: Exception) {
+                // Older/OEM quirk: plain foreground still works
+                // screen-on; Bixby ear reports honestly if the
+                // mic comes back silent/busy.
+            }
+        }
+        startForeground(1, notif)
+    }
+
     // ---------- notification (keeps foreground service alive) ----------
     private fun buildNotification(): Notification {
         val channelId = "xs_cat"
@@ -627,7 +715,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         )
         return Notification.Builder(this, channelId)
             .setContentTitle("xs is with you")
-            .setContentText("Tap the blue cat and talk. Long-press him for settings.")
+            .setContentText(
+                if (bixbyWakeMode())
+                    "Listening for Nova. Tap the blue cat to pause."
+                else "Tap the blue cat and talk. Long-press him for settings.")
             .setSmallIcon(R.drawable.pose_idle)
             .setContentIntent(open)
             .build()
@@ -747,7 +838,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             return
         }
         if (listenMode() != Prefs.ListenMode.TAP_ONLY &&
-            (recognizerBusy || shouldAmbientListen())
+            (recognizerBusy || novaWake?.isRunning == true ||
+                shouldAmbientListen())
         ) {
             // He is already listening because the screen is on;
             // this tap is the explicit stop.
@@ -7633,6 +7725,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             (0.35f + vowels.toFloat() / maxOf(1, text.length))
                 .coerceIn(0.3f, 1f)
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
+        novaWake?.stop() // Bixby ear must not hear Nova himself
         val key = Prefs.geminiKey(this)
         // Voice chain, fixed and simple (2026-12-20):
         // Gemini cloud first (the perfect voice), Edge
@@ -7931,21 +8024,36 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun listenMode(): Prefs.ListenMode = Prefs.listenMode(this)
     private fun alwaysHear(): Boolean =
         listenMode() == Prefs.ListenMode.ALWAYS_HEAR
+    private fun bixbyWakeMode(): Boolean =
+        listenMode() == Prefs.ListenMode.BIXBY_WAKE
+
+    /** Offline wake ear usable right now (model present and
+     *  not in its post-failure fallback window). */
+    private fun bixbyEarUsable(): Boolean =
+        bixbyWakeMode() && NovaWake.isInstalled(this) &&
+            SystemClock.elapsedRealtime() >= novaWakeFailedUntil
+
     private fun lowBatteryMode(): Boolean =
         listenMode() != Prefs.ListenMode.TAP_ONLY
 
     /**
-     * Should ambient listening be running right now? Isaac's rule
-     * (2026-12-18): listen as long as the screen is on. The only
-     * stops are screen-off, tap-stop, spoken "sleep" (5 min), his
-     * own speaking (checked by callers/watchdog), tap-only mode,
-     * voice enrollment holding the mic, and battery <=10% unplugged.
-     * No idle timeout exists anywhere in this loop.
+     * Should ambient listening be running right now? Always-hear
+     * / wake-x: as long as the screen is on (Isaac's rule
+     * 2026-12-18). Bixby wake: screen on OR off (his toggle),
+     * but only with the offline model — the recognizer fallback
+     * never loops with the screen off. Other stops: tap-stop,
+     * spoken "sleep", his own speaking (callers/watchdog),
+     * tap-only, voice enrollment, low battery unplugged
+     * (<=10% screen on, <=20% screen off).
      */
     private fun shouldAmbientListen(): Boolean {
         if (destroyed || manualListeningPaused) return false
         if (listenMode() == Prefs.ListenMode.TAP_ONLY) return false
-        if (!screenOn) return false
+        if (!screenOn) {
+            val darkOk = bixbyEarUsable() &&
+                Prefs.wakeScreenOff(this)
+            if (!darkOk) return false
+        }
         if (wakePausedUntil > SystemClock.elapsedRealtime()) return false
         if (Prefs.enrollPauseUntil(this) > System.currentTimeMillis()) return false
         return batteryGateOk()
@@ -7984,10 +8092,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (!shouldAmbientListen() || speaking || thinking ||
             listeningForCommand || recognizerBusy
         ) return
-        if (showCaption) {
+        if (showCaption && screenOn) {
             showCaption(
-                if (alwaysHear()) "Listening… always hearing you"
-                else "Listening for \"${Prefs.assistantName(this)}\"…",
+                when {
+                    alwaysHear() -> "Listening… always hearing you"
+                    bixbyEarUsable() ->
+                        "Listening for \"" +
+                            Prefs.assistantName(this) +
+                            "\" — offline, like Bixby"
+                    bixbyWakeMode() ->
+                        "Say \"Nova\" — download the wake model " +
+                            "in settings for Bixby ears"
+                    else ->
+                        "Listening for \"" +
+                            Prefs.assistantName(this) + "\"…"
+                },
                 3000
             )
         }
@@ -8015,11 +8134,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         jarvis2Watchdog()
         companionWatchdog()
         if (shouldAmbientListen() && !speaking && !thinking &&
-            !listeningForCommand && !recognizerBusy
+            !listeningForCommand && !recognizerBusy &&
+            novaWake?.isRunning != true
         ) {
             handler.removeCallbacks(wakeRunnable)
             startWakeListen()
         }
+        if (!shouldAmbientListen() || speaking || thinking ||
+            listeningForCommand
+        ) {
+            novaWake?.stop()
+        }
+        syncWakeLock()
         refreshListeningVisual()
     }
 
@@ -8043,7 +8169,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         if (level < 0 || scale <= 0) return true
-        return level * 100 / scale > LOW_BATTERY_MIN_PCT
+        // Screen-off Bixby ear pauses earlier (20%) so it can
+        // never drain the phone overnight unplugged.
+        val floor = if (!screenOn && bixbyWakeMode())
+            LOW_BATTERY_SCREEN_OFF_PCT else LOW_BATTERY_MIN_PCT
+        return level * 100 / scale > floor
     }
 
     /**
@@ -8079,13 +8209,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         suppressErrorUntil = SystemClock.elapsedRealtime() + 1500L
     }
 
-    private fun cancelWakeSession() {
+    private fun cancelRecognizerSession() {
         if (!listeningForCommand && recognizerBusy) {
             markSuppressError()
             muteBeepBriefly() // silence the end-of-listen beep too
             try { recognizer?.cancel() } catch (_: Exception) {}
             recognizerBusy = false
-            }
+        }
+    }
+
+    /** Stop whichever ambient ear is running (recognizer loop
+     *  and/or the Bixby offline wake ear). */
+    private fun cancelWakeSession() {
+        cancelRecognizerSession()
+        novaWake?.stop()
+        syncWakeLock()
     }
 
     /** Watchdogs: a stuck flag must never silence wake forever. */
@@ -8113,6 +8251,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun startCommandListen() {
         manualListeningPaused = false
         handler.removeCallbacks(wakeRunnable)
+        novaWake?.stop() // command recognizer owns the mic alone
+        syncWakeLock()
         stopSpeaking()
         listeningForCommand = true
         setPose(R.drawable.pose_idle)
@@ -8189,6 +8329,34 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             refreshListeningVisual()
             return
         }
+        if (bixbyEarUsable()) {
+            // Bixby ear: offline keyword spotter owns the mic
+            // until "Nova", then the command recognizer opens.
+            cancelRecognizerSession()
+            if (novaWake?.isRunning != true) {
+                if (System.currentTimeMillis() -
+                    Prefs.wakeSessionAt(this) > 30000L
+                ) {
+                    Prefs.setWakeSessionAt(
+                        this, System.currentTimeMillis())
+                }
+                novaWake?.start()
+            }
+            syncWakeLock()
+            refreshListeningVisual()
+            return
+        }
+        if (bixbyWakeMode() && screenOn &&
+            !NovaWake.isInstalled(this) && !bixbyModelNoticeShown
+        ) {
+            bixbyModelNoticeShown = true
+            showCaption(
+                "Bixby ears need the wake model: long-press me " +
+                    "→ How he listens → Download Nova wake model " +
+                    "(41 MB, Wi-Fi). Until then I listen for " +
+                    "\"Nova\" the old way, screen on.",
+                9000)
+        }
         try {
             val r = ensureRecognizer() ?: run {
                 Prefs.setWakeError(this, "no speech recognizer on phone",
@@ -8212,6 +8380,84 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 System.currentTimeMillis())
             scheduleWakeAfterFailure()
         }
+    }
+
+    /** Offline ear heard "Nova": chime, then command listen —
+     *  the Bixby move. Mic is already free (engine released it
+     *  before this callback). */
+    private fun onNovaWakeHeard() {
+        if (destroyed || manualListeningPaused) return
+        if (speaking || thinking || listeningForCommand) {
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        }
+        Prefs.setWakeHeardAt(this, System.currentTimeMillis())
+        lastHeardText = Prefs.assistantName(this)
+        lastHeardAt = SystemClock.elapsedRealtime()
+        setPose(R.drawable.pose_happy)
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 55)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 140)
+            handler.postDelayed({ tone.release() }, 400)
+        } catch (_: Exception) {}
+        showCaption(
+            "${Prefs.assistantName(this)} — yes, Isaac? " +
+                "Say the command.", 4000)
+        handler.postDelayed({
+            if (!destroyed && !speaking && !thinking) {
+                startCommandListen()
+            }
+        }, 300)
+    }
+
+    /** Offline ear failed: fall back to the recognizer wake
+     *  loop for 10 minutes (screen on), say why once. */
+    private fun onNovaWakeError(why: String) {
+        if (destroyed) return
+        Prefs.setWakeError(this, why, System.currentTimeMillis())
+        novaWakeFailedUntil =
+            SystemClock.elapsedRealtime() + 10 * 60 * 1000L
+        syncWakeLock()
+        if (screenOn && !manualListeningPaused &&
+            listenMode() != Prefs.ListenMode.TAP_ONLY
+        ) {
+            showCaption(
+                "Bixby ear paused ($why). Listening for " +
+                    "\"Nova\" the old way meanwhile.", 7000)
+        }
+        scheduleWake(WAKE_RESTART_MS)
+        refreshListeningVisual()
+    }
+
+    /**
+     * Partial wake lock ONLY while the Bixby ear runs with the
+     * screen off, so the CPU does not suspend under it.
+     * Released the moment the screen turns on or the ear stops.
+     */
+    private fun syncWakeLock() {
+        val need = !destroyed && !screenOn &&
+            novaWake?.isRunning == true && shouldAmbientListen()
+        try {
+            if (need) {
+                if (wakeLock == null) {
+                    wakeLock = (getSystemService(POWER_SERVICE)
+                        as PowerManager).newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "xs:nova-wake").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (wakeLock?.isHeld != true) wakeLock?.acquire()
+            } else {
+                releaseWakeLock()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {}
     }
 
     private fun wakeErrorName(error: Int): String = when (error) {
@@ -8364,8 +8610,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 return
             }
-            // Wake-x: trigger as soon as a partial clearly starts
-            // with a wake variant ("x" alone, or wake + command).
+            // Wake-x / Bixby fallback: trigger as soon as a
+            // partial clearly starts with a wake variant
+            // ("Nova"/"x" alone, or wake + command).
             if (partialWakeHandled || speaking || thinking) return
             val oneWord = setOf("weather", "battery", "time",
                 "date", "sleep", "notes", "anime", "briefing",
@@ -8722,7 +8969,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val wasTap = listeningForCommand
         if (!wasTap) {
             if (!alwaysHear() && !anyWake) {
-                // Wake-x mode: only react to "x …" / "xs …"
+                // Wake modes: only react to "Nova …" / "x …"
                 scheduleWake(WAKE_RESTART_MS); return
             }
             // Always-hear: single stray word = noise, show only.

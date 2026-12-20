@@ -13,8 +13,8 @@ android {
         targetSdk = 34
         // Bump BOTH on every push: the settings screen shows versionName,
         // so Isaac can tell at a glance if he has the latest build.
-        versionCode = 38
-        versionName = "2026.12.20.6"
+        versionCode = 39
+        versionName = "2026.12.20.7"
         // S9 is arm64; shipping one ABI keeps the APK small.
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -34,7 +34,9 @@ android {
 }
 
 dependencies {
-    // Framework + Kotlin only. Voice is Gemini cloud -> Edge
-    // Andrew -> phone TTS; no offline voice engine to ship.
     implementation(kotlin("stdlib"))
+    // Bixby-like offline wake (NovaWake.kt): Vosk keyword
+    // spotting, Apache-2.0, no key/account. The 41 MB model
+    // downloads in-app once (Wi-Fi), not bundled in the APK.
+    implementation("com.alphacephei:vosk-android:0.3.75")
 }

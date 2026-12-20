@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Bixby-like Nova wake: microphone foreground service so
+         the offline wake ear can hear "Nova" screen-off, plus a
+         partial wake lock only while that ear runs in the dark. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Timers/reminders on time. Android 12+: Isaac allows it in
          settings ("Alarms and reminders"); without it reminders
@@ -100,10 +105,10 @@
         <service
             android:name=".OverlayService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="microphone|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating desktop-pet overlay the user starts and stops manually" />
+                android:value="Floating desktop-pet overlay with offline wake-word listening the user starts and stops manually" />
         </service>
 
         <!-- Phone control (Isaac approved): tap/type/scroll/read
