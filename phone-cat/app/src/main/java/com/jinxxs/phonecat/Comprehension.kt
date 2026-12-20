@@ -425,7 +425,7 @@ object Comprehension {
         // "flashlight on and weather" never become chat.
         if (Automation.parse(t) != null) return Intent.AUTOMATION
         if (Alive.parse(t) != null ||
-            Companion.parse(t) != null) return Intent.COMPANION
+            XsCompanion.parse(t) != null) return Intent.COMPANION
         if (Offline.parse(t) != null) return Intent.OFFLINE
         if (Sentry.parse(t) != null) return Intent.SENTRY
         if (UsagePatterns.parse(t) != null) {

@@ -1931,8 +1931,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun refreshCompanionStatus() {
         val view = companionStatus ?: return
-        view.text = Companion.statusLine(this) + "\n" +
-            Companion.planLine(this) + "\n" +
+        view.text = XsCompanion.statusLine(this) + "\n" +
+            XsCompanion.planLine(this) + "\n" +
             Alive.settingsLine(this) + "\n" +
             Automation.statusLine(this)
     }

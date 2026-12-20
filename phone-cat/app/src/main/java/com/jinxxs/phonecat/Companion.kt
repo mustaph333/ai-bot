@@ -34,7 +34,11 @@ import java.util.Calendar
  * Everything is local: no scroll data leaves the phone, no
  * content is read, only which app is in front and for how long.
  */
-object Companion {
+// NOTE: named XsCompanion, not Companion — inside any class
+// with a companion object, unqualified `Companion` resolves to
+// that companion object and shadows a top-level object of the
+// same name (that broke OverlayService: every member unresolved).
+object XsCompanion {
 
     sealed class Command {
         object UnlockOn : Command()

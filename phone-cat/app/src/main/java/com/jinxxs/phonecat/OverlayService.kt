@@ -253,7 +253,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // offered action; break/german/video/snooze answer a scroll
     // nudge; any other phrase clears the offer and routes
     // normally (his real command always wins). 90s expiry.
-    private var pendingCompanionOffer = Companion.Offer.NONE
+    private var pendingCompanionOffer = XsCompanion.Offer.NONE
     private var pendingCompanionScroll = false
     // "", "goals", "evening", "scroll", "offer"
     private var pendingCompanionKind = ""
@@ -911,20 +911,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     headline?.let { parts.add("Top headline: $it") }
                 }
                 if (Prefs.companionDailyPlan(this) &&
-                    Companion.todayGoals(this).isEmpty()
+                    XsCompanion.todayGoals(this).isEmpty()
                 ) {
                     parts.add("What are your 3 goals today? " +
                         "Name them and I keep the plan.")
                     pendingCompanionKind = "goals"
                 } else {
                     if (Prefs.companionDailyPlan(this)) {
-                        parts.add(Companion.planLine(this))
+                        parts.add(XsCompanion.planLine(this))
                     }
                     parts.add(
                         "What do you want to do first, Isaac?")
                 }
                 if (Prefs.companionFamily(this)) {
-                    Companion.familyUpcoming(this)
+                    XsCompanion.familyUpcoming(this)
                         .firstOrNull()?.let {
                             parts.add("Family: $it.")
                         }
@@ -1071,7 +1071,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         ) {
             pendingCompanionKind = ""
             pendingCompanionScroll = false
-            pendingCompanionOffer = Companion.Offer.NONE
+            pendingCompanionOffer = XsCompanion.Offer.NONE
         }
 
         // ---- recognizer language + accent learning ----
@@ -1427,7 +1427,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
         // ---- companion: unlock/scroll/plan/reel/shop/
         // family/health/security voice commands ----
-        Companion.parse(lower)?.let { command ->
+        XsCompanion.parse(lower)?.let { command ->
             lastCommandText = text
             handleCompanion(command)
             return
@@ -4122,7 +4122,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 recordHistory(
                     "research $query on $app", answer)
                 // Save the idea: reel bank + notes.
-                Companion.reelSave(
+                XsCompanion.reelSave(
                     this, "$query ($app): " +
                         answer.take(160))
                 Prefs.addNote(
@@ -4141,7 +4141,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      * messages never get a draft.
      */
     private fun draftReplyFor(event: NotificationHub.Event) {
-        if (Companion.scamCheck(event.text)
+        if (XsCompanion.scamCheck(event.text)
                 .startsWith("Warning")
         ) {
             say("That message looks like a scam, Isaac — " +
@@ -4568,7 +4568,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // Security: scam signs in the message get a warning
         // before he taps anything. Local heuristic only.
         val scamWarn = if (Prefs.companionSecurity(this) &&
-            Companion.scamCheck(event.text)
+            XsCompanion.scamCheck(event.text)
                 .startsWith("Warning")
         ) {
             " Warning, Isaac — this looks like a scam. " +
@@ -4599,7 +4599,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             event.hasReply && !event.isReel &&
             Prefs.notifVoiceOn(this) &&
             Prefs.geminiKey(this).isNotBlank() &&
-            !Companion.scamCheck(event.text)
+            !XsCompanion.scamCheck(event.text)
                 .startsWith("Warning")
         ) {
             say("New ${event.appLabel} from ${event.sender}: " +
@@ -4685,7 +4685,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         pendingUnlockCheck = group
         pendingUnlockCheckAt = SystemClock.elapsedRealtime()
-        Companion.markUnlockGreeted(this)
+        XsCompanion.markUnlockGreeted(this)
         lastTopic = "notification"
         val app = group.first().appLabel
         val senders = group.map { it.sender }.distinct()
@@ -4716,7 +4716,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         val scamWarn = if (Prefs.companionSecurity(this) &&
             group.any {
-                Companion.scamCheck(it.text)
+                XsCompanion.scamCheck(it.text)
                     .startsWith("Warning")
             }
         ) {
@@ -4772,7 +4772,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         val line = "Okay, Isaac. Instagram, WhatsApp, " +
             "or what do you want to do?"
-        pendingCompanionOffer = Companion.Offer.NONE
+        pendingCompanionOffer = XsCompanion.Offer.NONE
         pendingCompanionScroll = false
         pendingCompanionKind = "greeting"
         pendingCompanionAt = SystemClock.elapsedRealtime()
@@ -6502,13 +6502,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingConfirmAction != null ||
             pendingNotifFresh() != null
         ) return false
-        if (!Companion.unlockDue(
+        if (!XsCompanion.unlockDue(
                 this, System.currentTimeMillis())) return false
-        val greeting = Companion.greeting(this)
+        val greeting = XsCompanion.greeting(this)
         pendingCompanionOffer = greeting.offer
         pendingCompanionScroll = false
         pendingCompanionKind =
-            if (greeting.offer != Companion.Offer.NONE)
+            if (greeting.offer != XsCompanion.Offer.NONE)
                 "offer" else "greeting"
         pendingCompanionAt = SystemClock.elapsedRealtime()
         companionListenAfterSpeech = true
@@ -6520,22 +6520,22 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         return true
     }
 
-    private fun runCompanionOffer(offer: Companion.Offer) {
+    private fun runCompanionOffer(offer: XsCompanion.Offer) {
         when (offer) {
-            Companion.Offer.USUAL_APP ->
+            XsCompanion.Offer.USUAL_APP ->
                 UsagePatterns.predict(this)?.let {
                     openPredicted(it)
                 } ?: say("No usual app learned yet, Isaac.")
-            Companion.Offer.BRIEFING -> speakBriefing()
-            Companion.Offer.GERMAN ->
+            XsCompanion.Offer.BRIEFING -> speakBriefing()
+            XsCompanion.Offer.GERMAN ->
                 handleUserText("german drill")
-            Companion.Offer.FOCUS ->
+            XsCompanion.Offer.FOCUS ->
                 handleUserText("focus 25 minutes")
-            Companion.Offer.SCROLL_REPORT ->
-                answerLocal(Companion.reportLine(this), "scroll")
-            Companion.Offer.DAY_PLAN ->
+            XsCompanion.Offer.SCROLL_REPORT ->
+                answerLocal(XsCompanion.reportLine(this), "scroll")
+            XsCompanion.Offer.DAY_PLAN ->
                 answerLocal(Alive.dayPlanLine(this), "day")
-            Companion.Offer.NONE -> {}
+            XsCompanion.Offer.NONE -> {}
         }
     }
 
@@ -6551,7 +6551,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         fun clear() {
             pendingCompanionKind = ""
             pendingCompanionScroll = false
-            pendingCompanionOffer = Companion.Offer.NONE
+            pendingCompanionOffer = XsCompanion.Offer.NONE
         }
         when (kind) {
             "goals" -> {
@@ -6575,14 +6575,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     .filter { it.isNotBlank() }.take(3)
                 if (goals.isEmpty()) { clear(); return false }
                 clear()
-                Companion.setGoals(this, goals)
+                XsCompanion.setGoals(this, goals)
                 setPose(R.drawable.pose_happy)
                 say("Plan saved, my bro Isaac: " +
                     goals.mapIndexed { i, g ->
                         "${i + 1} $g"
                     }.joinToString(", ") +
                     ". I check with you tonight.")
-                showCaption(Companion.planLine(this), 10000)
+                showCaption(XsCompanion.planLine(this), 10000)
                 backToIdle(9000)
                 return true
             }
@@ -6596,7 +6596,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 val reply = when {
                     "all" in lower ->
-                        Companion.markGoalDone(this, 0)
+                        XsCompanion.markGoalDone(this, 0)
                     "none" in lower || "nothing" in lower ->
                         "No goals finished today, Isaac. " +
                             "Tomorrow we take the first one " +
@@ -6611,9 +6611,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                 "anytime you finish one."
                         } else {
                             nums.forEach {
-                                Companion.markGoalDone(this, it)
+                                XsCompanion.markGoalDone(this, it)
                             }
-                            Companion.planLine(this)
+                            XsCompanion.planLine(this)
                         }
                     }
                 }
@@ -6627,19 +6627,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     lower in setOf("break", "take a break",
                         "focus", "focus session") -> {
                         clear()
-                        Companion.snooze(this, 60)
+                        XsCompanion.snooze(this, 60)
                         handleUserText("focus 25 minutes")
                         return true
                     }
                     lower.contains("german") -> {
                         clear()
-                        Companion.snooze(this, 60)
+                        XsCompanion.snooze(this, 60)
                         handleUserText("german drill")
                         return true
                     }
                     lower.contains("video") -> {
                         clear()
-                        Companion.snooze(this, 60)
+                        XsCompanion.snooze(this, 60)
                         handleUserText("video idea")
                         return true
                     }
@@ -6647,7 +6647,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         "keep scrolling", "continue", "no",
                         "leave me", "not now") -> {
                         clear()
-                        Companion.snooze(this, 30)
+                        XsCompanion.snooze(this, 30)
                         say("Okay Isaac, snoozed 30 minutes. " +
                             "I am here when you need me.")
                         backToIdle(6000)
@@ -6662,7 +6662,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     "do it", "sure" -> {
                         val offer = pendingCompanionOffer
                         clear()
-                        if (offer != Companion.Offer.NONE) {
+                        if (offer != XsCompanion.Offer.NONE) {
                             runCompanionOffer(offer)
                         } else {
                             say("Tell me what to do, Isaac.")
@@ -6795,109 +6795,109 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun handleCompanion(command: Companion.Command) {
+    private fun handleCompanion(command: XsCompanion.Command) {
         when (command) {
-            is Companion.Command.UnlockOn -> {
+            is XsCompanion.Command.UnlockOn -> {
                 Prefs.setUnlockCompanionOn(this, true)
                 answerLocal("Unlock greeting on, Isaac. " +
                     "I talk when you open the phone, " +
                     "with a cooldown so I never nag.",
                     "companion")
             }
-            is Companion.Command.UnlockOff -> {
+            is XsCompanion.Command.UnlockOff -> {
                 Prefs.setUnlockCompanionOn(this, false)
                 answerLocal("Unlock greeting off, Isaac. " +
                     "Morning briefing still works.",
                     "companion")
             }
-            is Companion.Command.ScrollGuardOn -> {
+            is XsCompanion.Command.ScrollGuardOn -> {
                 Prefs.setScrollGuardOn(this, true)
                 answerLocal("Scroll guard on, Isaac. " +
                     "Kind check at 15, 30 and 45 minutes.",
                     "scroll")
             }
-            is Companion.Command.ScrollGuardOff -> {
+            is XsCompanion.Command.ScrollGuardOff -> {
                 Prefs.setScrollGuardOn(this, false)
                 answerLocal("Scroll guard off, Isaac.",
                     "scroll")
             }
-            is Companion.Command.ScrollStatus ->
-                answerLocal(Companion.statusLine(this), "scroll")
-            is Companion.Command.ScrollReport ->
-                answerLocal(Companion.reportLine(this), "scroll")
-            is Companion.Command.SnoozeScroll -> {
-                Companion.snooze(this, 30)
+            is XsCompanion.Command.ScrollStatus ->
+                answerLocal(XsCompanion.statusLine(this), "scroll")
+            is XsCompanion.Command.ScrollReport ->
+                answerLocal(XsCompanion.reportLine(this), "scroll")
+            is XsCompanion.Command.SnoozeScroll -> {
+                XsCompanion.snooze(this, 30)
                 answerLocal("Scroll nudges snoozed " +
                     "30 minutes, Isaac.", "scroll")
             }
-            is Companion.Command.DailyPlan ->
-                answerLocal(Companion.planLine(this), "plan")
-            is Companion.Command.SetGoals -> {
-                Companion.setGoals(this, command.goals)
+            is XsCompanion.Command.DailyPlan ->
+                answerLocal(XsCompanion.planLine(this), "plan")
+            is XsCompanion.Command.SetGoals -> {
+                XsCompanion.setGoals(this, command.goals)
                 answerLocal("Plan saved, my bro Isaac: " +
                     command.goals.mapIndexed { i, g ->
                         "${i + 1} $g"
                     }.joinToString(", ") +
                     ". Evening check tonight.", "plan")
             }
-            is Companion.Command.GoalDone -> {
+            is XsCompanion.Command.GoalDone -> {
                 catView.celebrate()
                 answerLocal(
-                    Companion.markGoalDone(this, command.which) +
+                    XsCompanion.markGoalDone(this, command.which) +
                         " " + Alive.praise(this, ""),
                     "plan")
             }
-            is Companion.Command.EveningCheck -> {
+            is XsCompanion.Command.EveningCheck -> {
                 pendingCompanionKind = "evening"
                 pendingCompanionAt =
                     SystemClock.elapsedRealtime()
                 companionListenAfterSpeech = true
-                say(Companion.eveningCheckLine(this))
+                say(XsCompanion.eveningCheckLine(this))
                 backToIdle(12000)
             }
-            is Companion.Command.NightRecap -> {
-                Companion.markNightRecap(this)
-                answerLocal(Companion.nightRecapLine(this),
+            is XsCompanion.Command.NightRecap -> {
+                XsCompanion.markNightRecap(this)
+                answerLocal(XsCompanion.nightRecapLine(this),
                     "recap")
             }
-            is Companion.Command.LearnBeforeScrollOn -> {
+            is XsCompanion.Command.LearnBeforeScrollOn -> {
                 Prefs.setCompanionLearnBeforeScroll(this, true)
                 answerLocal("Learn-before-scroll on, Isaac. " +
                     "A German or Django bite before the feed.",
                     "companion")
             }
-            is Companion.Command.LearnBeforeScrollOff -> {
+            is XsCompanion.Command.LearnBeforeScrollOff -> {
                 Prefs.setCompanionLearnBeforeScroll(this, false)
                 answerLocal("Learn-before-scroll off, Isaac.",
                     "companion")
             }
-            is Companion.Command.MoneyGuardOn -> {
+            is XsCompanion.Command.MoneyGuardOn -> {
                 Prefs.setCompanionMoneyGuard(this, true)
                 answerLocal("Money guard on, Isaac. " +
                     "Shopping apps get a weekly-spend check.",
                     "money")
             }
-            is Companion.Command.MoneyGuardOff -> {
+            is XsCompanion.Command.MoneyGuardOff -> {
                 Prefs.setCompanionMoneyGuard(this, false)
                 answerLocal("Money guard off, Isaac.", "money")
             }
-            is Companion.Command.CompanionStatus ->
-                answerLocal(Companion.statusLine(this) + " " +
-                    Companion.planLine(this), "companion")
-            is Companion.Command.ReelSave -> {
+            is XsCompanion.Command.CompanionStatus ->
+                answerLocal(XsCompanion.statusLine(this) + " " +
+                    XsCompanion.planLine(this), "companion")
+            is XsCompanion.Command.ReelSave -> {
                 if (!Prefs.companionReelCoach(this)) {
                     answerLocal("Reel coach is off in " +
                         "settings, Isaac.", "reel")
                 } else {
-                    val n = Companion.reelSave(
+                    val n = XsCompanion.reelSave(
                         this, command.idea)
                     answerLocal("Reel idea saved, Isaac. " +
                         "$n ideas in the bank. Say reel " +
                         "coach when you build it.", "reel")
                 }
             }
-            is Companion.Command.ReelIdeas -> {
-                val ideas = Companion.reelIdeas(this)
+            is XsCompanion.Command.ReelIdeas -> {
+                val ideas = XsCompanion.reelIdeas(this)
                 answerLocal(
                     if (ideas.isEmpty()) {
                         "No reel ideas saved yet, Isaac. " +
@@ -6908,29 +6908,29 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                 .joinToString(". ") + "."
                     }, "reel")
             }
-            is Companion.Command.ReelCoach -> {
+            is XsCompanion.Command.ReelCoach -> {
                 if (!Prefs.companionReelCoach(this)) {
                     answerLocal("Reel coach is off in " +
                         "settings, Isaac.", "reel")
                 } else {
                     val topic = command.topic.ifBlank {
-                        Companion.reelIdeas(this)
+                        XsCompanion.reelIdeas(this)
                             .lastOrNull() ?: ""
                     }
                     askJarvisBrain(
-                        Companion.reelCoachPrompt(
+                        XsCompanion.reelCoachPrompt(
                             command.kind, topic),
                         "reel",
                         saveNotePrefix = "Reel coach: ")
                 }
             }
-            is Companion.Command.ShopCompare -> {
+            is XsCompanion.Command.ShopCompare -> {
                 if (!Prefs.companionShopHelper(this)) {
                     answerLocal("Shop helper is off in " +
                         "settings, Isaac.", "money")
                 } else {
                     askJarvisBrain(
-                        Companion.shopComparePrompt(
+                        XsCompanion.shopComparePrompt(
                             this, command.item),
                         "money")
                     handler.postDelayed({
@@ -6941,13 +6941,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     }, 6000)
                 }
             }
-            is Companion.Command.FamilyToday -> {
+            is XsCompanion.Command.FamilyToday -> {
                 if (!Prefs.companionFamily(this)) {
                     answerLocal("Family reminders off in " +
                         "settings, Isaac.", "family")
                 } else {
                     val upcoming =
-                        Companion.familyUpcoming(this)
+                        XsCompanion.familyUpcoming(this)
                     answerLocal(
                         if (upcoming.isEmpty()) {
                             "No birthdays this week, Isaac. " +
@@ -6964,10 +6964,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         }, "family")
                 }
             }
-            is Companion.Command.HealthStatus ->
-                answerLocal(Companion.healthLine(this), "health")
-            is Companion.Command.SleepLog -> {
-                Companion.sleepLog(this, command.hours)
+            is XsCompanion.Command.HealthStatus ->
+                answerLocal(XsCompanion.healthLine(this), "health")
+            is XsCompanion.Command.SleepLog -> {
+                XsCompanion.sleepLog(this, command.hours)
                 answerLocal(
                     "Sleep logged: ${command.hours} hours, " +
                         "Isaac." +
@@ -6976,8 +6976,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                 "tonight, my bro."
                         else " Good rest.", "health")
             }
-            is Companion.Command.StepsToday -> {
-                val steps = Companion.stepsToday(this)
+            is XsCompanion.Command.StepsToday -> {
+                val steps = XsCompanion.stepsToday(this)
                 answerLocal(
                     if (steps > 0L) {
                         "About $steps steps today, Isaac."
@@ -6988,18 +6988,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                             "and I count from then."
                     }, "health")
             }
-            is Companion.Command.ScamCheck -> {
+            is XsCompanion.Command.ScamCheck -> {
                 if (!Prefs.companionSecurity(this)) {
                     answerLocal("Security guard is off in " +
                         "settings, Isaac.", "security")
                 } else {
                     answerLocal(
-                        Companion.scamCheck(command.text),
+                        XsCompanion.scamCheck(command.text),
                         "security")
                 }
             }
-            is Companion.Command.SecurityStatus ->
-                answerLocal(Companion.securityLine(this),
+            is XsCompanion.Command.SecurityStatus ->
+                answerLocal(XsCompanion.securityLine(this),
                     "security")
         }
     }
@@ -7026,8 +7026,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Alive.snapshot(this)
 
         // Foreground transitions: learn bite / money guard.
-        when (val event = Companion.foregroundEvent(this)) {
-            is Companion.Event.LearnBite -> {
+        when (val event = XsCompanion.foregroundEvent(this)) {
+            is XsCompanion.Event.LearnBite -> {
                 setPose(R.drawable.pose_wave)
                 if (System.currentTimeMillis() / 3600_000 % 2L
                     == 0L
@@ -7050,9 +7050,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 backToIdle(12000)
                 return
             }
-            is Companion.Event.Money -> {
+            is XsCompanion.Event.Money -> {
                 setPose(R.drawable.pose_think)
-                say(Companion.moneyGuardLine(
+                say(XsCompanion.moneyGuardLine(
                     this, event.appLabel))
                 showCaption("Money guard — " +
                     event.appLabel, 10000)
@@ -7063,8 +7063,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
 
         // Scroll stretch nudges 15/30/45 (focus 10/20/30).
-        Companion.tick(this, focusActive)?.let { nudge ->
-            val line = Companion.nudgeLine(nudge)
+        XsCompanion.tick(this, focusActive)?.let { nudge ->
+            val line = XsCompanion.nudgeLine(nudge)
             pendingCompanionKind = "scroll"
             pendingCompanionScroll = true
             pendingCompanionAt = SystemClock.elapsedRealtime()
@@ -7082,32 +7082,32 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
 
         // Evening goal check, once.
-        if (Companion.eveningCheckDue(this)) {
-            Companion.markEveningCheck(this)
+        if (XsCompanion.eveningCheckDue(this)) {
+            XsCompanion.markEveningCheck(this)
             pendingCompanionKind = "evening"
             pendingCompanionAt = SystemClock.elapsedRealtime()
             companionListenAfterSpeech = true
             setPose(R.drawable.pose_wave)
-            say(Companion.eveningCheckLine(this))
+            say(XsCompanion.eveningCheckLine(this))
             backToIdle(14000)
             return
         }
 
         // Night recap + tomorrow step, once.
-        if (Companion.nightRecapDue(this)) {
-            Companion.markNightRecap(this)
+        if (XsCompanion.nightRecapDue(this)) {
+            XsCompanion.markNightRecap(this)
             setPose(R.drawable.pose_sleep)
-            say(Companion.nightRecapLine(this))
+            say(XsCompanion.nightRecapLine(this))
             backToIdle(14000)
             return
         }
 
         // Evening scroll report on heavy days (if recap off).
-        if (Companion.eveningReportDue(this) &&
+        if (XsCompanion.eveningReportDue(this) &&
             !Prefs.companionNightRecap(this)
         ) {
-            Companion.markEveningReport(this)
-            say(Companion.reportLine(this))
+            XsCompanion.markEveningReport(this)
+            say(XsCompanion.reportLine(this))
             backToIdle(12000)
             return
         }
@@ -7209,7 +7209,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 ) {
                     val total = event?.values?.firstOrNull()
                         ?.toLong() ?: return
-                    Companion.noteSteps(
+                    XsCompanion.noteSteps(
                         this@OverlayService, total)
                 }
                 override fun onAccuracyChanged(

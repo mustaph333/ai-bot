@@ -183,16 +183,16 @@ object Alive {
         val hour = LocalAbilities.hourNow()
         if (hour >= 23 || hour < 6) score += 40
         else if (hour >= 22) score += 20
-        val sleep = Companion.sleepToday(ctx)
+        val sleep = XsCompanion.sleepToday(ctx)
         if (sleep != null && sleep < 6) score += 30
         val mood = Jarvis2.moodWeek(ctx).lastOrNull()
             ?.lowercase() ?: ""
         if (listOf("tired", "sad", "stressed", "sick", "bad")
                 .any { it in mood }) score += 25
-        val scroll = Companion.todayScrollMinutes(ctx)
+        val scroll = XsCompanion.todayScrollMinutes(ctx)
         if (scroll >= 120) score += 25
         else if (scroll >= 90) score += 15
-        val stretch = Companion.currentStretch(ctx)?.second ?: 0L
+        val stretch = XsCompanion.currentStretch(ctx)?.second ?: 0L
         if (stretch >= 45) score += 15
         val battery = LocalAbilities.batteryPercent(ctx)
         if (battery != null && battery <= 15 &&
@@ -337,11 +337,11 @@ object Alive {
                     .putString("yday_day", snapDay).apply()
             }
         }
-        val goals = Companion.todayGoals(ctx)
+        val goals = XsCompanion.todayGoals(ctx)
         val json = JSONObject()
             .put("goals_done", goals.count { it.done })
             .put("goals_total", goals.size)
-            .put("scroll", Companion.todayScrollMinutes(ctx))
+            .put("scroll", XsCompanion.todayScrollMinutes(ctx))
             .put("swap", swapToday(ctx))
             .put("wins", winsToday(ctx))
             .put("mood", Jarvis2.moodWeek(ctx).lastOrNull() ?: "")
@@ -399,7 +399,7 @@ object Alive {
         snapshot(ctx)
         val parts = mutableListOf<String>()
         parts.add("Your day, prepared, Isaac.")
-        val goals = Companion.todayGoals(ctx)
+        val goals = XsCompanion.todayGoals(ctx)
         if (goals.isNotEmpty()) {
             val left = goals.filter { !it.done }
             parts.add(
@@ -414,7 +414,7 @@ object Alive {
             parts.add("Reminder today: $it.")
         }
         if (Prefs.companionFamily(ctx)) {
-            Companion.familyUpcoming(ctx).firstOrNull()?.let {
+            XsCompanion.familyUpcoming(ctx).firstOrNull()?.let {
                 parts.add("Family: $it.")
             }
         }
@@ -469,7 +469,7 @@ object Alive {
         p.edit().putString("swap_map", map.toString())
             .putString("swap_kinds", byKind.toString()).apply()
         snapshot(ctx)
-        val scroll = Companion.todayScrollMinutes(ctx)
+        val scroll = XsCompanion.todayScrollMinutes(ctx)
         return "Logged $mins minutes of $kind, Isaac. " +
             "Swap today: $total minutes against $scroll " +
             "scroll minutes. Streak: ${swapStreak(ctx)} days."
@@ -493,7 +493,7 @@ object Alive {
 
     fun swapLine(ctx: Context): String {
         val swap = swapToday(ctx)
-        val scroll = Companion.todayScrollMinutes(ctx)
+        val scroll = XsCompanion.todayScrollMinutes(ctx)
         val verdict = when {
             swap >= 30 -> "Strong swap day, my bro."
             swap >= 10 -> "Swap target hit. Streak safe."
@@ -782,7 +782,7 @@ object Alive {
 
         // Family birthday today: highest value, time-bound.
         if (Prefs.companionFamily(ctx)) {
-            Companion.familyUpcoming(ctx)
+            XsCompanion.familyUpcoming(ctx)
                 .firstOrNull { "TODAY" in it }?.let {
                     candidates.add(Golden("family",
                         "Golden moment, Isaac: $it. " +
@@ -805,7 +805,7 @@ object Alive {
                     "after this.", 85))
         }
         // Long scroll stretch right now.
-        val stretch = Companion.currentStretch(ctx)
+        val stretch = XsCompanion.currentStretch(ctx)
         if (stretch != null && stretch.second >= 30) {
             candidates.add(Golden("scroll",
                 "${stretch.second} minutes on " +
@@ -822,7 +822,7 @@ object Alive {
                     "Small step now?", 78))
         }
         // Goals unfinished in the evening.
-        val goals = Companion.todayGoals(ctx)
+        val goals = XsCompanion.todayGoals(ctx)
         if (hour in 18..21 && goals.isNotEmpty() &&
             goals.any { !it.done }) {
             candidates.add(Golden("goals",
