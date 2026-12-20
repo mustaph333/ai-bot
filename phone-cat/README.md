@@ -15,7 +15,7 @@ twitches, a wagging tail, mouth opening with his voice,
 head tilt following your touch, a happy bounce when a task
 finishes, and rising Zzz while asleep.
 
-## Companion (2026-12-20, version 2026.12.20.3)
+## Companion (2026-12-20, version 2026.12.20.4)
 
 Settings → **Companion** — every part has its own switch.
 
@@ -83,6 +83,42 @@ Settings → **Companion** — every part has its own switch.
   "security status" reports phone-control / message-alert /
   usage-access state. He never opens the link for you.
 
+- **Alive + quiet genius (2026.12.20.4):** xs has moods and
+  energy from time of day, how much you talked, logged
+  mood/sleep, scroll and battery — playful mornings, calm
+  evenings, **gentle when you seem tired** (late night,
+  little sleep, long scroll, low battery: shorter, kinder,
+  no lectures). He jokes (own pack, rotated), celebrates
+  wins with a bounce + praise (goal done, focus done,
+  agent/multi-task done, lead done, promise kept),
+  remembers **yesterday** (daily snapshot: goals, scroll,
+  swap, wins, mood, journal — first greeting of the day
+  says it once; "yesterday recap" anytime). **One-button
+  day:** morning unlock offers the prepared day — goals
+  left, reminder, family, money lead, swap target,
+  battery — say **yes** or **"day plan"**. **Scroll swap:**
+  "log german 10 minutes" / "log code 20" / "log video 15"
+  against scroll minutes, **streak** of days with 10+
+  swap minutes ("scroll swap"); focus sessions credit
+  automatically. **Money maker:** one Tangier shop lead
+  per day (rotating shop types) with a ready pitch —
+  "money lead", "money pitch", "lead done"; local only,
+  he never contacts anyone, you approve and send.
+  **People/promises/prices memory:** "remember promise …",
+  "my promises", "promise done", "price of … is … dirham",
+  "what price was …", "note about <name> …",
+  "people memory" (secrets refused). **Quiet genius:**
+  proactive lines are value-scored (birthday today, dying
+  battery, tired+late, long scroll, promise due, goals
+  open, streak at risk, money lead) and only a **golden
+  moment (score 70+)** speaks — max 3/day, 90-minute
+  cooldown, same moment never twice a day, nights silent
+  except battery/tired. Everything else stays silent.
+  Switches: settings → Companion → **Alive** / **Quiet
+  genius** / **Money maker** / **Scroll swap**; voice
+  "alive status", "quiet genius on/off", "alive mode
+  on/off". Brain prompt carries his mood/energy too.
+
 ## Improvements (2026-12-20, version 2026.12.20)
 - **Wake name Siri:** "Siri / hey Siri / ok Siri" + anything after =
   command; bare "Siri" → "Yes, Isaac?" + listen. Mishearings
@@ -107,8 +143,8 @@ Settings → **Companion** — every part has its own switch.
   (say **"weekly memory"**; totals also folded into the prompt),
   self-check on hard questions (already, quota-capped).
 - **Voice/animation:** smoother rings, speaking waveform follows
-  estimated voice energy of the spoken text; Fenrir download
-  status in the health line.
+  estimated voice energy of the spoken text; voice chain
+  Gemini cloud -> Edge Andrew -> phone emergency.
 - **Reliability:** settings top shows **Version 2026.12.20** and
   the **last crash/error line** (screenshot both for bro), health
   status + **Share health log** (no key/secrets), **Check for
@@ -351,46 +387,25 @@ Settings → **Companion** — every part has its own switch.
 - **Test hearing:** settings button starts one listen session in
   any listen mode, caption **Say: open WhatsApp**, then reports
   **Heard: "…"** and executes the command.
-- Voice: **Kokoro offline (Fenrir) by default** — Isaac's pick #2,
-  a natural deep male voice that runs fully on the phone (no
-  internet, key or quota). One-time download in **3) His voice** →
-  **Download Fenrir voice** (~126 MB, use Wi-Fi; ~181 MB on disk,
-  checksum-verified). On the Galaxy S9 he thinks about a second or
-  two before each sentence — real neural voice, 2018 phone. Until
-  downloaded (or if it ever fails) he falls back to Edge Andrew.
-- Voice: **Edge voice (free)** — Microsoft neural voice
-  **Andrew** (warm male, Isaac's pick), **no key and no quota**, just
-  internet. **Christopher** (deep), **Eric** (warm), **Roger** (lively)
-  and **Guy** (strong) are in **3) His voice** → **Test Edge voice**.
-  This is the same unofficial Edge "Read Aloud" service the edge-tts
-  project uses: Microsoft can change or break it at any time (it
-  already moved hosts once, Oct 2026 — xs tries the new host
-  `api.msedgeservices.com` first, then the old one, and the Chromium
-  version constant in `EdgeTts.kt` is the one-line fix when it 403s
-  everywhere). Connect tries every resolved address **IPv4 first**
-  with a short timeout each (some networks hand out a dead IPv6
-  address that used to hang him for 10s). If both Edge hosts fail he
-  falls back to the **free Google voice** (Google Translate
-  read-aloud, unofficial, one fixed English voice, chunked — not
-  Andrew, but natural), then the phone voice, showing the **exact
-  reason once** at each step.
-- **Cloud voice (Gemini)** is still there — deep and natural, default
-  voice **Charon** (deep male); **Fenrir** (strong) and **Puck**
-  (lighter) in **3) His voice** → **Test cloud voice**. It uses Isaac's
-  own free Gemini key/quota and needs internet, sentence by sentence.
-  Models tried in order: `gemini-3.8-flash-tts` →
-  `gemini-3.8-flash-lite-tts` → `gemini-2.5-flash-preview-tts`
-  (retiring 18 Dec 2026; its HTTP 410 was the silent-fallback bug).
-  **Fallback chain: Kokoro Fenrir → Edge Andrew → Google → phone voice** (Gemini mode: Gemini → Edge → Google → phone), so when the Gemini
-  quota runs out (HTTP 429) he keeps the deep voice via Edge instead of
-  going robotic. The exact failure reason shows once in the caption
-  (e.g. `HTTP 401 …` bad key, `HTTP 429 …` quota, `HTTP 410 …` model
-  gone — never the key itself); the Test buttons show it in a toast.
-  Gemini playback is streamed (MODE_STREAM, 4x buffer, 20 ms chunks) at
-  the sample rate parsed from the reply, with DC-offset removal, a soft
-  limiter and 8 ms fades — fixes the crackling/static ("chach") voice
-  from the old whole-buffer MODE_STATIC playback. Edge MP3 sentences
-  play via MediaPlayer, next sentence prefetched while one plays.
+- Voice chain, fixed and simple (2026-12-20): **Gemini cloud
+  first** (the perfect voice, default **Charon** deep male,
+  **Puck** lighter in **3) His voice** → **Test Gemini
+  voice**; uses Isaac's own free Gemini key/quota, sentence
+  by sentence, models `gemini-3.8-flash-tts` →
+  `gemini-3.8-flash-lite-tts` → retiring preview last),
+  **Edge Andrew fallback** (Microsoft neural **Andrew** warm
+  male, Isaac's pick; Christopher/Eric/Roger/Guy also there,
+  **no key and no quota**, just internet — unofficial Edge
+  Read Aloud service, Microsoft may change it; new host
+  first, IPv4-first connect), **phone voice last emergency
+  only** (best English voice on the phone). Kokoro Fenrir
+  and the Google voice were removed — no 126 MB download,
+  no mode picker. When Gemini quota runs out (HTTP 429) or
+  the key is missing, Edge Andrew speaks; exact failure
+  reason shows once in the caption, never the key. Gemini
+  playback is streamed with DC-offset removal, soft limiter
+  and fades (anti-crackle); Edge MP3 sentences play via
+  MediaPlayer with next-sentence prefetch.
 - **Sentry mode + multi-task (Jarvis reel ideas):** say
   **"sentry mode on"**, lock the phone and put it down. While
   armed and the screen is off/locked, sustained motion
@@ -456,12 +471,12 @@ Settings → **Companion** — every part has its own switch.
   offline command list, toggles and clear buttons. Honest:
   hearing your voice uses Google's recognizer — download
   offline English in phone speech settings for full offline
-  hearing; Fenrir voice is offline after its download; Edge/
-  Gemini voices need internet and fall back to phone voice.
-- Phone voice (fallback / offline option): he auto-picks the best English
+  hearing; Gemini/Edge voices need internet and fall back
+  to phone voice emergency only.
+- Phone voice (emergency only): he auto-picks the best English
   voice on the phone (network / high-quality male preferred over the
   robotic compact voices), deep and calm (pitch 0.85, rate 0.95). Pick
-  **Phone voice** in **3) His voice** to use it always, or choose a
+  It speaks only when Gemini and Edge both fail.
   specific phone voice and tap **Test phone voice**. Either way he never
   reads markdown, emoji or links out loud.
 
@@ -621,16 +636,15 @@ The APK is built by GitHub Actions, free:
    answers it by himself. For full offline hearing, download
    offline English in phone speech settings.
 5. Optional: pick how he listens — Always hear (default, just talk), Wake word "x", or Tap only. Your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
-6. **His voice**: Kokoro Fenrir (offline) is selected — tap **Download Fenrir voice** on Wi-Fi once, then **Test Kokoro voice**. Until then Edge Andrew speaks. Or tap
-   **Test Edge voice** to hear him; no key or
-   quota, just internet. Prefer Gemini? Pick **Cloud voice** (uses your
-   free Gemini quota, falls back to Edge when quota runs out). Prefer
-   free offline? Pick **Phone voice** instead.
+6. **His voice**: nothing to download or pick. Gemini cloud
+   speaks first (needs your key, step 1), Edge Andrew is the
+   free fallback, phone voice is emergency only. Tap
+   **Test Gemini voice** / **Test Edge voice** to hear them.
 7. **Start floating cat** → he appears and greets you. Tap him and talk; long-press him to come back here.
 
 ## If his voice still sounds bad
-First check **3) His voice** is set to **Edge voice (free)** and tap
-**Test Edge voice** (or **Cloud voice (Gemini)** + **Test cloud voice**) —
+Tap **Test Gemini voice** in **3) His voice** (then
+**Test Edge voice** for the fallback) —
 those are the deep natural voices and need no phone voice data at all
 (Edge: just internet; Gemini: your saved key + internet). If a Test
 button shows an error toast, that exact reason is the problem (quota,
@@ -768,11 +782,11 @@ Stop him anytime: open the app → **Stop floating cat**.
   explicit pick sticks across updates.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.
 - Without a Gemini key he still greets, opens anime/Steam, saves notes,
-  and speaks in the free Edge voice (Google voice, then phone voice,
-  if Edge is unreachable); smart chat and Gemini cloud voice
+  and speaks in the free Edge Andrew voice (phone voice
+  emergency only if Edge is unreachable); smart chat and Gemini cloud voice
   need the key. Gemini voice spends a little free quota per reply (one
-  request per sentence) and falls back to Edge, then Google, then
-  phone voice, when
+  request per sentence) and falls back to Edge Andrew, then
+  phone voice emergency, when
   quota runs out. Edge voice is an **unofficial** Microsoft service (the
   Edge Read Aloud endpoint, same approach as edge-tts): no key/quota
   today, but Microsoft may change, throttle or block it — the fallback

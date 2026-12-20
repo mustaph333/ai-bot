@@ -163,7 +163,7 @@ object Companion {
     // ---------- unlock companion ----------
 
     /** What xs can offer to DO after the greeting; yes runs it. */
-    enum class Offer { NONE, USUAL_APP, BRIEFING, GERMAN, FOCUS, SCROLL_REPORT }
+    enum class Offer { NONE, USUAL_APP, BRIEFING, GERMAN, FOCUS, SCROLL_REPORT, DAY_PLAN }
 
     data class Greeting(val line: String, val offer: Offer)
 
@@ -241,7 +241,25 @@ object Companion {
                 else -> opener
             }
         }
-        val (suggestion, offer) = suggestion(ctx, hour)
+        var (suggestion, offer) = suggestion(ctx, hour)
+        // Alive layer: yesterday memory once a day, mood
+        // flavour, and the one-button prepared day offer
+        // when nothing more urgent is on the table.
+        val aliveParts = mutableListOf<String>()
+        val yesterday = Alive.yesterdayGreeting(ctx)
+        if (yesterday.isNotBlank()) aliveParts.add(yesterday)
+        val flavour = Alive.greetingFlavour(ctx)
+        if (flavour.isNotBlank()) aliveParts.add(flavour)
+        if (offer == Offer.NONE && Prefs.aliveOn(ctx) &&
+            hour in 7..12) {
+            suggestion = "Your day is prepared — say yes " +
+                "for the one-button day plan."
+            offer = Offer.DAY_PLAN
+        }
+        if (aliveParts.isNotEmpty()) {
+            suggestion = (aliveParts + suggestion)
+                .filter { it.isNotBlank() }.joinToString(" ")
+        }
         // Phone greeting: Instagram/WhatsApp (ARC Raiders is
         // PC-only and never offered here).
         val ask = when (n % 3) {

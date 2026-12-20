@@ -24,7 +24,7 @@ import kotlin.math.tanh
  * Why: the phone's built-in TTS voices can sound robotic (or be missing
  * entirely). Gemini's prebuilt voices are deep and natural, close to the
  * Atlas sample Isaac picked. Charon is the default deep male voice;
- * Fenrir and Puck are offered in settings.
+ * Puck is offered in settings.
  *
  * API shape (REST, same key as the chat brain):
  *   POST https://generativelanguage.googleapis.com/v1beta/models/
@@ -66,7 +66,7 @@ class GeminiTts(private val handler: Handler) {
             MODEL, "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"
         )
         const val SAMPLE_RATE = 24000
-        val VOICES = listOf("Charon", "Fenrir", "Puck")
+        val VOICES = listOf("Charon", "Puck")
         const val DEFAULT_VOICE = "Charon"
     }
 

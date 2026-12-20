@@ -55,15 +55,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
     private lateinit var edgeTts: EdgeTts
-    private lateinit var googleTts: GoogleTts
-    private lateinit var kokoroTts: KokoroTts
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         edgeTts = EdgeTts(this, Handler(Looper.getMainLooper()))
-        googleTts = GoogleTts(this, Handler(Looper.getMainLooper()))
-        kokoroTts = KokoroTts(this, Handler(Looper.getMainLooper()))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -977,6 +973,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Prefs.companionSecurity(this)) {
             Prefs.setCompanionSecurity(this, it)
         }
+        companionCheck(
+            "Alive — moods, energy, jokes, yesterday " +
+                "memory, praise, gentle when tired",
+            Prefs.aliveOn(this)) {
+            Prefs.setAliveOn(this, it)
+        }
+        companionCheck(
+            "Quiet genius — proactive only at golden " +
+                "moments (value score, max 3/day)",
+            Prefs.quietGeniusOn(this)) {
+            Prefs.setQuietGeniusOn(this, it)
+        }
+        companionCheck(
+            "Money maker — daily shop lead + ready pitch",
+            Prefs.aliveMoneyMaker(this)) {
+            Prefs.setAliveMoneyMaker(this, it)
+        }
+        companionCheck(
+            "Scroll swap — German/video/code streak",
+            Prefs.aliveScrollSwap(this)) {
+            Prefs.setAliveScrollSwap(this, it)
+        }
         root.addView(button(
             "Allow activity permission (step counting)") {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -989,7 +1007,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
         root.addView(label(
-            "Voice: \"scroll report\", \"my goals are …\", " +
+            "Voice: \"day plan\", \"alive status\", " +
+            "\"quiet genius on\", \"scroll swap\", " +
+            "\"log german 10 minutes\", \"money lead\", " +
+            "\"money pitch\", \"remember promise …\", " +
+            "\"my promises\", \"price of … is …\", " +
+            "\"people memory\", \"yesterday recap\", " +
+            "\"scroll report\", \"my goals are …\", " +
             "\"daily plan\", \"evening check\", \"night " +
             "recap\", \"save reel idea …\", \"reel coach\", " +
             "\"compare prices for …\", \"family today\", " +
@@ -1019,8 +1043,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "\"tell me a joke\". Note: hearing your voice " +
             "uses Google's recognizer — download offline " +
             "English in phone speech settings for full " +
-            "offline hearing; Fenrir voice is offline " +
-            "after its download.",
+            "offline hearing; voice is Gemini cloud, " +
+            "Edge Andrew fallback.",
             13f, Color.rgb(190, 215, 255)
         ))
         val offlineStatusView = label(
@@ -1526,104 +1550,57 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
 
         root.addView(label("3) His voice", 16f, Color.WHITE))
-        val voiceModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val voiceModeOptions = listOf(
-            Prefs.VoiceMode.KOKORO to
-                "Kokoro offline voice (Fenrir) — natural deep male, " +
-                "works with NO internet, no key, no quota. One-time " +
-                "download below (~126 MB, use Wi-Fi). Until downloaded " +
-                "he uses Edge Andrew, then Google, then phone voice.",
-            Prefs.VoiceMode.EDGE to
-                "Edge voice (free) — deep Microsoft neural voice, no key, " +
-                "no quota. Needs internet; if Edge is unreachable he uses the " +
-                "free Google voice, then phone voice. " +
-                "Unofficial service, Microsoft may change it.",
-            Prefs.VoiceMode.CLOUD to
-                "Cloud voice (Gemini) — deep and natural, like the sample. " +
-                "Uses your free Gemini quota + internet; when quota runs out " +
-                "he falls back to the free Edge voice, then Google voice, " +
-                "then phone voice.",
-            Prefs.VoiceMode.PHONE to
-                "Phone voice — built into the phone, free and offline, quality depends on the phone."
+        root.addView(label(
+            "Voice chain, simple: Gemini cloud first " +
+            "(the perfect voice, uses your free quota), " +
+            "Edge Andrew fallback (free, no quota), " +
+            "phone voice last emergency only. No " +
+            "downloads, no mode picker.",
+            13f, Color.rgb(190, 215, 255)))
+        root.addView(label("Gemini cloud voice (first)", 15f, Color.WHITE))
+        val cloudLabels = listOf(
+            "Charon — deep male (default)",
+            "Puck — lighter, playful"
         )
-        val currentVoiceMode = Prefs.voiceMode(this)
-        for ((mode, text) in voiceModeOptions) {
-            voiceModeGroup.addView(RadioButton(this).apply {
-                this.text = text
-                setTextColor(Color.rgb(190, 215, 255))
-                isChecked = mode == currentVoiceMode
-                setOnClickListener {
-                    Prefs.setVoiceMode(this@MainActivity, mode)
-                    toast(
-                        when (mode) {
-                            Prefs.VoiceMode.KOKORO ->
-                                "Kokoro Fenrir on. Download his voice below if needed."
-                            Prefs.VoiceMode.EDGE ->
-                                "Edge voice on. Tap Test Edge voice to hear him."
-                            Prefs.VoiceMode.CLOUD ->
-                                "Cloud voice on. Tap Test cloud voice to hear him."
-                            Prefs.VoiceMode.PHONE -> "Phone voice on."
-                        }
-                    )
+        val cloudSpinner = Spinner(this)
+        cloudSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, cloudLabels
+        )
+        cloudSpinner.setSelection(
+            GeminiTts.VOICES.indexOf(Prefs.cloudVoiceName(this)).coerceAtLeast(0)
+        )
+        cloudSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: AdapterView<*>?, view: View?, position: Int, id: Long
+            ) {
+                GeminiTts.VOICES.getOrNull(position)?.let {
+                    Prefs.setCloudVoiceName(this@MainActivity, it)
                 }
-            })
-        }
-        root.addView(voiceModeGroup)
-
-        root.addView(label("Kokoro offline voice — Fenrir", 15f, Color.WHITE))
-        val kokoroStatus = label(
-            if (KokoroTts.isInstalled(this))
-                "Fenrir is downloaded (${KokoroTts.installedSizeMb(this)} MB). " +
-                    "He works offline now."
-            else
-                "Not downloaded yet. One-time ~126 MB download " +
-                    "(~181 MB on the phone). Use Wi-Fi — mobile data " +
-                    "will eat your bundle.",
-            13f, Color.rgb(190, 215, 255)
-        )
-        root.addView(kokoroStatus)
-        root.addView(button("Download Fenrir voice (~126 MB, Wi-Fi)") {
-            if (KokoroTts.isInstalled(this)) {
-                toast("Fenrir already downloaded.")
-            } else {
-                toast("Downloading Fenrir… keep xs open.")
-                kokoroTts.download(
-                    onProgress = { pct ->
-                        kokoroStatus.text = if (pct < 0)
-                            "Download done. Unpacking his voice…"
-                        else "Downloading Fenrir… $pct%"
-                    },
-                    onDone = {
-                        kokoroStatus.text =
-                            "Fenrir is downloaded (${KokoroTts.installedSizeMb(this)} MB). " +
-                                "He works offline now."
-                        Prefs.setVoiceMode(this, Prefs.VoiceMode.KOKORO)
-                        toast("Fenrir ready. Tap Test Kokoro voice.")
-                    },
-                    onError = { why ->
-                        kokoroStatus.text = "Download failed — $why. Tap download to retry."
-                        toast("Fenrir download failed — $why")
-                    }
-                )
             }
-        })
-        root.addView(button("Test Kokoro voice") {
-            if (!KokoroTts.isInstalled(this)) {
-                toast("Download Fenrir first (button above).")
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        root.addView(cloudSpinner)
+        root.addView(button("Test Gemini voice") {
+            val key = Prefs.geminiKey(this)
+            if (key.isBlank()) {
+                toast("Save your Gemini key first (step 1).")
             } else {
-                toast("Fenrir is thinking… (offline, a second or two)")
-                kokoroTts.speak(
+                toast("Asking Gemini for his voice…")
+                cloudTts.speak(
+                    apiKey = key,
+                    voiceName = Prefs.cloudVoiceName(this),
                     text = VoiceHelper.SAMPLE,
                     onStart = {},
                     onDone = {},
                     onFallback = { _, why ->
-                        toast("Kokoro voice failed — $why")
+                        toast("Gemini voice failed — $why. " +
+                            "Edge Andrew is the fallback.")
                     }
                 )
             }
         })
 
-        root.addView(label("Edge voice (free, no key)", 15f, Color.WHITE))
+        root.addView(label("Edge Andrew fallback (free, no key)", 15f, Color.WHITE))
         // Must stay in the same order as EdgeTts.VOICES.
         val edgeLabels = listOf(
             "Andrew — warm male (default)",
@@ -1657,67 +1634,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 text = VoiceHelper.SAMPLE,
                 onStart = {},
                 onDone = {},
-                onFallback = { rest, why ->
-                    // Last free online fallback before phone voice.
-                    toast("Edge voice failed — $why. Trying free Google voice…")
-                    googleTts.speak(
-                        text = rest,
-                        onStart = {},
-                        onDone = {},
-                        onFallback = { _, why2 ->
-                            toast("Google voice failed too — $why2")
-                        }
-                    )
+                onFallback = { _, why ->
+                    toast("Edge voice failed — $why. " +
+                        "Phone voice is emergency only.")
                 }
             )
         })
 
-        root.addView(label("Cloud voice (Gemini)", 15f, Color.WHITE))
-        val cloudLabels = listOf(
-            "Charon — deep male (default)",
-            "Fenrir — strong male",
-            "Puck — lighter, playful"
-        )
-        val cloudSpinner = Spinner(this)
-        cloudSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item, cloudLabels
-        )
-        cloudSpinner.setSelection(
-            GeminiTts.VOICES.indexOf(Prefs.cloudVoiceName(this)).coerceAtLeast(0)
-        )
-        cloudSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: AdapterView<*>?, view: View?, position: Int, id: Long
-            ) {
-                GeminiTts.VOICES.getOrNull(position)?.let {
-                    Prefs.setCloudVoiceName(this@MainActivity, it)
-                }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        root.addView(cloudSpinner)
-        root.addView(button("Test cloud voice") {
-            val key = Prefs.geminiKey(this)
-            if (key.isBlank()) {
-                toast("Save your Gemini key first (step 1).")
-            } else {
-                toast("Asking Gemini for his voice…")
-                cloudTts.speak(
-                    apiKey = key,
-                    voiceName = Prefs.cloudVoiceName(this),
-                    text = VoiceHelper.SAMPLE,
-                    onStart = {},
-                    onDone = {},
-                    onFallback = { _, why ->
-                        // Exact reason, no key: e.g. "HTTP 410: ...",
-                        // "HTTP 401: API_KEY_INVALID ...", "HTTP 429: ...".
-                        toast("Cloud voice failed — $why")
-                    }
-                )
-            }
-        })
-
-        root.addView(label("Phone voice (best English voice picked for you)", 15f, Color.WHITE))
+        root.addView(label("Phone voice (emergency only)", 15f, Color.WHITE))
         root.addView(label(
             "Network / high-quality voices sound much better than compact ones. " +
             "Pick one, tap Test, keep the one you like.",
@@ -1833,10 +1757,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val healthView = label("", 13f, Color.rgb(190, 215, 255))
         fun refreshHealth() {
             val lastCheck = Prefs.lastUpdateCheckAt(this)
-            healthView.text = "Health: Fenrir " +
-                (if (KokoroTts.isInstalled(this))
-                    "downloaded (${KokoroTts.installedSizeMb(this)} MB), offline voice ready"
-                 else "not downloaded yet (step 3, Wi-Fi)") +
+            healthView.text = "Health: voice Gemini " +
+                "cloud -> Edge Andrew -> phone emergency" +
                 "; last crash/error: " +
                 (CrashLog.lastCrash(this) ?: "none") +
                 "; update check: " +
@@ -1948,7 +1870,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun refreshCompanionStatus() {
         val view = companionStatus ?: return
         view.text = Companion.statusLine(this) + "\n" +
-            Companion.planLine(this)
+            Companion.planLine(this) + "\n" +
+            Alive.settingsLine(this)
     }
 
     private fun refreshOfflineStatus() {
@@ -2182,8 +2105,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
-        if (::kokoroTts.isInitialized) kokoroTts.stop()
-        if (::googleTts.isInitialized) googleTts.stop()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()

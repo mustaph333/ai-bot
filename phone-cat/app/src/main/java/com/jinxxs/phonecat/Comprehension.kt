@@ -422,7 +422,8 @@ object Comprehension {
         // Sentry guard + multi-task one-breath commands.
         // Before everything else so "sentry mode on" and
         // "flashlight on and weather" never become chat.
-        if (Companion.parse(t) != null) return Intent.COMPANION
+        if (Alive.parse(t) != null ||
+            Companion.parse(t) != null) return Intent.COMPANION
         if (Offline.parse(t) != null) return Intent.OFFLINE
         if (Sentry.parse(t) != null) return Intent.SENTRY
         if (UsagePatterns.parse(t) != null) {

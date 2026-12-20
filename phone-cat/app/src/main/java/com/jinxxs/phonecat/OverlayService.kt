@@ -82,8 +82,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var ttsReady = false
     private lateinit var cloudTts: GeminiTts
     private lateinit var edgeTts: EdgeTts
-    private lateinit var googleTts: GoogleTts
-    private lateinit var kokoroTts: KokoroTts
     private var recognizer: SpeechRecognizer? = null
     private var listeningForCommand = false
     private var destroyed = false
@@ -117,8 +115,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var lastSayAt = 0L
     private var cloudErrorShown = false
     private var edgeErrorShown = false
-    private var googleErrorShown = false
-    private var kokoroErrorShown = false
     // Recognizer-beep mute: streams WE muted (were unmuted before) and
     // must restore to their exact prior state. Streams Isaac already
     // had muted are never touched, so they stay muted.
@@ -466,8 +462,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         startForeground(1, buildNotification())
         cloudTts = GeminiTts(handler)
         edgeTts = EdgeTts(this, handler)
-        googleTts = GoogleTts(this, handler)
-        kokoroTts = KokoroTts(this, handler)
         tts = TextToSpeech(this, this)
         showCat()
         Reminders.scheduleAll(this) // timers/reminders survive restarts
@@ -614,8 +608,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizerBusy = false
         if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
-        if (::googleTts.isInitialized) googleTts.stop()
-        if (::kokoroTts.isInitialized) kokoroTts.stop()
         tts?.stop(); tts?.shutdown()
         super.onDestroy()
     }
@@ -881,6 +873,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             handler.post {
                 if (destroyed) return@post
                 val parts = mutableListOf("Good morning, my bro Isaac.")
+                val yesterday = Alive.yesterdayGreeting(this)
+                if (yesterday.isNotBlank()) parts.add(yesterday)
+                val flavour = Alive.greetingFlavour(this)
+                if (flavour.isNotBlank()) parts.add(flavour)
                 if (weather != null) parts.add(weather)
                 val reminders = Reminders.todayTexts(this)
                 if (reminders.isNotEmpty()) {
@@ -1407,6 +1403,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         Offline.parse(lower)?.let { command ->
             lastCommandText = text
             handleOffline(command)
+            return
+        }
+
+        // ---- alive + quiet genius commands ----
+        Alive.parse(lower)?.let { command ->
+            lastCommandText = text
+            Alive.noteInteraction(this)
+            handleAlive(command)
             return
         }
 
@@ -2167,9 +2171,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }.start()
         val notes = SmartBrain.relevantNotes(Prefs.notes(this), text)
         val memoryBlock =
-            if (Prefs.learningOn(this)) {
+            (if (Prefs.learningOn(this)) {
                 LearnedMemory.promptBlock(this, text)
-            } else ""
+            } else "") + "\n" + Alive.promptBlock(this)
         val feedbackBlock =
             if (Prefs.learningOn(this)) {
                 SmartBrain.feedbackBlock(this, text)
@@ -3226,7 +3230,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (index >= steps.size) {
             setPose(R.drawable.pose_happy)
             catView.celebrate()
-            say("Done, Isaac.")
+            say("Done, Isaac. " + Alive.praise(this, ""))
             captionAction("Done: $goal")
             recordHistory(goal, "Agent completed plan.")
             backToIdle(7000)
@@ -3790,7 +3794,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (task == null) {
             if (multiTotal > 0) {
                 catView.celebrate()
-                say("Done, Isaac — all $multiTotal tasks.")
+                say("Done, Isaac — all $multiTotal tasks. " +
+                    Alive.praise(this, ""))
                 showCaption(
                     "Multi-task done: $multiTotal/$multiTotal.",
                     7000)
@@ -5853,7 +5858,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             Jarvis2.setFocusAnnounced(this, true)
             Jarvis2.setFocusEndsAt(this, 0L)
             setPose(R.drawable.pose_happy)
-            say("Focus done, my bro Isaac! Take 5 minutes " +
+            catView.celebrate()
+            if (Prefs.aliveScrollSwap(this)) {
+                Alive.logSwap(this, "code", 25)
+            }
+            say("Focus done, my bro Isaac! " +
+                Alive.praise(this, "") +
+                " Take 5 minutes " +
                 "break, stretch, drink water. Say focus " +
                 "for another round.")
             showCaption("Focus done — 5 minute break.", 8000)
@@ -6013,6 +6024,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 handleUserText("focus 25 minutes")
             Companion.Offer.SCROLL_REPORT ->
                 answerLocal(Companion.reportLine(this), "scroll")
+            Companion.Offer.DAY_PLAN ->
+                answerLocal(Alive.dayPlanLine(this), "day")
             Companion.Offer.NONE -> {}
         }
     }
@@ -6177,6 +6190,102 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         return false
     }
 
+
+    /** Alive + quiet genius voice commands. */
+    private fun handleAlive(command: Alive.Command) {
+        when (command) {
+            is Alive.Command.AliveOn -> {
+                Prefs.setAliveOn(this, true)
+                answerLocal("Alive mode on, Isaac. Moods, " +
+                    "jokes, yesterday memory, praise — " +
+                    "and gentle when you are tired.",
+                    "alive")
+            }
+            is Alive.Command.AliveOff -> {
+                Prefs.setAliveOn(this, false)
+                answerLocal("Alive mode off, Isaac. " +
+                    "Plain cat again.", "alive")
+            }
+            is Alive.Command.QuietOn -> {
+                Prefs.setQuietGeniusOn(this, true)
+                answerLocal("Quiet genius on, Isaac. I " +
+                    "watch silently and speak only at " +
+                    "golden moments.", "alive")
+            }
+            is Alive.Command.QuietOff -> {
+                Prefs.setQuietGeniusOn(this, false)
+                answerLocal("Quiet genius off, Isaac. " +
+                    "I speak a little more freely.",
+                    "alive")
+            }
+            is Alive.Command.AliveStatus ->
+                answerLocal(Alive.statusLine(this), "alive")
+            is Alive.Command.Joke ->
+                answerLocal(Alive.joke(this), "joke")
+            is Alive.Command.Yesterday ->
+                answerLocal(Alive.yesterdayLine(this),
+                    "yesterday")
+            is Alive.Command.DayPlan ->
+                answerLocal(Alive.dayPlanLine(this), "day")
+            is Alive.Command.ScrollSwap ->
+                answerLocal(Alive.swapLine(this), "swap")
+            is Alive.Command.LogSwap -> {
+                if (!Prefs.aliveScrollSwap(this)) {
+                    answerLocal("Scroll swap is off in " +
+                        "settings, Isaac.", "swap")
+                } else {
+                    catView.celebrate()
+                    answerLocal(
+                        Alive.logSwap(this, command.kind,
+                            command.minutes) + " " +
+                            Alive.praise(this, ""), "swap")
+                }
+            }
+            is Alive.Command.MoneyLead -> {
+                if (!Prefs.aliveMoneyMaker(this)) {
+                    answerLocal("Money maker is off in " +
+                        "settings, Isaac.", "money")
+                } else {
+                    answerLocal(Alive.leadLine(this), "money")
+                }
+            }
+            is Alive.Command.MoneyPitch ->
+                answerLocal(Alive.pitchLine(this), "money")
+            is Alive.Command.LeadDone -> {
+                Alive.markLeadDone(this)
+                catView.celebrate()
+                answerLocal("Lead done, Isaac. " +
+                    Alive.praise(this,
+                        "Money moves when you move."),
+                    "money")
+            }
+            is Alive.Command.AddPromise ->
+                answerLocal(Alive.addPromise(this,
+                    command.text), "promise")
+            is Alive.Command.Promises ->
+                answerLocal(Alive.promisesLine(this),
+                    "promise")
+            is Alive.Command.PromiseDone -> {
+                catView.celebrate()
+                answerLocal(Alive.promiseDone(this),
+                    "promise")
+            }
+            is Alive.Command.AddPrice ->
+                answerLocal(Alive.addPrice(this,
+                    command.item, command.price), "price")
+            is Alive.Command.AskPrice ->
+                answerLocal(Alive.askPrice(this,
+                    command.item), "price")
+            is Alive.Command.Prices ->
+                answerLocal(Alive.pricesLine(this), "price")
+            is Alive.Command.PersonNote ->
+                answerLocal(Alive.personNote(this,
+                    command.name, command.note), "people")
+            is Alive.Command.PeopleMemory ->
+                answerLocal(Alive.peopleLine(this), "people")
+        }
+    }
+
     private fun handleCompanion(command: Companion.Command) {
         when (command) {
             is Companion.Command.UnlockOn -> {
@@ -6222,10 +6331,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     }.joinToString(", ") +
                     ". Evening check tonight.", "plan")
             }
-            is Companion.Command.GoalDone ->
+            is Companion.Command.GoalDone -> {
+                catView.celebrate()
                 answerLocal(
-                    Companion.markGoalDone(this, command.which),
+                    Companion.markGoalDone(this, command.which) +
+                        " " + Alive.praise(this, ""),
                     "plan")
+            }
             is Companion.Command.EveningCheck -> {
                 pendingCompanionKind = "evening"
                 pendingCompanionAt =
@@ -6402,6 +6514,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         ) return
         val focusActive =
             Jarvis2.focusEndsAt(this) > nowMs
+        Alive.snapshot(this)
 
         // Foreground transitions: learn bite / money guard.
         when (val event = Companion.foregroundEvent(this)) {
@@ -6519,6 +6632,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     }
                 }
             }
+        }
+
+        // Quiet genius: golden moments only (scored,
+        // capped, cooldown — silence is the default).
+        Alive.goldenMoment(this)?.let { golden ->
+            setPose(R.drawable.pose_wave)
+            say(golden.line)
+            showCaption(golden.line, 12000)
+            recordHistory("golden moment", golden.line)
+            backToIdle(12000)
+            return
         }
 
         // Water 2h / posture 1h, daytime. (Jarvis2 health
@@ -6963,8 +7087,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         speechGen++ // stale TTS/cloud callbacks must not re-queue or unmute wake
         if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
-        if (::googleTts.isInitialized) googleTts.stop()
-        if (::kokoroTts.isInitialized) kokoroTts.stop()
         tts?.stop()
         speaking = false
         if (::catView.isInitialized) catView.speechLevel = 0f
@@ -7003,46 +7125,40 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 .coerceIn(0.3f, 1f)
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
         val key = Prefs.geminiKey(this)
-        when (Prefs.voiceMode(this)) {
-            Prefs.VoiceMode.CLOUD -> {
-                if (key.isNotBlank()) {
-                    // Deep Gemini cloud voice (Charon default). On failure
-                    // (quota 429, offline, ...) falls through to the free
-                    // Edge voice, then the phone voice — exact reason
-                    // shown once. Uses Isaac's free Gemini quota.
-                    cloudTts.speak(
-                        apiKey = key,
-                        voiceName = Prefs.cloudVoiceName(this),
-                        text = text,
-                        onStart = { onVoiceStarted(gen) },
-                        onDone = { onVoiceDone(gen) },
-                        onFallback = { rest, why ->
-                            if (gen != speechGen) return@speak
-                            if (!cloudErrorShown) {
-                                cloudErrorShown = true
-                                showCaption(
-                                    "Cloud voice failed — $why. Using free Edge voice.",
-                                    8000
-                                )
-                            }
-                            speakWithEdge(rest, gen)
-                        }
-                    )
-                } else {
+        // Voice chain, fixed and simple (2026-12-20):
+        // Gemini cloud first (the perfect voice), Edge
+        // Andrew fallback, phone TTS last emergency only.
+        // No Kokoro, no Google voice, no mode picker.
+        if (key.isNotBlank()) {
+            cloudTts.speak(
+                apiKey = key,
+                voiceName = Prefs.cloudVoiceName(this),
+                text = text,
+                onStart = { onVoiceStarted(gen) },
+                onDone = { onVoiceDone(gen) },
+                onFallback = { rest, why ->
+                    if (gen != speechGen) return@speak
                     if (!cloudErrorShown) {
                         cloudErrorShown = true
                         showCaption(
-                            "Cloud voice needs your Gemini key in settings. " +
-                                "Using free Edge voice.",
-                            8000
-                        )
+                            "Gemini voice failed — $why. " +
+                                "Using Edge Andrew voice.",
+                            8000)
                     }
-                    speakWithEdge(text, gen)
+                    if (rest.isNotBlank()) {
+                        speakWithEdge(rest, gen)
+                    } else onVoiceDone(gen)
                 }
+            )
+        } else {
+            if (!cloudErrorShown) {
+                cloudErrorShown = true
+                showCaption(
+                    "Gemini voice needs your key in " +
+                        "settings. Using Edge Andrew voice.",
+                    8000)
             }
-            Prefs.VoiceMode.KOKORO -> speakWithKokoro(text, gen)
-            Prefs.VoiceMode.EDGE -> speakWithEdge(text, gen)
-            Prefs.VoiceMode.PHONE -> speakWithPhone(text, gen)
+            speakWithEdge(text, gen)
         }
     }
 
@@ -7073,33 +7189,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         scheduleWake(WAKE_RESTART_MS)
     }
 
-    /** Kokoro offline Fenrir (Isaac's pick). Falls back to Edge
-     *  Andrew -> Google -> phone; exact reason shown once. */
-    private fun speakWithKokoro(text: String, gen: Int) {
-        speaking = true
-        handler.removeCallbacks(wakeRunnable)
-        kokoroTts.speak(
-            text = text,
-            onStart = { onVoiceStarted(gen) },
-            onDone = { onVoiceDone(gen) },
-            onFallback = { rest, why ->
-                if (gen != speechGen) return@speak
-                if (!kokoroErrorShown) {
-                    kokoroErrorShown = true
-                    showCaption(
-                        "Kokoro voice — $why. Using Edge Andrew voice.",
-                        8000
-                    )
-                }
-                if (rest.isNotBlank()) speakWithEdge(rest, gen)
-                else onVoiceDone(gen)
-            }
-        )
-    }
-
-    /** Free Edge neural voice (Andrew warm male default, no key or
-     *  quota, needs internet). Falls back to the free Google voice,
-     *  then the phone voice; exact reason shown once. */
+    /** Edge neural fallback (Andrew warm male default, no key or
+     *  quota, needs internet). Falls back to phone TTS, the last
+     *  emergency voice; exact reason shown once. */
     private fun speakWithEdge(text: String, gen: Int) {
         speaking = true
         handler.removeCallbacks(wakeRunnable)
@@ -7113,34 +7205,12 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 if (!edgeErrorShown) {
                     edgeErrorShown = true
                     showCaption(
-                        "Edge voice failed — $why. Using free Google voice.",
+                        "Edge voice failed — $why. Using phone emergency voice.",
                         8000
                     )
                 }
-                speakWithGoogle(rest, gen)
-            }
-        )
-    }
-
-    /** Last free online fallback (Google Translate TTS, unofficial,
-     *  fixed English voice) before the robotic phone voice. */
-    private fun speakWithGoogle(text: String, gen: Int) {
-        speaking = true
-        handler.removeCallbacks(wakeRunnable)
-        googleTts.speak(
-            text = text,
-            onStart = { onVoiceStarted(gen) },
-            onDone = { onVoiceDone(gen) },
-            onFallback = { rest, why ->
-                if (gen != speechGen) return@speak
-                if (!googleErrorShown) {
-                    googleErrorShown = true
-                    showCaption(
-                        "Google voice failed — $why. Using phone voice.",
-                        8000
-                    )
-                }
-                speakWithPhone(rest, gen)
+                if (rest.isNotBlank()) speakWithPhone(rest, gen)
+                else onVoiceDone(gen)
             }
         )
     }

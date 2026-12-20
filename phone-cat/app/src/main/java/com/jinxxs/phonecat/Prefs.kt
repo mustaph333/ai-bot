@@ -56,41 +56,31 @@ object Prefs {
     fun setVoiceName(ctx: Context, name: String) =
         prefs(ctx).edit().putString("voice_name", name).apply()
 
-    /** Where his voice comes from: Gemini cloud (deep, natural, but the
-     *  free quota runs out), Edge neural (free, no key/quota), phone TTS.
-     *  Fallback chain: CLOUD -> Edge -> phone; EDGE -> phone. */
-    enum class VoiceMode { KOKORO, CLOUD, EDGE, PHONE }
+    /** Voice chain (2026-12-20, simplified): Gemini cloud
+     *  first (perfect voice), Edge Andrew fallback, phone
+     *  TTS last emergency only. Kokoro/Google removed.
+     *  Kept as an enum for old saved values; anything saved
+     *  (incl. old KOKORO) migrates to CLOUD once. */
+    enum class VoiceMode { CLOUD, EDGE, PHONE }
 
-    /** Default EDGE for fresh installs — free deep voice, no key/quota.
-     *  Existing saved choices stick; CLOUD still falls back through
-     *  Edge before the phone voice, so a 429 quota day no longer means
-     *  the robotic voice. */
     fun voiceMode(ctx: Context): VoiceMode {
-        // One-time: Isaac picked Kokoro Fenrir offline (#2) 2026-12-17.
-        // Until he downloads the model in settings, the chain falls
-        // through to Edge Andrew, so nothing breaks before download.
-        if (!prefs(ctx).getBoolean("fenrir_voice_v1", false)) {
-            prefs(ctx).edit().putBoolean("fenrir_voice_v1", true)
-                .putBoolean("andrew_voice_v1", true)
-                .putString("voice_mode", VoiceMode.KOKORO.name)
-                .putString("edge_voice_name", "en-US-AndrewNeural").apply()
-            return VoiceMode.KOKORO
+        if (!prefs(ctx).getBoolean("cloud_first_v1", false)) {
+            prefs(ctx).edit().putBoolean("cloud_first_v1", true)
+                .putString("voice_mode", VoiceMode.CLOUD.name)
+                .putString("edge_voice_name",
+                    "en-US-AndrewNeural").apply()
+            return VoiceMode.CLOUD
         }
-        // One-time: Isaac picked Andrew (Edge) as his voice 2026-12-17.
-        if (!prefs(ctx).getBoolean("andrew_voice_v1", false)) {
-            prefs(ctx).edit().putBoolean("andrew_voice_v1", true)
-                .putString("voice_mode", VoiceMode.EDGE.name)
-                .putString("edge_voice_name", "en-US-AndrewNeural").apply()
-            return VoiceMode.EDGE
-        }
-        val saved = prefs(ctx).getString("voice_mode", null) ?: return VoiceMode.EDGE
-        return try { VoiceMode.valueOf(saved) } catch (_: Exception) { VoiceMode.EDGE }
+        val saved = prefs(ctx).getString("voice_mode", null)
+            ?: return VoiceMode.CLOUD
+        return try { VoiceMode.valueOf(saved) }
+            catch (_: Exception) { VoiceMode.CLOUD }
     }
 
     fun setVoiceMode(ctx: Context, mode: VoiceMode) =
         prefs(ctx).edit().putString("voice_mode", mode.name).apply()
 
-    /** Gemini prebuilt voice: Charon (deep, default), Fenrir or Puck. */
+    /** Gemini prebuilt voice: Charon (deep, default) or Puck. */
     fun cloudVoiceName(ctx: Context): String {
         val saved = prefs(ctx).getString("cloud_voice_name", GeminiTts.DEFAULT_VOICE)
         return if (saved in GeminiTts.VOICES) saved!! else GeminiTts.DEFAULT_VOICE
@@ -729,6 +719,33 @@ object Prefs {
     fun setCompanionSecurity(ctx: Context, on: Boolean) =
         prefs(ctx).edit()
             .putBoolean("companion_security", on).apply()
+
+    // ---- alive + quiet genius (2026-12-20) ----
+    /** Alive personality: moods/energy, jokes, yesterday
+     *  memory, praise, tired-gentle mode. Default ON. */
+    fun aliveOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("alive_on", true)
+    fun setAliveOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("alive_on", on).apply()
+    /** Quiet genius: proactive only at golden moments
+     *  (value score >= 70, max 3/day, 90-min cooldown). */
+    fun quietGeniusOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("quiet_genius_on", true)
+    fun setQuietGeniusOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("quiet_genius_on", on).apply()
+    /** Daily money lead + ready pitch (local, never sends). */
+    fun aliveMoneyMaker(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("alive_money_maker", true)
+    fun setAliveMoneyMaker(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("alive_money_maker", on).apply()
+    /** Scroll swap streak (German/video/code minutes). */
+    fun aliveScrollSwap(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("alive_scroll_swap", true)
+    fun setAliveScrollSwap(ctx: Context, on: Boolean) =
+        prefs(ctx).edit()
+            .putBoolean("alive_scroll_swap", on).apply()
 
     fun notes(ctx: Context): String = prefs(ctx).getString("notes", "") ?: ""
     fun addNote(ctx: Context, note: String) {
