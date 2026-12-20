@@ -164,6 +164,24 @@ object LearnedMemory {
         return "I remember ${all.size} things. $lines.$more"
     }
 
+    /** Weekly long-memory summary: what he learned in the last
+     *  7 days, by type, newest first. Spoken on "weekly memory"
+     *  and folded into the prompt block so the brain sees the
+     *  week's shape, not only keyword matches. */
+    fun weeklySummary(ctx: Context): String {
+        val all = loadEntries(ctx)
+        val weekAgo = System.currentTimeMillis() - 7L * 86_400_000L
+        val week = all.filter { it.at >= weekAgo }
+        if (week.isEmpty()) return "Nothing new learned this week, " +
+            "Isaac. I remember ${all.size} things in total."
+        val byType = week.groupingBy { it.type }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .joinToString(", ") { "${it.value} ${it.key}" }
+        val newest = week.takeLast(5).joinToString(". ") { it.text }
+        return "This week I learned ${week.size} things ($byType). " +
+            "Newest: $newest. Total memory: ${all.size} things."
+    }
+
     /**
      * Prompt block: memories most relevant to [query] first
      * (word overlap), then the newest. Capped so the prompt stays lean.
@@ -192,9 +210,13 @@ object LearnedMemory {
                     (90.0 - ageDays) / 90.0
             }.thenByDescending { it.at }
         ).take(max)
+        val weekAgo = System.currentTimeMillis() - 7L * 86_400_000L
+        val weekCount = all.count { it.at >= weekAgo }
         return ranked.joinToString("\n") {
             "- (${it.type}) ${it.text}"
-        } + "\n(If two memories conflict, the newer " +
+        } + "\n(Long memory: ${all.size} things total, " +
+            "$weekCount learned this week.)" +
+            "\n(If two memories conflict, the newer " +
             "correction wins; say what changed.)"
     }
 

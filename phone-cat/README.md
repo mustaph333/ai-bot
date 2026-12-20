@@ -4,9 +4,41 @@ Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 he listens while your screen is on; tap him to pause/resume, drag to move,
 long-press for settings.
-**Always hear** is on by default (2026-12-18): just talk, no wake word — "xs" was not caught, so wake is now just **"x"** when you want it. Mic beep muted.
+**Always hear** is on by default (2026-12-18): just talk, no wake word. His name is **Siri** now (2026-12-20): say **"Siri, open WhatsApp"** — anything after Siri is the command; bare "Siri" gets "Yes, Isaac?" then he listens. "x"/"xs" wake still works. He is xs your blue cat, not Apple's Siri. Mic beep muted.
 
 ## What he does
+## Improvements (2026-12-20, version 2026.12.20)
+- **Wake name Siri:** "Siri / hey Siri / ok Siri" + anything after =
+  command; bare "Siri" → "Yes, Isaac?" + listen. Mishearings
+  "series"/"sorry" wake him only bare or before a command starter
+  ("sorry, open WhatsApp"), never in chat ("sorry I am late").
+  Name is editable in settings → **Siri — wake name, hearing,
+  health** (default Siri). Caption shows the name. x/xs kept.
+- **Hearing:** faster partials (shorter silence tolerance, one-word
+  commands like "Siri, weather" trigger on the partial), noise
+  gate ignores near-silent room/TV strays (toggle), offline
+  recognizer toggle — **only tick it after downloading offline
+  English** (settings button opens voice-input settings; without
+  the pack, prefer-offline kills hearing, so it defaults off).
+- **Speed:** filler "Hmm…" at 800ms, common easy answers served
+  instantly from the on-phone cache (no quota; hard/grounded/
+  free-talk follow-ups always fresh), grounding fetch runs in
+  parallel with memory/history prep, sentence-by-sentence TTS
+  with next-sentence prefetch (already).
+- **Brain/memory:** web-search grounding prompt (current facts
+  only from live data or a live search — Avito/Jumia first for
+  Morocco prices, never invented), weekly long-memory summary
+  (say **"weekly memory"**; totals also folded into the prompt),
+  self-check on hard questions (already, quota-capped).
+- **Voice/animation:** smoother rings, speaking waveform follows
+  estimated voice energy of the spoken text; Fenrir download
+  status in the health line.
+- **Reliability:** settings top shows **Version 2026.12.20** and
+  the **last crash/error line** (screenshot both for bro), health
+  status + **Share health log** (no key/secrets), **Check for
+  update** opens GitHub builds (install newest green over old;
+  key/settings stay).
+
 - Floating overlay cat (poses: idle, wave, happy, think, sleep, angry sprite set)
 - **Screen on = listening** (glowing rings pulse + waveform bars react to
   your voice). **Tap = pause listening, tap again = resume** (tap-only mode:
@@ -446,6 +478,7 @@ Just talk (always-hear default), say **"x"** then the command (wake-x mode), or 
 | *(hard question)* | Why/how, plan, compare, code, maths, money: deeper thinking + critic self-check before speaking (quota-capped), uncertainty stated, confidence captioned. |
 | *(price / latest fact)* | Opens a live web search instead of inventing a price/date; news/score/weather answers are grounded in live feeds first. |
 | `sentry mode on` / `sentry off` / `sentry status` | **Sentry guard:** armed + locked + sustained motion = alarm (switchable), front photo saved locally (needs camera permission in settings), coarse location logged, notification; Telegram photo/alert only if you saved your own bot token + chat id in settings (empty = local only). Disarm by voice, tap, settings, or unlocking. |
+| `Siri, <anything>` / `weekly memory` | **Wake name + memory:** anything after Siri is the command; bare Siri listens next. `weekly memory` = what he learned this week. |
 | `offline status` / `research queue` / `offline mode on/off` | **Offline-first:** local commands work with no internet; research/hard questions queue offline and answer automatically when internet returns; cached answers reused. `tell me a joke`, `fact`, `define algorithm`, `spell ...`, `flip a coin` are built-in offline packs. |
 | *(several commands, one breath)* | **Multi-task:** "flashlight on, add milk to shopping list and what is 20 percent of 140" runs in order, captioned Task 1/3…, dangerous steps ask your yes, `stop` cancels the rest. All segments must be commands or nothing splits. |
 | `my usual apps` / `what do i normally open now` / `open my usual app` | **Usage patterns:** learned app routines (hour/weekday opens, session length, A→B sequences), local only, banking/password apps excluded. Prediction needs repeated evidence — never invented. Proactive suggestion at the usual time asks your yes; auto-open only if you switched it on in settings → Usage patterns. |

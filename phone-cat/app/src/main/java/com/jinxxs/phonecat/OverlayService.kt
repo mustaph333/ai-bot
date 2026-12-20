@@ -402,7 +402,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "command mode", "commands mode", "back to commands",
             "normal mode", "stop free talk", "end free talk"
         )
-        private const val FILLER_DELAY_MS = 1200L // filler sooner: silence feels dead
+        private const val FILLER_DELAY_MS = 800L // filler at 800ms: silence feels dead
         // Notification answer window + queue freshness.
         private const val NOTIF_ANSWER_MS = 90000L
         private const val NOTIF_QUEUE_MS = 5 * 60 * 1000L
@@ -419,6 +419,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         isRunning = true
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         startForeground(1, buildNotification())
@@ -1488,6 +1489,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             backToIdle(8000)
             return
         }
+        if (lower.contains("weekly memory") ||
+            lower.contains("memory this week") ||
+            lower.contains("what did you learn this week")
+        ) {
+            setPose(R.drawable.pose_happy)
+            say(LearnedMemory.weeklySummary(this))
+            backToIdle(10000)
+            return
+        }
         if (lower.contains("what do you remember") ||
             lower.contains("what have you learned") ||
             lower == "your memory"
@@ -1951,6 +1961,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }, 3500)
     }
 
+    /** Free-talk / follow-up phrases must not get a stale cached
+     *  answer ("and then?", "why?", "more"). */
+    private fun focusCacheBypass(text: String): Boolean {
+        if (chatFocus) return true
+        val t = Comprehension.clean(text)
+        return t.split(" ").size <= 3 &&
+            t.split(" ").any {
+                it in setOf("why", "more", "then", "and", "how",
+                    "really", "continue", "explain")
+            }
+    }
+
     private fun askBrain(text: String) {
         // Offline-first: research/learning waits for internet;
         // cached answers answer now. Local commands never
@@ -2001,12 +2023,51 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             backToIdle(8000)
             return
         }
+        // Speed: common easy question answered before -> instant
+        // cached answer, no Gemini wait/quota. Hard/grounded/
+        // free-talk follow-ups always go to the brain fresh.
+        if (!assessment.hard && !focusCacheBypass(text) &&
+            assessment.grounding == SmartBrain.Grounding.NONE &&
+            Prefs.answerCacheOn(this)
+        ) {
+            Offline.cachedAnswer(this, text)?.let { cached ->
+                setPose(R.drawable.pose_happy)
+                say(cached.a)
+                showCaption(
+                    "Heard: \u201c$lastHeardText\u201d\n" +
+                        cached.a.take(280) +
+                        "\nCached answer — instant, no quota.",
+                    10000)
+                lastBrainQuestion = text
+                lastBrainAnswer = cached.a
+                lastBrainAt = SystemClock.elapsedRealtime()
+                recordHistory(text, cached.a)
+                lastTopic = "chat"
+                backToIdle(9000)
+                scheduleWake(WAKE_RESTART_MS)
+                return
+            }
+        }
         setPose(R.drawable.pose_think)
         catView.state = CatState.THINKING
         thinking = true
         thinkingSince = SystemClock.elapsedRealtime()
         handler.removeCallbacks(wakeRunnable)
         val key = Prefs.geminiKey(this)
+        // Parallel grounding: live-data fetch runs while memory/
+        // history/feedback prep happens here, not after it.
+        val groundingLatch = java.util.concurrent.CountDownLatch(1)
+        var groundingResult = ""
+        Thread {
+            groundingResult = try {
+                fetchGrounding(assessment, text)
+            } catch (e: Exception) {
+                CrashLog.logError(this@OverlayService,
+                    "grounding: ${e.message}")
+                ""
+            }
+            groundingLatch.countDown()
+        }.start()
         val notes = SmartBrain.relevantNotes(Prefs.notes(this), text)
         val memoryBlock =
             if (Prefs.learningOn(this)) {
@@ -2053,9 +2114,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }, FILLER_DELAY_MS)
         }
         Thread {
-            // Grounding first: live tool data into the prompt,
-            // or an honest unverified note. Background thread.
-            val groundingBlock = fetchGrounding(assessment, text)
+            // Grounding was fetched in parallel with prep above.
+            groundingLatch.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            val groundingBlock = groundingResult
             val result = GeminiClient.ask(
                 key, text, notes, memoryBlock, historySnapshot,
                 human = human, chatFocus = focus,
@@ -5905,6 +5966,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (::kokoroTts.isInitialized) kokoroTts.stop()
         tts?.stop()
         speaking = false
+        if (::catView.isInitialized) catView.speechLevel = 0f
     }
 
     private fun say(text: String) {
@@ -5933,6 +5995,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             8000)
         speaking = true
         speakingSince = SystemClock.elapsedRealtime()
+        // Waveform sync estimate: vowel density ~ syllable energy.
+        val vowels = text.count { it.lowercaseChar() in "aeiou" }
+        catView.speechLevel =
+            (0.35f + vowels.toFloat() / maxOf(1, text.length))
+                .coerceIn(0.3f, 1f)
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
         val key = Prefs.geminiKey(this)
         when (Prefs.voiceMode(this)) {
@@ -6252,13 +6319,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             sessionMaxRms = -10f
             // Partial ON even for wake: catch "xs" early instead of
             // waiting for the recognizer to finish the whole phrase.
+            // Offline recognizer only when Isaac turned it on
+            // AFTER downloading offline English (settings
+            // guidance). Default off: prefer-offline with no
+            // pack was the wake killer.
+            if (Prefs.offlineRecognizer(this@OverlayService)) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3) // top-3 alternatives
             // Longer silence tolerance so he is not cut off mid-thought.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (wake) 2000L else 3000L)
+                if (wake) 1200L else 2200L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (wake) 1500L else 2500L)
+                if (wake) 900L else 1800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 if (wake) 4000L else 6000L)
         }
@@ -6322,7 +6396,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (showCaption) {
             showCaption(
                 if (alwaysHear()) "Listening… always hearing you"
-                else "Listening for \"x\"…",
+                else "Listening for \"${Prefs.assistantName(this)}\"…",
                 3000
             )
         }
@@ -6701,9 +6775,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             // Wake-x: trigger as soon as a partial clearly starts
             // with a wake variant ("x" alone, or wake + command).
             if (partialWakeHandled || speaking || thinking) return
+            val oneWord = setOf("weather", "battery", "time",
+                "date", "sleep", "notes", "anime", "briefing",
+                "sentry", "flashlight")
             val hit = partials.firstOrNull { p ->
                 val (isWake, cmd) = splitWake(p)
-                isWake && (cmd.isEmpty() || cmd.split(" ").size >= 2)
+                isWake && (cmd.isEmpty() ||
+                    cmd.split(" ").size >= 2 ||
+                    Comprehension.clean(cmd) in oneWord)
             } ?: return
             partialWakeHandled = true
             markSuppressError()
@@ -6715,21 +6794,48 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    /** Wake variants for "x" (Isaac's order 2026-12-18: "xs" was
-     *  not caught, just "x"), xs variants kept. Longest first. */
+    /** Wake name "Siri" (Isaac's order 2026-12-20: "gave him
+     *  name siri so he wak up and do anything after siri") plus
+     *  the older x/xs variants. Anything after the name is the
+     *  command, stripped and routed like any other command.
+     *  Mishearings "series"/"sorry" count ONLY contextually:
+     *  bare, or followed by a command starter — "sorry I am
+     *  late" in chat must never wake him. Longest first. He is
+     *  xs the blue cat, not Apple's Siri. */
     private fun splitWake(text: String): Pair<Boolean, String> {
         val clean = text.trim().replace(Regex("[.,!?]"), "")
             .replace(Regex("\\s+"), " ")
         val lower = clean.lowercase(Locale.US)
+        val name = Prefs.assistantName(this).lowercase(Locale.US)
         val variants = listOf(
+            "hey $name", "ok $name", "okay $name", "yes $name",
+            "hey siri", "ok siri", "okay siri", "yes siri",
             "hey xs", "ok xs", "okay xs", "yes xs",
             "hey x", "ok x", "okay x", "yes x",
+            name, "siri",
             "x s", "ex es", "excess", "exes", "axis", "eggs",
             "iks", "xs", "ex", "x"
-        )
+        ).distinct()
         for (v in variants) {
             if (lower == v) return true to ""
-            if (lower.startsWith("$v ")) return true to clean.substring(v.length).trim()
+            if (lower.startsWith("$v "))
+                return true to clean.substring(v.length).trim()
+        }
+        // Contextual mishearings of "Siri".
+        val commandStarters = setOf(
+            "open", "close", "what", "weather", "timer", "remind",
+            "tap", "type", "scroll", "send", "call", "search",
+            "play", "turn", "flashlight", "briefing", "translate",
+            "tell", "set", "wake", "sleep", "battery", "time",
+            "prayer", "sentry", "read", "write", "google")
+        for (v in listOf("series", "sorry", "seeri", "siry")) {
+            if (lower == v) return true to ""
+            if (lower.startsWith("$v ")) {
+                val rest = clean.substring(v.length).trim()
+                val first = rest.lowercase(Locale.US)
+                    .split(" ").firstOrNull().orEmpty()
+                if (first in commandStarters) return true to rest
+            }
         }
         return false to clean
     }
@@ -6841,6 +6947,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
             scheduleWake(WAKE_RESTART_MS)
             return
+        }
+
+        // Noise gate: near-silent ambient stray (TV/room) with
+        // no wake name and no pending question = ignore quietly.
+        if (Prefs.noiseGate(this) && !listeningForCommand &&
+            sessionMaxRms < 0f && !splitWake(heard).first &&
+            pendingConfirmAction == null &&
+            pendingClarifyCandidate.isEmpty() &&
+            pendingNotifFresh() == null &&
+            heard.split(" ").size < 3
+        ) {
+            scheduleWake(WAKE_RESTART_MS); return
         }
 
         // Pending phone-control confirmation: yes = do the
@@ -6960,6 +7078,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             lastHeardText = heard
             lastHeardAt = SystemClock.elapsedRealtime()
             say("Yes, Isaac?")
+            showCaption(
+                "${Prefs.assistantName(this)} — Yes, Isaac? " +
+                    "Say the command.", 4000)
             handler.postDelayed({ startCommandListen() }, 1400)
             return
         }

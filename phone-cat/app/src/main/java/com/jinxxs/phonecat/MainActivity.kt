@@ -59,6 +59,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         edgeTts = EdgeTts(this, Handler(Looper.getMainLooper()))
         googleTts = GoogleTts(this, Handler(Looper.getMainLooper()))
         kokoroTts = KokoroTts(this, Handler(Looper.getMainLooper()))
@@ -76,6 +77,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(cat, LinearLayout.LayoutParams(360, 360).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         root.addView(label("xs — your blue cat", 26f, Color.WHITE))
+        val versionText = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        root.addView(label(
+            "Version $versionText — if bro sends a newer date, install it over this one; key and settings stay.",
+            13f, Color.rgb(255, 214, 140)
+        ))
+        val crashText = CrashLog.lastCrash(this)
+        root.addView(label(
+            if (crashText != null)
+                "Last crash/error: $crashText — screenshot this line for bro."
+            else "Last crash/error: none logged. Screenshot this " +
+                "top part (version + this line) for bro.",
+            13f, Color.rgb(255, 160, 160)
+        ))
         root.addView(label(
             "Floating cat on your phone, voice only, no buttons.\n" +
             "Tap him and talk, tap again to stop, drag to move, long-press for settings.",
@@ -1564,6 +1583,104 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 startActivity(Intent("com.android.settings.TTS_SETTINGS"))
             } catch (_: Exception) {
                 startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        })
+
+        root.addView(label("Siri — wake name, hearing, health", 16f, Color.WHITE))
+        root.addView(label(
+            "His name is Siri now: say \"Siri, open WhatsApp\" — " +
+            "anything after Siri is the command. Bare \"Siri\" " +
+            "gets \"Yes, Isaac?\" then he listens. x / xs still " +
+            "work too. He is xs your blue cat, not Apple's Siri.",
+            13f, Color.rgb(190, 215, 255)))
+        val nameInput = EditText(this).apply {
+            hint = "Assistant name"
+            setText(Prefs.assistantName(this@MainActivity))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        root.addView(nameInput)
+        root.addView(button("Save assistant name") {
+            Prefs.setAssistantName(this, nameInput.text.toString())
+            toast("Name saved: ${Prefs.assistantName(this)}. " +
+                "Say it, then the command.")
+        })
+        root.addView(CheckBox(this).apply {
+            text = "Offline recognizer (only after downloading " +
+                "offline English below)"
+            setTextColor(Color.WHITE)
+            isChecked = Prefs.offlineRecognizer(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setOfflineRecognizer(this@MainActivity, on)
+                toast(if (on) "Offline recognizer on. If he stops " +
+                    "hearing, turn this off — the pack is missing."
+                    else "Online recognizer (default, safest).")
+            }
+        })
+        root.addView(label(
+            "Offline hearing needs Google's offline English pack: " +
+            "voice-input settings -> Offline speech recognition " +
+            "-> English -> Download. Only then tick the box above.",
+            13f, Color.rgb(190, 215, 255)))
+        root.addView(button("Open voice-input settings (offline English)") {
+            try {
+                startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+            } catch (_: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                } catch (_: Exception) {
+                    toast("Open phone Settings -> General management " +
+                        "-> Voice input.")
+                }
+            }
+        })
+        root.addView(CheckBox(this).apply {
+            text = "Noise gate (ignore near-silent room/TV noise)"
+            setTextColor(Color.WHITE)
+            isChecked = Prefs.noiseGate(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setNoiseGate(this@MainActivity, on)
+            }
+        })
+        val healthView = label("", 13f, Color.rgb(190, 215, 255))
+        fun refreshHealth() {
+            val lastCheck = Prefs.lastUpdateCheckAt(this)
+            healthView.text = "Health: Fenrir " +
+                (if (KokoroTts.isInstalled(this))
+                    "downloaded (${KokoroTts.installedSizeMb(this)} MB), offline voice ready"
+                 else "not downloaded yet (step 3, Wi-Fi)") +
+                "; last crash/error: " +
+                (CrashLog.lastCrash(this) ?: "none") +
+                "; update check: " +
+                (if (lastCheck > 0)
+                    java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm", java.util.Locale.US)
+                        .format(java.util.Date(lastCheck))
+                 else "never") + "."
+        }
+        refreshHealth()
+        root.addView(healthView)
+        root.addView(button("Share health log") {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, CrashLog.shareText(this@MainActivity))
+            }
+            try {
+                startActivity(Intent.createChooser(send, "Share xs health log"))
+            } catch (_: Exception) {
+                toast("No app to share with.")
+            }
+        })
+        root.addView(button("Check for update (GitHub builds)") {
+            Prefs.setLastUpdateCheckAt(this, System.currentTimeMillis())
+            refreshHealth()
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
+                    "https://github.com/mustaph333/ai-bot/actions")))
+                toast("Newest green build = latest xs. Install " +
+                    "over old; key and settings stay.")
+            } catch (_: Exception) {
+                toast("Open github.com/mustaph333/ai-bot/actions")
             }
         })
 

@@ -35,6 +35,12 @@ class SiriCatView(context: Context) : View(context) {
     /** Mic level 0..1 from SpeechRecognizer.onRmsChanged, smoothed here. */
     @Volatile var micLevel: Float = 0f
 
+    /** Speaking level estimate 0..1, set by OverlayService from
+     *  the spoken text (vowel/syllable energy per sentence) so
+     *  the waveform moves with his voice, not a fixed sine. */
+    @Volatile var speechLevel: Float = 0f
+    private var speech = 0f // smoothed speechLevel
+
     private var poseRes: Int = R.drawable.pose_idle
     private var poseBitmap: Bitmap? = null
 
@@ -110,6 +116,10 @@ class SiriCatView(context: Context) : View(context) {
         // Mic level: fast attack, slow release — feels alive, not jittery.
         val target = if (state == CatState.LISTENING) micLevel else 0f
         level = if (target > level) ease(level, target, dt, 18f) else ease(level, target, dt, 4f)
+        // Speaking waveform: fast attack on syllables, slow decay.
+        val sTarget = if (state == CatState.SPEAKING) speechLevel else 0f
+        speech = if (sTarget > speech) ease(speech, sTarget, dt, 14f)
+            else ease(speech, sTarget, dt, 3.5f)
         phase += dt * pulseSpeed
     }
 
@@ -121,7 +131,8 @@ class SiriCatView(context: Context) : View(context) {
         val breathe = 1f + 0.03f * sin(phase * 2f * PI.toFloat() * 0.5f)
         val voiceBoost = when (state) {
             CatState.LISTENING -> level * 0.35f
-            CatState.SPEAKING -> 0.10f * (0.5f + 0.5f * sin(phase * 2f * PI.toFloat() * 1.8f))
+            CatState.SPEAKING -> 0.06f + speech * 0.30f +
+                0.04f * (0.5f + 0.5f * sin(phase * 2f * PI.toFloat() * 1.8f))
             else -> 0f
         }
 
@@ -163,8 +174,14 @@ class SiriCatView(context: Context) : View(context) {
             )
         }
 
-        // Waveform bars under the cat while listening, driven by mic RMS.
-        if (state == CatState.LISTENING && level > 0.02f) {
+        // Waveform bars under the cat: mic RMS while listening,
+        // estimated voice energy while speaking.
+        val barLevel = when (state) {
+            CatState.LISTENING -> level
+            CatState.SPEAKING -> speech
+            else -> 0f
+        }
+        if (barLevel > 0.02f) {
             val bars = 7
             val barW = baseR * 0.11f
             val gap = baseR * 0.09f
@@ -173,7 +190,7 @@ class SiriCatView(context: Context) : View(context) {
             val yBase = cy + baseR * 1.45f
             for (i in 0 until bars) {
                 val wave = 0.45f + 0.55f * sin(phase * 9f + i * 1.1f).let { (it + 1f) / 2f }
-                val h = baseR * (0.12f + level * 0.75f * wave)
+                val h = baseR * (0.12f + barLevel * 0.75f * wave)
                 canvas.drawRoundRect(
                     RectF(x, yBase - h / 2f, x + barW, yBase + h / 2f),
                     barW / 2f, barW / 2f, barPaint

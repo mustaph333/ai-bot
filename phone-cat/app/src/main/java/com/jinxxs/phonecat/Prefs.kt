@@ -15,6 +15,37 @@ object Prefs {
         // fails auth (401) even though it looks right in the box.
         prefs(ctx).edit().putString("gemini_key", key.filterNot { it.isWhitespace() }).apply()
 
+    /** Assistant wake/display name. Isaac renamed him "Siri"
+     *  (2026-12-20): say "Siri, open WhatsApp" and anything after
+     *  the name is the command. He is still xs the blue cat, not
+     *  Apple's Siri. x/xs wake variants keep working too. */
+    fun assistantName(ctx: Context): String =
+        prefs(ctx).getString("assistant_name", "Siri")?.ifBlank { "Siri" } ?: "Siri"
+    fun setAssistantName(ctx: Context, name: String) =
+        prefs(ctx).edit().putString(
+            "assistant_name", name.trim().ifBlank { "Siri" }).apply()
+
+    /** Prefer the offline recognizer. OFF by default: with no
+     *  offline English pack downloaded this was the wake killer
+     *  (sessions error instantly). Turn on only after downloading
+     *  offline English in phone voice-input settings. */
+    fun offlineRecognizer(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("offline_recognizer", false)
+    fun setOfflineRecognizer(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("offline_recognizer", on).apply()
+
+    /** Noise gate: ignore near-silent stray partials/results in
+     *  ambient listening so TV/room noise does not trigger him. */
+    fun noiseGate(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("noise_gate", true)
+    fun setNoiseGate(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("noise_gate", on).apply()
+
+    fun lastUpdateCheckAt(ctx: Context): Long =
+        prefs(ctx).getLong("last_update_check_at", 0L)
+    fun setLastUpdateCheckAt(ctx: Context, at: Long) =
+        prefs(ctx).edit().putLong("last_update_check_at", at).apply()
+
     /** Last spoken greeting (epoch ms); greeting is max once per 6 hours. */
     fun lastGreetingAt(ctx: Context): Long = prefs(ctx).getLong("last_greeting_at", 0L)
     fun setLastGreetingAt(ctx: Context, at: Long) =
