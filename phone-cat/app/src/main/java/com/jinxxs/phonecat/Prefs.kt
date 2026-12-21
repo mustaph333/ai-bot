@@ -207,7 +207,7 @@ object Prefs {
         prefs(ctx).edit()
             .putInt("wake_sensitivity", level.coerceIn(0, 2)).apply()
 
- (experimental speaker check, local only) ----
+    // ---- voiceprint (experimental speaker check, local only) ----
     fun voicePrint(ctx: Context): String = prefs(ctx).getString("voice_print", "") ?: ""
     fun setVoicePrint(ctx: Context, serialized: String) =
         prefs(ctx).edit().putString("voice_print", serialized).apply()

@@ -4,7 +4,7 @@ Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 tap him to pause/resume, drag to move, long-press for settings.
 **Bixby-like "Nova" wake** is the default (2026-12-20, version
-2026.12.20.7): say **"Nova"**, hear the chime, say the command —
+2026.12.20.8): say **"Nova"**, hear the chime, say the command —
 screen on or off. One-time setup: settings → **How he listens** →
 **Download Nova wake model** (~41 MB, Wi-Fi once). Until then he
 listens for "Nova" the old way, screen on only. Always-hear,
