@@ -138,6 +138,20 @@ object Comprehension {
         "listen in franch" to "listen in french",
         "listen in inglish" to "listen in english",
         "century mode" to "sentry mode", "centry" to "sentry",
+        // spelling/pronunciation slips (2026-12-21)
+        "whatapp" to "whatsapp", "whasapp" to "whatsapp",
+        "watssap" to "whatsapp", "watsapp" to "whatsapp",
+        "yutube" to "youtube", "tiktoc" to "tiktok",
+        "telegrm" to "telegram", "instagrm" to "instagram",
+        "opem" to "open", "closs" to "close", "serach" to "search",
+        "remider" to "reminder", "timr" to "timer",
+        "prayr" to "prayer", "flashligt" to "flashlight",
+        "translte" to "translate", "germn" to "german",
+        "alaram" to "alarm", "scrool" to "scroll",
+        "mesage" to "message", "ignor" to "ignore",
+        "snooz" to "snooze", "tomorow" to "tomorrow",
+        "tommorow" to "tomorrow", "minuts" to "minutes",
+        "minit" to "minute", "secnds" to "seconds",
         "sentry mod" to "sentry mode", "guard mod" to "guard mode",
         // Darija (Latin) basic commands -> English commands.
         // Whole phrases first (longest-first sorting handles it).
@@ -541,15 +555,104 @@ object Comprehension {
         return false
     }
 
+    // ---------- candidate generation ----------
+    // When Isaac's pronunciation/spelling is unclear, Nova must
+    // offer his best guess ("did you mean X?") instead of
+    // ignoring it or answering randomly. Candidates come from
+    // near-miss words (edit distance to command/app vocabulary)
+    // and closest known command phrases.
+    private val KNOWN_PHRASES = listOf(
+        "open whatsapp", "open instagram", "open youtube",
+        "open tiktok", "open telegram", "open chrome",
+        "close whatsapp", "close instagram", "close youtube",
+        "weather", "weather tomorrow", "briefing",
+        "prayer times", "next prayer", "flashlight on",
+        "flashlight off", "battery", "what time is it",
+        "my reminders", "my notes", "what do you remember",
+        "train my accent", "accent progress", "german drill",
+        "german phrase", "madrid score", "news", "scroll report",
+        "day plan", "alive status", "money lead", "scroll swap",
+        "research on youtube", "research on instagram",
+        "read screen", "explain this screen", "what is this",
+        "look at this", "read this", "take a screenshot",
+        "lock screen", "volume up", "volume down",
+        "turn on wifi", "turn off wifi", "sentry mode on",
+        "sentry mode off", "focus", "screen time",
+        "my usual apps", "offline status", "what can you do",
+        "lets talk", "command mode", "good night", "i am awake"
+    )
+    private val CANDIDATE_WORDS = (FUZZY_VERBS + FUZZY_APPS + listOf(
+        "tomorrow", "minutes", "minute", "seconds", "times",
+        "prayer", "screen", "message", "reply", "ignore",
+        "snooze", "accent", "training", "progress", "research",
+        "video", "idea", "money", "scroll", "report", "plan",
+        "status", "usual", "offline", "online", "sentry",
+        "guard", "focus", "journal", "workout", "shopping",
+        "list", "reminders", "notes", "memory", "learned"
+    )).distinct()
+
+    /** Best-guess correction of [text], or null if none is close
+     *  enough to offer honestly. Never returns [text] itself. */
+    fun candidateFor(ctx: Context, text: String): String? {
+        val t = normalize(ctx, text)
+        if (t.isBlank()) return null
+        val words = t.split(" ").toMutableList()
+        var changed = false
+        for (i in words.indices) {
+            val w = words[i]
+            if (w.length < 4 || w in CANDIDATE_WORDS) continue
+            // Only positions that decide a command: first word,
+            // after open/close/call/tap, or short phrases.
+            val decides = i == 0 || words.size <= 4 ||
+                (i > 0 && words[i - 1] in setOf(
+                    "open", "close", "call", "tap", "search"))
+            if (!decides) continue
+            val maxDist = if (w.length >= 7) 2 else 1
+            val near = CANDIDATE_WORDS
+                .map { it to editDistance(w, it) }
+                .filter { it.second in 1..maxDist }
+                .sortedBy { it.second }
+            // Unique closest only — a tie is a real ambiguity,
+            // offering one at random would be guessing.
+            if (near.isNotEmpty() &&
+                (near.size == 1 || near[0].second < near[1].second)
+            ) {
+                words[i] = near[0].first
+                changed = true
+            }
+        }
+        if (changed) {
+            val fixed = words.joinToString(" ")
+            if (fixed != t &&
+                classify(fixed) != Intent.COMMAND_UNKNOWN
+            ) return fixed
+        }
+        // Closest known phrase (whole-phrase edit distance).
+        val best = KNOWN_PHRASES
+            .map { it to editDistance(t, it) }
+            .filter { it.first != t }
+            .minByOrNull { it.second }
+        if (best != null) {
+            val limit = maxOf(2, (t.length * 0.4f).toInt())
+            if (best.second <= limit) return best.first
+        }
+        return null
+    }
+
     /**
      * Confidence verdict from recognition alternatives + scores
      * (scores may be empty/-1 when the recognizer gives none —
      * then intent agreement between alternatives decides).
      *
-     * Act only when the top alternative is clear: decent score,
-     * or alternatives agree on intent, or it is a clean command/
-     * question with no rival. Otherwise Clarify with the best
-     * rival candidate, or SayAgain when nothing is usable.
+     * Isaac 2026-12-21: unclear pronunciation/spelling must
+     * ALWAYS get "I heard X — did you mean Y? Say yes or no",
+     * never a random answer and never silent ignore. So the
+     * clarify bar is high: rival intents, low/medium confidence
+     * chat/questions, garbled phrases, unknown commands and
+     * near-miss command words all clarify with the best
+     * candidate (rival alternative first, then generated).
+     * Only a clear command/question with agreeing alternatives
+     * (or a confident score) acts directly.
      */
     fun judge(
         ctx: Context,
@@ -559,50 +662,89 @@ object Comprehension {
     ): Verdict {
         val alts = alternatives.map { it.trim() }.filter { it.isNotEmpty() }
         if (alts.isEmpty()) return Verdict.SayAgain("")
-        val normalized = alts.map { normalize(ctx, it) }
-        val intents = normalized.map { classify(it, lastTopic) }
-        val top = normalized[0]
-        val topIntent = intents[0]
-        val topScore = scores.getOrNull(0)?.takeIf { it >= 0f }
-
-        // Garbled top with a clean rival -> offer the rival.
-        if (looksGarbled(top)) {
-            val rival = normalized.drop(1).firstOrNull { !looksGarbled(it) }
-            return if (rival != null) Verdict.Clarify(alts[0], rival)
-            else Verdict.SayAgain(alts[0])
-        }
-        // Command-looking but unparseable: check rivals before
-        // giving up; never send it to the brain as chat.
-        if (topIntent == Intent.COMMAND_UNKNOWN) {
-            val rivalIdx = intents.drop(1).indexOfFirst {
-                it != Intent.COMMAND_UNKNOWN && it != Intent.CHAT
+        // Dedupe normalized alternatives, keep first score each.
+        val seen = mutableSetOf<String>()
+        val rows = mutableListOf<Triple<String, String, Float?>>()
+        alts.forEachIndexed { i, alt ->
+            val norm = normalize(ctx, alt)
+            if (norm.isNotBlank() && seen.add(norm)) {
+                rows.add(Triple(
+                    alt, norm,
+                    scores.getOrNull(i)?.takeIf { it >= 0f }))
             }
-            return if (rivalIdx >= 0) {
-                Verdict.Clarify(alts[0], normalized[rivalIdx + 1])
-            } else Verdict.SayAgain(alts[0])
         }
-        // Low confidence + a rival with a DIFFERENT clear intent:
-        // ask, do not guess. (Same-intent rivals are fine.)
-        val rivalIdx = (1 until intents.size).firstOrNull { i ->
-            intents[i] != topIntent &&
-                intents[i] != Intent.CHAT &&
-                intents[i] != Intent.COMMAND_UNKNOWN &&
-                normalized[i] != top
-        }?.minus(1) ?: -1
-        val lowConfidence = topScore != null && topScore < 0.45f
-        val noScoreDisagreement = topScore == null && rivalIdx >= 0 &&
-            intents[0] == Intent.CHAT
-        if ((lowConfidence || noScoreDisagreement) && rivalIdx >= 0) {
-            return Verdict.Clarify(alts[0], normalized[rivalIdx + 1])
+        if (rows.isEmpty()) return Verdict.SayAgain(alts[0])
+        val topRaw = rows[0].first
+        val top = rows[0].second
+        val topIntent = classify(top, lastTopic)
+        val topScore = rows[0].third
+        val rivals = rows.drop(1)
+        fun rivalCandidate(): String? = rivals.firstOrNull {
+            classify(it.second, lastTopic) != Intent.COMMAND_UNKNOWN &&
+                !looksGarbled(it.second)
+        }?.second
+        fun clarifyOrSayAgain(): Verdict {
+            val cand = rivalCandidate() ?: candidateFor(ctx, top)
+            return if (cand != null && cand != top) {
+                Verdict.Clarify(topRaw, cand)
+            } else Verdict.SayAgain(topRaw)
         }
-        // Very low score on chat/question: likely misheard words.
-        if (topScore != null && topScore < 0.25f &&
-            (topIntent == Intent.CHAT || topIntent == Intent.QUESTION) &&
-            top.split(" ").size <= 3
+
+        if (looksGarbled(top)) return clarifyOrSayAgain()
+        if (topIntent == Intent.COMMAND_UNKNOWN) {
+            return clarifyOrSayAgain()
+        }
+        // Near-miss command word inside a chat/question phrase
+        // ("wether tomorow", "opem watsap"): offer the fix even
+        // at high recognizer confidence — the recognizer is
+        // confident about the WRONG word.
+        if (topIntent == Intent.CHAT ||
+            topIntent == Intent.QUESTION
         ) {
-            val rival = normalized.drop(1).firstOrNull { it != top }
-            return if (rival != null) Verdict.Clarify(alts[0], rival)
-            else Verdict.SayAgain(alts[0])
+            candidateFor(ctx, top)?.let { cand ->
+                if (classify(cand, lastTopic) != Intent.CHAT &&
+                    classify(cand, lastTopic) != Intent.QUESTION
+                ) return Verdict.Clarify(topRaw, cand)
+            }
+        }
+        // Rival with a different clear intent: clarify unless
+        // the top is confident AND clearly ahead of the rival.
+        val rival = rivals.firstOrNull { r ->
+            val ri = classify(r.second, lastTopic)
+            ri != topIntent && ri != Intent.CHAT &&
+                ri != Intent.COMMAND_UNKNOWN && !looksGarbled(r.second)
+        }
+        if (rival != null) {
+            val rivalScore = rival.third
+            val confidentLead = topScore != null &&
+                topScore >= 0.75f &&
+                (rivalScore == null || topScore - rivalScore >= 0.25f)
+            if (!confidentLead) {
+                return Verdict.Clarify(topRaw, rival.second)
+            }
+        }
+        // Chat/question below solid confidence: likely misheard
+        // words — ask, never answer randomly. No score at all
+        // + disagreeing alternatives also asks.
+        if (topIntent == Intent.CHAT ||
+            topIntent == Intent.QUESTION
+        ) {
+            if (topScore != null && topScore < 0.60f) {
+                return clarifyOrSayAgain()
+            }
+            if (topScore == null && rivals.isNotEmpty() &&
+                rivals.any {
+                    classify(it.second, lastTopic) != topIntent
+                }
+            ) return clarifyOrSayAgain()
+        }
+        // Clear command but very low confidence + a different
+        // candidate exists: confirm before acting.
+        if (topScore != null && topScore < 0.35f) {
+            val cand = rivalCandidate() ?: candidateFor(ctx, top)
+            if (cand != null && cand != top) {
+                return Verdict.Clarify(topRaw, cand)
+            }
         }
         return Verdict.Act(top, topIntent)
     }

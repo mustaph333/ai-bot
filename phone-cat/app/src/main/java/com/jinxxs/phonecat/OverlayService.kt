@@ -157,6 +157,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var pendingClarifyHeard = ""
     private var pendingClarifyCandidate = ""
     private var pendingClarifyAt = 0L
+    // After "no" / unclear: Nova asked "what did you mean?" —
+    // Isaac's next phrase is the correction: learn
+    // heard -> correction, then do the correction.
+    private var pendingCorrectionHeard = ""
+    private var pendingCorrectionAt = 0L
     // Phone control safety: send/delete/pay/install taps wait
     // for Isaac's spoken yes. "stop"/"no" cancels; 30s expiry.
     private var pendingConfirmLabel = ""
@@ -1146,6 +1151,25 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             scheduleWake(WAKE_RESTART_MS)
             return
         }
+
+        // General correction: "no I said X" / "I meant X" for
+        // ANY command (not only open-app) — learn that the
+        // previous heard phrase meant X, then do X.
+        Regex("""^(?:no[, ]+)?i (?:said|meant|mean) (.+)$""")
+            .find(lower)?.let { m ->
+                val corrected = m.groupValues[1].trim()
+                val wasHeard = prevHeardText.ifBlank { lastCommandText }
+                if (corrected.isNotBlank() &&
+                    Prefs.learningOn(this) && wasHeard.isNotBlank()
+                ) {
+                    Comprehension.learnCorrection(
+                        this, wasHeard, corrected)
+                    showCaption(
+                        "Learned: “$wasHeard” = “$corrected”", 5000)
+                }
+                handleUserText(corrected, heardOriginal)
+                return
+            }
 
         // ---- companion answer (greeting/scroll/evening) ----
         if (pendingCompanionKind.isNotBlank() &&
@@ -7992,7 +8016,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3) // top-3 alternatives
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5) // top-5 alternatives: more rivals = better did-you-mean
             // Longer silence tolerance so he is not cut off mid-thought.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
                 if (wake) 1200L else 2200L)
@@ -8771,6 +8795,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             thinking = false
             listeningForCommand = false
             pendingClarifyCandidate = ""
+            pendingCorrectionHeard = ""
             setPose(R.drawable.pose_idle)
             showCaption("Heard: “$heard” → Stopped. Listening…", 3000)
             refreshListeningVisual()
@@ -8794,6 +8819,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // post-speech answer is Isaac, not echo.
         val awaitingAnswer = pendingConfirmAction != null ||
             pendingClarifyCandidate.isNotEmpty() ||
+            pendingCorrectionHeard.isNotEmpty() ||
             pendingNotifFresh() != null ||
             pendingUnlockCheck.isNotEmpty() ||
             pendingCompanionKind.isNotEmpty()
@@ -8819,6 +8845,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             sessionMaxRms < 0f && !splitWake(heard).first &&
             pendingConfirmAction == null &&
             pendingClarifyCandidate.isEmpty() &&
+            pendingCorrectionHeard.isEmpty() &&
             pendingNotifFresh() == null &&
             pendingUnlockCheck.isEmpty() &&
             pendingCompanionKind.isEmpty() &&
@@ -8881,37 +8908,103 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingConfirmLabel = ""
         }
 
-        // Pending clarification: yes = do the candidate (and learn
-        // the mishearing), no = ask him to say it again.
+        // Pending clarification: yes = do the candidate (and
+        // learn the mishearing). No = "what did you mean?" and
+        // his next phrase is learned as the correction. A new
+        // phrase instead of yes/no is treated as the correction
+        // itself (he repeated it properly) — learn + do it,
+        // never silently drop the clarification.
         if (pendingClarifyCandidate.isNotEmpty() &&
-            SystemClock.elapsedRealtime() - pendingClarifyAt < 30000L
+            SystemClock.elapsedRealtime() - pendingClarifyAt < 45000L
         ) {
             val answer = Comprehension.clean(heard)
             val candidate = pendingClarifyCandidate
             val wasHeard = pendingClarifyHeard
             when (answer) {
-                "yes", "yeah", "yep", "ok", "okay", "correct", "right" -> {
+                "yes", "yeah", "yep", "ok", "okay", "correct",
+                "right", "yes correct", "that one", "exactly",
+                "yes that one" -> {
                     pendingClarifyCandidate = ""
                     listeningForCommand = false
                     if (Prefs.learningOn(this)) {
                         Comprehension.learnCorrection(this, wasHeard, candidate)
                     }
+                    showCaption(
+                        "Learned: “$wasHeard” = “$candidate”", 5000)
                     handleUserText(candidate, wasHeard)
                     scheduleWake(WAKE_RESTART_MS)
                     return
                 }
-                "no", "nope", "wrong", "not that" -> {
+                "no", "nope", "wrong", "not that", "not that one",
+                "no wrong" -> {
                     pendingClarifyCandidate = ""
+                    pendingCorrectionHeard = wasHeard
+                    pendingCorrectionAt =
+                        SystemClock.elapsedRealtime()
                     listeningForCommand = false
                     setPose(R.drawable.pose_think)
                     lastHeardText = heard
                     lastHeardAt = SystemClock.elapsedRealtime()
-                    say("Okay, say it again, Isaac — slow and clear.")
-                    handler.postDelayed({ startCommandListen() }, 1600)
+                    say("Okay Isaac, what did you mean? " +
+                        "Say the correct phrase.")
+                    showCaption(
+                        "What did you mean? Say it correct — " +
+                            "I will learn it.", 10000)
+                    handler.postDelayed({ startCommandListen() }, 2000)
                     return
                 }
-                else -> pendingClarifyCandidate = "" // new phrase wins
+                else -> {
+                    // Correction phrase: strip "no i said / i
+                    // meant" lead-ins, learn heard -> this, do it.
+                    pendingClarifyCandidate = ""
+                    val corrected = answer
+                        .removePrefix("no i said ")
+                        .removePrefix("no i meant ")
+                        .removePrefix("i meant ")
+                        .removePrefix("i mean ")
+                        .removePrefix("no ")
+                        .trim()
+                    if (corrected.isNotBlank() &&
+                        Prefs.learningOn(this)
+                    ) {
+                        Comprehension.learnCorrection(
+                            this, wasHeard, corrected)
+                        showCaption(
+                            "Learned: “$wasHeard” = “$corrected”",
+                            5000)
+                    }
+                    listeningForCommand = false
+                    handleUserText(corrected, heard)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
             }
+        } else if (pendingClarifyCandidate.isNotEmpty()) {
+            pendingClarifyCandidate = "" // expired, never act stale
+        }
+
+        // Pending correction ("what did you mean?"): this phrase
+        // IS the correction — learn heard -> correction, do it.
+        if (pendingCorrectionHeard.isNotEmpty() &&
+            SystemClock.elapsedRealtime() - pendingCorrectionAt < 45000L
+        ) {
+            val wasHeard = pendingCorrectionHeard
+            pendingCorrectionHeard = ""
+            val corrected = Comprehension.clean(heard)
+                .removePrefix("i meant ")
+                .removePrefix("i mean ")
+                .trim()
+            listeningForCommand = false
+            if (corrected.isNotBlank() && Prefs.learningOn(this)) {
+                Comprehension.learnCorrection(this, wasHeard, corrected)
+                showCaption(
+                    "Learned: “$wasHeard” = “$corrected”", 5000)
+            }
+            handleUserText(corrected, heard)
+            scheduleWake(WAKE_RESTART_MS)
+            return
+        } else if (pendingCorrectionHeard.isNotEmpty()) {
+            pendingCorrectionHeard = ""
         }
 
         // Unlock message check answer: bare "yes" / "no" to
@@ -9012,9 +9105,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 !answeringClarify && !answeringCompanion &&
                 Comprehension.clean(commandAlts[0]) !in oneWordCommands
             ) {
-                showCaption("Heard: “$heard”", 2000)
-                scheduleWake(WAKE_RESTART_MS)
-                return
+                // Never silently ignore: a near-miss command word
+                // ("wether") falls through to judge() and gets a
+                // captioned "did you mean weather?"; anything
+                // else is captioned as not understood.
+                if (Comprehension.candidateFor(
+                        this, commandAlts[0]) == null
+                ) {
+                    showCaption(
+                        "Heard: “$heard” — not clear. " +
+                            "Say: Nova, then the command.", 3000)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
             }
         }
         listeningForCommand = false
@@ -9035,16 +9138,29 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 setPose(R.drawable.pose_think)
                 lastHeardText = verdict.heard
                 lastHeardAt = SystemClock.elapsedRealtime()
-                say("I heard \"${verdict.heard}\" — did you mean " +
-                    "\"${verdict.candidate}\"? Say yes or no.")
                 showCaption(
                     "Heard: “${verdict.heard}” — did you mean " +
                         "“${verdict.candidate}”? Yes / no.", 10000)
-                handler.postDelayed({
-                    if (pendingClarifyCandidate.isNotEmpty() && !destroyed) {
-                        startCommandListen()
-                    }
-                }, 2200)
+                // Speak the question only when Isaac addressed
+                // him (tap/wake/multi-word); a stray near-miss
+                // word gets the caption + a pending yes/no, so
+                // TV noise never makes Nova talk — but it is
+                // never silently ignored either.
+                val addressedClarify = wasTap || anyWake ||
+                    verdict.heard.split(" ").size >= 2
+                if (addressedClarify) {
+                    say("I heard \"${verdict.heard}\" — did you " +
+                        "mean \"${verdict.candidate}\"? " +
+                        "Say yes or no.")
+                    handler.postDelayed({
+                        if (pendingClarifyCandidate.isNotEmpty() &&
+                            !destroyed) {
+                            startCommandListen()
+                        }
+                    }, 2200)
+                } else {
+                    scheduleWake(WAKE_RESTART_MS)
+                }
             }
             is Comprehension.Verdict.SayAgain -> {
                 setPose(R.drawable.pose_think)
@@ -9056,9 +9172,17 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 val addressed = wasTap || anyWake ||
                     verdict.heard.split(" ").size >= 2
                 if (addressed) {
-                    say("I heard \"${verdict.heard}\", Isaac, but I did " +
-                        "not understand. Say it again, slow and clear.")
-                    handler.postDelayed({ startCommandListen() }, 2200)
+                    pendingCorrectionHeard =
+                        verdict.heard.ifBlank { heard }
+                    pendingCorrectionAt =
+                        SystemClock.elapsedRealtime()
+                    say("I heard \"${verdict.heard}\", Isaac, but I " +
+                        "did not understand. What did you mean? " +
+                        "Say the correct phrase and I will learn it.")
+                    showCaption(
+                        "Not understood — what did you mean? " +
+                            "Say it correct, I learn it.", 10000)
+                    handler.postDelayed({ startCommandListen() }, 2600)
                 } else {
                     showCaption("Heard: “${verdict.heard}” — not clear.", 3000)
                     scheduleWake(WAKE_RESTART_MS)

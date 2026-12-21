@@ -4,7 +4,7 @@ Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 tap him to pause/resume, drag to move, long-press for settings.
 **Nova works immediately, no download** (2026-12-21, version
-2026.12.21.1): screen on, say **"Nova"**, **"Nova, open WhatsApp"**
+2026.12.21.2): screen on, say **"Nova"**, **"Nova, open WhatsApp"**
 or just the command — always-hear fallback, English wake pinned,
 Nova mishearings (Noah/Nora/no va) count. Optional one-time setup:
 settings → **How he listens** → **Download Nova wake model**
@@ -291,11 +291,20 @@ Settings → **Companion** — every part has its own switch.
   ("whats app" → WhatsApp, "ark readers" → ARC Raiders,
   "whether" → weather, "remind her" → remind me…), and
   corrections you confirm ("did you mean…? yes", "no, open X")
-  are learned into it on the phone. Recognition alternatives +
-  confidence scores are checked: if they disagree or the phrase
-  is garbled, he asks **"I heard X — did you mean Y? Say yes or
-  no"** or "say it again" instead of guessing. A command-looking
-  phrase is never answered with chat. Caption always shows
+  are learned into it on the phone. Recognition alternatives
+  (top 5) + confidence scores are checked hard (2026-12-21):
+  unclear pronunciation/spelling ALWAYS gets **"I heard X —
+  did you mean Y? Say yes or no"** — rival intents, low/medium
+  confidence chat/questions, garbled phrases, unknown commands
+  and near-miss command words ("wether tomorow") all ask with
+  his best-guess candidate, never a random answer, never
+  silent ignore (a stray near-miss word gets the question as a
+  caption + pending yes/no). **Yes** = do it + learn
+  heard → meant. **No** = "what did you mean?" — say the
+  correct phrase, he learns heard → correction and does it.
+  Repeating the correct phrase instead of yes/no also teaches
+  him. Nothing usable at all = "what did you mean?" + learn.
+  A command-looking phrase is never answered with chat. Caption always shows
   **Heard: "…" → understood: "…"** then the action/answer.
 - **Accent learning — he masters YOUR accent:** every
   correction ("did you mean…? yes", "no, open X",
