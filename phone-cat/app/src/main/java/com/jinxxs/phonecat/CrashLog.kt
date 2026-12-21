@@ -50,7 +50,7 @@ object CrashLog {
         return "xs health log\nLast crash/error: $crash\n" +
             "Assistant name: ${Prefs.assistantName(context)}\n" +
             "Listen mode: ${Prefs.listenMode(context)}\n" +
-            "Voice chain: Gemini cloud -> Edge Andrew -> phone emergency\n" +
+            "Voice: Edge Andrew only -> phone emergency\n" +
             "Offline recognizer: ${Prefs.offlineRecognizer(context)}\n" +
             "Noise gate: ${Prefs.noiseGate(context)}"
     }

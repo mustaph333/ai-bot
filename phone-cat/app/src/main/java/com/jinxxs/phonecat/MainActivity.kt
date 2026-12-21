@@ -55,7 +55,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var memoryStatus: TextView? = null
     private var onlyVoiceBox: CheckBox? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val cloudTts = GeminiTts(Handler(Looper.getMainLooper()))
     private lateinit var edgeTts: EdgeTts
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1107,8 +1106,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "\"tell me a joke\". Note: hearing your voice " +
             "uses Google's recognizer — download offline " +
             "English in phone speech settings for full " +
-            "offline hearing; voice is Gemini cloud, " +
-            "Edge Andrew fallback.",
+            "offline hearing; voice is Edge Andrew only, " +
+            "phone voice emergency only.",
             13f, Color.rgb(190, 215, 255)
         ))
         val offlineStatusView = label(
@@ -1164,9 +1163,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "then he listens for your command — like Bixby, but " +
             "normal apps cannot use Samsung's wake chip, so this " +
             "uses more battery than Bixby and the mic dot shows. " +
-            "Download the wake model once below (41 MB, Wi-Fi); " +
-            "until then he listens for \"Nova\" the old way, " +
-            "screen on only. Audio for wake detection never " +
+            "Nova works NOW with no download: screen on, he " +
+            "always hears, so \"Nova\", \"Nova, open WhatsApp\" " +
+            "and plain commands all work. Downloading the wake " +
+            "model below (41 MB, Wi-Fi) only adds offline " +
+            "screen-off ears + lower battery. Wake audio never " +
             "leaves this phone and is never saved.",
             13f, Color.rgb(190, 215, 255)))
         val modeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
@@ -1212,8 +1213,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                             Prefs.ListenMode.BIXBY_WAKE ->
                                 if (NovaWake.isInstalled(this@MainActivity))
                                     "Bixby wake on. Say \"Nova\"."
-                                else "Bixby wake on — download the " +
-                                    "wake model below for offline ears."
+                                else "Bixby wake on — Nova works NOW, " +
+                                    "no download needed."
                             Prefs.ListenMode.ALWAYS_HEAR ->
                                 "Always hear on — just talk to him."
                             Prefs.ListenMode.WAKE_X ->
@@ -1256,8 +1257,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             sendBroadcast(
                 Intent(OverlayService.ACTION_WAKE_CHANGED)
                     .setPackage(packageName))
-            toast("Wake model deleted. Bixby wake falls back " +
-                "to screen-on listening for \"Nova\".")
+            toast("Wake model deleted. Nova still works " +
+                "screen-on, no download needed.")
             refreshWakeStatus()
         })
         root.addView(CheckBox(this).apply {
@@ -1701,91 +1702,19 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         root.addView(label("3) His voice", 16f, Color.WHITE))
         root.addView(label(
-            "Voice chain, simple: Gemini cloud first " +
-            "(the perfect voice, uses your free quota), " +
-            "Edge Andrew fallback (free, no quota), " +
-            "phone voice last emergency only. No " +
-            "downloads, no mode picker.",
+            "His voice is Edge Andrew only (free, no key, " +
+            "no quota). Gemini cloud voice is removed. " +
+            "Phone voice below is emergency only if Edge fails.",
             13f, Color.rgb(190, 215, 255)))
-        root.addView(label("Gemini cloud voice (first)", 15f, Color.WHITE))
-        val cloudLabels = listOf(
-            "Charon — deep male (default)",
-            "Puck — lighter, playful"
-        )
-        val cloudSpinner = Spinner(this)
-        cloudSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item, cloudLabels
-        )
-        cloudSpinner.setSelection(
-            GeminiTts.VOICES.indexOf(Prefs.cloudVoiceName(this)).coerceAtLeast(0)
-        )
-        cloudSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: AdapterView<*>?, view: View?, position: Int, id: Long
-            ) {
-                GeminiTts.VOICES.getOrNull(position)?.let {
-                    Prefs.setCloudVoiceName(this@MainActivity, it)
-                }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        root.addView(cloudSpinner)
-        root.addView(button("Test Gemini voice") {
-            val key = Prefs.geminiKey(this)
-            if (key.isBlank()) {
-                toast("Save your Gemini key first (step 1).")
-            } else {
-                toast("Asking Gemini for his voice…")
-                cloudTts.speak(
-                    apiKey = key,
-                    voiceName = Prefs.cloudVoiceName(this),
-                    text = VoiceHelper.SAMPLE,
-                    onStart = {},
-                    onDone = {},
-                    onFallback = { _, why ->
-                        toast("Gemini voice failed — $why. " +
-                            "Edge Andrew is the fallback.")
-                    }
-                )
-            }
-        })
-
-        root.addView(label("Edge Andrew fallback (free, no key)", 15f, Color.WHITE))
-        // Must stay in the same order as EdgeTts.VOICES.
-        val edgeLabels = listOf(
-            "Andrew — warm male (default)",
-            "Christopher — deep male",
-            "Eric — warm male",
-            "Roger — lively, strong male",
-            "Guy — strong male"
-        )
-        val edgeSpinner = Spinner(this)
-        edgeSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item, edgeLabels
-        )
-        edgeSpinner.setSelection(
-            EdgeTts.VOICES.indexOf(Prefs.edgeVoiceName(this)).coerceAtLeast(0)
-        )
-        edgeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: AdapterView<*>?, view: View?, position: Int, id: Long
-            ) {
-                EdgeTts.VOICES.getOrNull(position)?.let {
-                    Prefs.setEdgeVoiceName(this@MainActivity, it)
-                }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        root.addView(edgeSpinner)
-        root.addView(button("Test Edge voice") {
-            toast("Asking Edge for his voice…")
+        root.addView(button("Test Edge Andrew voice") {
+            toast("Asking Edge Andrew for his voice…")
             edgeTts.speak(
                 voiceName = Prefs.edgeVoiceName(this),
                 text = VoiceHelper.SAMPLE,
                 onStart = {},
                 onDone = {},
                 onFallback = { _, why ->
-                    toast("Edge voice failed — $why. " +
+                    toast("Edge Andrew failed — $why. " +
                         "Phone voice is emergency only.")
                 }
             )
@@ -1908,8 +1837,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val healthView = label("", 13f, Color.rgb(190, 215, 255))
         fun refreshHealth() {
             val lastCheck = Prefs.lastUpdateCheckAt(this)
-            healthView.text = "Health: voice Gemini " +
-                "cloud -> Edge Andrew -> phone emergency" +
+            healthView.text = "Health: voice Edge Andrew only" +
+                " -> phone emergency" +
                 "; last crash/error: " +
                 (CrashLog.lastCrash(this) ?: "none") +
                 "; update check: " +
@@ -2244,34 +2173,38 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 else -> "${mins / 60}h ago"
             }
         }
+        val installed = NovaWake.isInstalled(this)
         val mode = when (Prefs.listenMode(this)) {
             Prefs.ListenMode.BIXBY_WAKE ->
-                if (NovaWake.isInstalled(this))
+                if (installed)
                     "Bixby-like Nova wake (offline" +
                         (if (Prefs.wakeScreenOff(this))
                             ", screen off too" else ", screen on") +
                         ")"
-                else "Bixby-like Nova wake (model missing — " +
-                    "fallback, screen on)"
+                else "Nova ready NOW (no model download needed: " +
+                    "always-hear fallback, screen on, English " +
+                    "wake pinned; model only adds screen-off ears)"
             Prefs.ListenMode.ALWAYS_HEAR -> "always hear (just talk)"
             Prefs.ListenMode.WAKE_X -> "wake word x"
             else -> "tap only (listening OFF)"
         }
         wakeModelStatus?.text =
-            if (NovaWake.isInstalled(this))
+            if (installed)
                 "Wake model: installed " +
                     "(${NovaWake.installedSizeMb(this)} MB on phone, " +
                     "offline, free). Say \"Nova\" — chime, then command."
             else
-                "Wake model: NOT downloaded yet. Tap Download " +
-                    "(~41 MB, Wi-Fi once). Until then Bixby wake " +
-                    "uses the old recognizer loop, screen on only."
+                "Wake model: not downloaded — NOT needed to use " +
+                    "Nova now. Optional download (~41 MB, Wi-Fi) " +
+                    "adds offline screen-off ears + lower battery."
         wakeDownloadButton?.text =
-            if (NovaWake.isInstalled(this))
+            if (installed)
                 "Wake model installed — download again"
-            else "Download Nova wake model (~41 MB, Wi-Fi)"
+            else "Optional: download wake model for screen-off ears"
         val err = Prefs.wakeError(this)
         view.text = "Hearing status: $mode. " +
+            "Voice: Edge Andrew only. " +
+            "Noise gate: ${if (Prefs.noiseGate(this)) "on" else "off"}. " +
             "Last listen session: ${ago(Prefs.wakeSessionAt(this))}. " +
             "Last phrase heard: ${ago(Prefs.wakeHeardAt(this))}. " +
             if (err.isEmpty()) "No wake errors recorded."
@@ -2310,7 +2243,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-        cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
         tts?.stop()
         tts?.shutdown()

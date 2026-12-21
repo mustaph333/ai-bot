@@ -83,7 +83,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private lateinit var cloudTts: GeminiTts
     private lateinit var edgeTts: EdgeTts
     private var recognizer: SpeechRecognizer? = null
     // Bixby-like offline wake ear (NovaWake.kt). Created in
@@ -124,7 +123,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private var speechGen = 0
     private var lastSayText = ""
     private var lastSayAt = 0L
-    private var cloudErrorShown = false
     private var edgeErrorShown = false
     // Recognizer-beep mute: streams WE muted (were unmuted before) and
     // must restore to their exact prior state. Streams Isaac already
@@ -175,6 +173,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     // en-US -> en-GB -> ar-MA -> fr-FR, advanced only when a
     // session heard real speech (RMS) but matched nothing.
     private var autoLangIndex = 0
+    private var lastWakeMissCaptionAt = 0L
     private var sessionMaxRms = -10f
     // Accent training: targets queued, Isaac repeats each,
     // recognizer output vs target is learned as a mapping.
@@ -504,7 +503,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
             }
         )
-        cloudTts = GeminiTts(handler)
         edgeTts = EdgeTts(this, handler)
         tts = TextToSpeech(this, this)
         showCat()
@@ -570,8 +568,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                     Prefs.assistantName(this) +
                                     "\" — offline, like Bixby"
                             bixbyWakeMode() ->
-                                "Say \"Nova\" — download the wake " +
-                                    "model in settings for Bixby ears"
+                                "Nova ready NOW — say \"Nova, open " +
+                                    "WhatsApp\". No download needed " +
+                                    "(model only adds screen-off ears)"
                             else -> "Listening for \"x\"…"
                         }, 4000)
                     backToIdle(4200)
@@ -580,11 +579,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         if (Prefs.consumeListenDefaultNotice(this)) {
             handler.postDelayed({
-                if (!destroyed) showCaption(
-                    "Now I hear like Bixby — say \"Nova\" and I " +
-                    "listen. Download the wake model in settings " +
-                    "(long-press me, How he listens) for offline " +
-                    "ears, screen off too.",
+                showCaption(
+                    "Nova ready NOW — say \"Nova, open WhatsApp\". " +
+                    "No download needed. The wake model in " +
+                    "settings only adds offline screen-off ears.",
                     9000
                 )
             }, 3500)
@@ -664,7 +662,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         recognizer = null
         recognizerBusy = false
-        if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
         tts?.stop(); tts?.shutdown()
         super.onDestroy()
@@ -7683,10 +7680,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    /** Stop whichever voice is talking (cloud or phone). */
+    /** Stop whichever voice is talking (Edge or phone). */
     private fun stopSpeaking() {
         speechGen++ // stale TTS/cloud callbacks must not re-queue or unmute wake
-        if (::cloudTts.isInitialized) cloudTts.stop()
         if (::edgeTts.isInitialized) edgeTts.stop()
         tts?.stop()
         speaking = false
@@ -7700,7 +7696,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (text == lastSayText && now - lastSayAt < SAY_DEDUPE_MS) return
         lastSayText = text
         lastSayAt = now
-        // Single speech queue: new speech cancels previous (cloud + phone).
+        // Single speech queue: new speech cancels previous.
         stopSpeaking()
         val gen = ++speechGen
         // Caption always Heard: "…" then the action/answer.
@@ -7726,42 +7722,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 .coerceIn(0.3f, 1f)
         handler.removeCallbacks(wakeRunnable) // never listen over his own voice
         novaWake?.stop() // Bixby ear must not hear Nova himself
-        val key = Prefs.geminiKey(this)
-        // Voice chain, fixed and simple (2026-12-20):
-        // Gemini cloud first (the perfect voice), Edge
-        // Andrew fallback, phone TTS last emergency only.
-        // No Kokoro, no Google voice, no mode picker.
-        if (key.isNotBlank()) {
-            cloudTts.speak(
-                apiKey = key,
-                voiceName = Prefs.cloudVoiceName(this),
-                text = text,
-                onStart = { onVoiceStarted(gen) },
-                onDone = { onVoiceDone(gen) },
-                onFallback = { rest, why ->
-                    if (gen != speechGen) return@speak
-                    if (!cloudErrorShown) {
-                        cloudErrorShown = true
-                        showCaption(
-                            "Gemini voice failed — $why. " +
-                                "Using Edge Andrew voice.",
-                            8000)
-                    }
-                    if (rest.isNotBlank()) {
-                        speakWithEdge(rest, gen)
-                    } else onVoiceDone(gen)
-                }
-            )
-        } else {
-            if (!cloudErrorShown) {
-                cloudErrorShown = true
-                showCaption(
-                    "Gemini voice needs your key in " +
-                        "settings. Using Edge Andrew voice.",
-                    8000)
-            }
-            speakWithEdge(text, gen)
-        }
+        // Voice (2026-12-21): Edge Andrew ONLY. Gemini cloud
+        // voice removed; phone TTS emergency only if Edge fails.
+        speakWithEdge(text, gen)
     }
 
     private fun onVoiceStarted(gen: Int) {
@@ -7791,9 +7754,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         scheduleWake(WAKE_RESTART_MS)
     }
 
-    /** Edge neural fallback (Andrew warm male default, no key or
-     *  quota, needs internet). Falls back to phone TTS, the last
-     *  emergency voice; exact reason shown once. */
+    /** Edge Andrew, his only voice (free, no key/quota, needs
+     *  internet). Phone TTS only if Edge fails; exact reason
+     *  shown once. */
     private fun speakWithEdge(text: String, gen: Int) {
         speaking = true
         handler.removeCallbacks(wakeRunnable)
@@ -7979,10 +7942,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      *  never rotate — always-hear must stay stable. */
     private fun rotateListenLanguageIfAuto(reason: String) {
         if (Prefs.listenLanguage(this) != Prefs.ListenLanguage.AUTO) return
+        // Command-listen only. Ambient wake NEVER rotates:
+        // rotating en-US -> en-GB -> ar-MA -> fr-FR after every
+        // loud no-match is why "Nova" kept missing (2026-12-21
+        // screenshot: "Trying listening in en-US (no match)").
         autoLangIndex = (autoLangIndex + 1) % autoLangTags.size
+        val tag = autoLangTags[autoLangIndex]
+        val name = when (tag) {
+            "en-GB" -> "English (UK)"
+            "ar-MA" -> "Arabic"
+            "fr-FR" -> "French"
+            else -> "English (US)"
+        }
         showCaption(
-            "Trying listening in ${autoLangTags[autoLangIndex]} " +
-                "($reason). Say listen in english to pin it.", 4000)
+            "Command not matched — trying $name ($tag) next. " +
+                "Say \"listen in english\" to pin English.", 4000)
     }
 
     private fun listenIntent(wake: Boolean = false): Intent =
@@ -7990,8 +7964,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             // Isaac's accent: language from settings / voice
             // ("listen in arabic"), AUTO rotates on failure.
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentListenTag())
-            if (Prefs.listenLanguage(this@OverlayService) ==
+            // Ambient wake is pinned to en-US: "Nova" is an
+            // English wake name, and AUTO rotation away from
+            // English made him deaf to it. The command listen
+            // after wake still honours the language setting.
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                if (wake) "en-US" else currentListenTag())
+            if (!wake &&
+                Prefs.listenLanguage(this@OverlayService) ==
                 Prefs.ListenLanguage.AUTO
             ) {
                 putExtra(
@@ -8032,6 +8013,19 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun bixbyEarUsable(): Boolean =
         bixbyWakeMode() && NovaWake.isInstalled(this) &&
             SystemClock.elapsedRealtime() >= novaWakeFailedUntil
+
+    /** Bixby mode but offline ear not usable (model not
+     *  downloaded yet, or ear failed): Nova must work NOW,
+     *  no download first. Fallback = always-hear while the
+     *  screen is on, so "Nova", "Nova, open WhatsApp" and
+     *  plain commands all work immediately. Downloading the
+     *  model only adds offline + screen-off ears and lower
+     *  battery. (Wake-only fallback missed "Nova" whenever
+     *  the recognizer heard Noah/Nora/no va.) */
+    private fun bixbyFallback(): Boolean =
+        bixbyWakeMode() && !bixbyEarUsable()
+    private fun effectiveAlwaysHear(): Boolean =
+        alwaysHear() || bixbyFallback()
 
     private fun lowBatteryMode(): Boolean =
         listenMode() != Prefs.ListenMode.TAP_ONLY
@@ -8101,8 +8095,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                             Prefs.assistantName(this) +
                             "\" — offline, like Bixby"
                     bixbyWakeMode() ->
-                        "Say \"Nova\" — download the wake model " +
-                            "in settings for Bixby ears"
+                        "Nova ready NOW — say \"Nova, open " +
+                            "WhatsApp\" (no download needed)"
                     else ->
                         "Listening for \"" +
                             Prefs.assistantName(this) + "\"…"
@@ -8351,10 +8345,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         ) {
             bixbyModelNoticeShown = true
             showCaption(
-                "Bixby ears need the wake model: long-press me " +
-                    "→ How he listens → Download Nova wake model " +
-                    "(41 MB, Wi-Fi). Until then I listen for " +
-                    "\"Nova\" the old way, screen on.",
+                "Nova ready NOW, screen on — say \"Nova, open " +
+                    "WhatsApp\". No download needed; the wake " +
+                    "model in settings only adds screen-off ears.",
                 9000)
         }
         try {
@@ -8524,10 +8517,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                    // Speech heard but unmatched (accent/language):
-                    // AUTO rotates language. Silence never does.
-                    if (sessionMaxRms > 3f) {
-                        rotateListenLanguageIfAuto("no match")
+                    // Ambient wake: NEVER rotate language here.
+                    // Loud speech + no match used to rotate away
+                    // from English, so each "Nova" made the next
+                    // one harder to hear. Stay en-US, say so.
+                    if (sessionMaxRms > 3f && screenOn &&
+                        SystemClock.elapsedRealtime() -
+                        lastWakeMissCaptionAt > 15000L
+                    ) {
+                        lastWakeMissCaptionAt =
+                            SystemClock.elapsedRealtime()
+                        showCaption(
+                            "Heard sound, not \"Nova\" yet — " +
+                                "listening in English. Say: " +
+                                "Nova, open WhatsApp", 4000)
                     }
                     // Normal silent cycle, not a failure: restart fast,
                     // reset backoff. (Doubling backoff here was what
@@ -8569,7 +8572,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             if (rmsdB > sessionMaxRms) sessionMaxRms = rmsdB
             // Wake-x mode: stay visually quiet until "x" is heard.
             // Always-hear shows the waveform so Isaac sees he hears.
-            if (!listeningForCommand && !alwaysHear()) return
+            if (!listeningForCommand && !effectiveAlwaysHear()) return
             // rmsdB is roughly -2..10; normalise to 0..1 for the glow/bars.
             catView.micLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         }
@@ -8586,7 +8589,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 partials.firstOrNull()?.let { showCaption("“$it”", 0) }
                 return
             }
-            if (alwaysHear()) {
+            if (effectiveAlwaysHear()) {
                 // "stop" cuts him off mid-speech, even on a partial.
                 val stopHit = partials.firstOrNull {
                     it.lowercase(Locale.US).trim('.', '!', '?') in STOP_PHRASES
@@ -8669,6 +8672,21 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "play", "turn", "flashlight", "briefing", "translate",
             "tell", "set", "wake", "sleep", "battery", "time",
             "prayer", "sentry", "read", "write", "google")
+        // Contextual mishearings of "Nova" (accent): bare, or
+        // hey/ok + mishearing, or mishearing + command starter.
+        // "Noah" in chat with a non-command after it never wakes.
+        for (v in listOf(
+            "noah", "nora", "no va", "know va", "no ba", "novah",
+            "hey noah", "ok noah", "hey nora", "ok nora"
+        )) {
+            if (lower == v) return true to ""
+            if (lower.startsWith("$v ")) {
+                val rest = clean.substring(v.length).trim()
+                val first = rest.lowercase(Locale.US)
+                    .split(" ").firstOrNull().orEmpty()
+                if (first in commandStarters) return true to rest
+            }
+        }
         for (v in listOf("series", "sorry", "seeri", "siry")) {
             if (lower == v) return true to ""
             if (lower.startsWith("$v ")) {
@@ -8806,6 +8824,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pendingCompanionKind.isEmpty() &&
             heard.split(" ").size < 3
         ) {
+            if (bixbyFallback()) showCaption(
+                "Heard: \"$heard\" — too quiet/noise. " +
+                    "Say: Nova, open WhatsApp", 3000)
             scheduleWake(WAKE_RESTART_MS); return
         }
 
@@ -8968,7 +8989,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
         val wasTap = listeningForCommand
         if (!wasTap) {
-            if (!alwaysHear() && !anyWake) {
+            if (!effectiveAlwaysHear() && !anyWake) {
                 // Wake modes: only react to "Nova …" / "x …"
                 scheduleWake(WAKE_RESTART_MS); return
             }
@@ -8987,7 +9008,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             val answeringClarify = pendingSmartClarify.isNotBlank() &&
                 SystemClock.elapsedRealtime() -
                     pendingSmartClarifyAt < 90_000
-            if (alwaysHear() && !anyWake && topWords.size < 2 &&
+            if (effectiveAlwaysHear() && !anyWake && topWords.size < 2 &&
                 !answeringClarify && !answeringCompanion &&
                 Comprehension.clean(commandAlts[0]) !in oneWordCommands
             ) {

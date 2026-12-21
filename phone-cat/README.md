@@ -3,13 +3,15 @@
 Floating blue cat on your phone, same xs as the PC. **Voice only — no buttons,
 no chat panel.** Just the cat, floating with a smooth Siri-like blue glow:
 tap him to pause/resume, drag to move, long-press for settings.
-**Bixby-like "Nova" wake** is the default (2026-12-20, version
-2026.12.20.8): say **"Nova"**, hear the chime, say the command —
-screen on or off. One-time setup: settings → **How he listens** →
-**Download Nova wake model** (~41 MB, Wi-Fi once). Until then he
-listens for "Nova" the old way, screen on only. Always-hear,
-wake-word "x" and tap-only are still in settings. He is Nova, xs
-your blue cat. PC cat is Nova too. Mic beep muted.
+**Nova works immediately, no download** (2026-12-21, version
+2026.12.21.1): screen on, say **"Nova"**, **"Nova, open WhatsApp"**
+or just the command — always-hear fallback, English wake pinned,
+Nova mishearings (Noah/Nora/no va) count. Optional one-time setup:
+settings → **How he listens** → **Download Nova wake model**
+(~41 MB, Wi-Fi) only adds offline screen-off Bixby ears + lower
+battery. **Voice: Edge Andrew only** — Gemini cloud voice removed;
+phone voice emergency only if Edge fails. He is Nova, xs your
+blue cat. PC cat is Nova too. Mic beep muted.
 
 ## What he does
 ## Animation (2026-12-20, version 2026.12.20.1)
@@ -181,7 +183,7 @@ Settings → **Companion** — every part has its own switch.
   self-check on hard questions (already, quota-capped).
 - **Voice/animation:** smoother rings, speaking waveform follows
   estimated voice energy of the spoken text; voice chain
-  Gemini cloud -> Edge Andrew -> phone emergency.
+  Edge Andrew only -> phone emergency.
 - **Reliability:** settings top shows **Version 2026.12.20** and
   the **last crash/error line** (screenshot both for bro), health
   status + **Share health log** (no key/secrets), **Check for
@@ -390,9 +392,13 @@ Settings → **Companion** — every part has its own switch.
   recognizer for the command. Setup once: settings → **How he
   listens** → **Download Nova wake model** (~41 MB download,
   71 MB on phone, SHA-256 verified, app-private; delete button
-  frees it). Until downloaded — or if the ear ever fails — he
-  falls back to the recognizer wake loop, screen on, and says
-  why. **Low battery:** mic stays open (mic dot shows) but the
+  frees it). **No download is needed to use Nova:** until
+  downloaded — or if the ear ever fails — he falls back to
+  always-hear while the screen is on (English wake pinned,
+  no language rotation away from English; Noah/Nora/no va
+  count as Nova), so "Nova", "Nova, open WhatsApp" and plain
+  commands work immediately. The model only adds offline
+  screen-off ears + lower battery. **Low battery:** mic stays open (mic dot shows) but the
   decoder only runs while there is sound (energy gate +
   adaptive noise floor + 0.6s pre-roll), so silence is cheap;
   speech/TV wakes the decoder and can false-trigger (sensitivity
@@ -453,25 +459,13 @@ Settings → **Companion** — every part has its own switch.
 - **Test hearing:** settings button starts one listen session in
   any listen mode, caption **Say: open WhatsApp**, then reports
   **Heard: "…"** and executes the command.
-- Voice chain, fixed and simple (2026-12-20): **Gemini cloud
-  first** (the perfect voice, default **Charon** deep male,
-  **Puck** lighter in **3) His voice** → **Test Gemini
-  voice**; uses Isaac's own free Gemini key/quota, sentence
-  by sentence, models `gemini-3.8-flash-tts` →
-  `gemini-3.8-flash-lite-tts` → retiring preview last),
-  **Edge Andrew fallback** (Microsoft neural **Andrew** warm
-  male, Isaac's pick; Christopher/Eric/Roger/Guy also there,
-  **no key and no quota**, just internet — unofficial Edge
-  Read Aloud service, Microsoft may change it; new host
-  first, IPv4-first connect), **phone voice last emergency
-  only** (best English voice on the phone). Kokoro Fenrir
-  and the Google voice were removed — no 126 MB download,
-  no mode picker. When Gemini quota runs out (HTTP 429) or
-  the key is missing, Edge Andrew speaks; exact failure
-  reason shows once in the caption, never the key. Gemini
-  playback is streamed with DC-offset removal, soft limiter
-  and fades (anti-crackle); Edge MP3 sentences play via
-  MediaPlayer with next-sentence prefetch.
+- Voice (2026-12-21): **Edge Andrew only** (Microsoft neural
+  Andrew, free, **no key and no quota**, just internet —
+  unofficial Edge Read Aloud service, Microsoft may change it;
+  new host first, IPv4-first connect; **Test Edge Andrew voice**
+  in **3) His voice**). **Gemini cloud voice removed** (crash/
+  quota path gone, no voice picker). **Phone voice emergency
+  only** if Edge fails; exact Edge failure reason shows once.
 - **Sentry mode + multi-task (Jarvis reel ideas):** say
   **"sentry mode on"**, lock the phone and put it down. While
   armed and the screen is off/locked, sustained motion
@@ -706,24 +700,22 @@ The APK is built by GitHub Actions, free:
    question — he queues it; turn airplane mode off and he
    answers it by himself. For full offline hearing, download
    offline English in phone speech settings.
-5. **Bixby ears (one tap):** settings → **How he listens** →
-   **Download Nova wake model** (~41 MB, Wi-Fi). Then say
-   **"Nova"** screen on or off — chime, then your command.
+5. **Nova now, Bixby ears optional:** say **"Nova, open
+   WhatsApp"** screen on — works with no download. Optional:
+   settings → **How he listens** → **Download Nova wake model**
+   (~41 MB, Wi-Fi) for offline screen-off ears.
    Optional: pick another listening mode (Always hear /
    Wake word "x" / Tap only); your pick sticks. Optional: **Teach xs my voice** (saves a voiceprint). **Only my voice is paused** on the Galaxy S9: checking a second mic capture beside speech recognition conflicts and breaks hearing, so he answers any clear voice for now. Use **Test hearing** in settings: caption says **Say: open WhatsApp**, then reports **Heard: "…"** and opens it.
-6. **His voice**: nothing to download or pick. Gemini cloud
-   speaks first (needs your key, step 1), Edge Andrew is the
-   free fallback, phone voice is emergency only. Tap
-   **Test Gemini voice** / **Test Edge voice** to hear them.
+6. **His voice**: Edge Andrew only, nothing to download or
+   pick. Phone voice emergency only. Tap **Test Edge Andrew
+   voice** to hear him.
 7. **Start floating cat** → he appears and greets you. Tap him and talk; long-press him to come back here.
 
 ## If his voice still sounds bad
-Tap **Test Gemini voice** in **3) His voice** (then
-**Test Edge voice** for the fallback) —
-those are the deep natural voices and need no phone voice data at all
-(Edge: just internet; Gemini: your saved key + internet). If a Test
-button shows an error toast, that exact reason is the problem (quota,
-offline, or Microsoft changed the unofficial Edge service). The steps below only
+Tap **Test Edge Andrew voice** in **3) His voice** —
+Edge Andrew needs no phone voice data, just internet. If the Test
+button shows an error toast, that exact reason is the problem
+(offline, or Microsoft changed the unofficial Edge service). The steps below only
 improve the fallback **phone voice**, whose quality comes from the phone's
 text-to-speech engine, not the app:
 
@@ -856,11 +848,8 @@ Stop him anytime: open the app → **Stop floating cat**.
 - ARC Raiders cannot run on the phone; saying its name opens Steam news only.
 - Without a Gemini key he still greets, opens anime/Steam, saves notes,
   and speaks in the free Edge Andrew voice (phone voice
-  emergency only if Edge is unreachable); smart chat and Gemini cloud voice
-  need the key. Gemini voice spends a little free quota per reply (one
-  request per sentence) and falls back to Edge Andrew, then
-  phone voice emergency, when
-  quota runs out. Edge voice is an **unofficial** Microsoft service (the
+  emergency only if Edge is unreachable); smart chat needs the
+  key, his Edge Andrew voice does not. Edge voice is an **unofficial** Microsoft service (the
   Edge Read Aloud endpoint, same approach as edge-tts): no key/quota
   today, but Microsoft may change, throttle or block it — the fallback
   chain + exact error caption keep him talking and tell you why.

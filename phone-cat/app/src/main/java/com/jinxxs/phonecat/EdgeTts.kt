@@ -29,51 +29,8 @@ import javax.net.ssl.SSLSocketFactory
 /**
  * Free voice for xs: Microsoft Edge "Read Aloud" neural TTS.
  *
- * Why: Gemini cloud voice is deep and natural, but its free quota runs
- * out (HTTP 429) and then xs falls back to the robotic phone voice.
- * Edge neural voices need NO key and NO quota — just internet.
- * Default voice en-US-AndrewNeural (warm male, Isaac's pick
- * 2026-12-17); Christopher, Eric, Roger and Guy are in settings.
- *
- * Protocol (the same one the edge-tts project speaks; UNOFFICIAL
- * endpoint, Microsoft can change/break it at any time — the fallback
- * chain Gemini -> Edge -> phone voice covers that):
- *
- *   WSS wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1
- *       ?Ocp-Apim-Subscription-Key=<trusted client token>
- *       &ConnectionId=<uuid hex>
- *       &Sec-MS-GEC=<token, below>
- *       &Sec-MS-GEC-Version=1-159.0.4402.55
- *   Fallback host (pre-Oct-2026 endpoint, now 403s for many regions):
- *   WSS wss://speech.platform.bing.com/consumer/speech/synthesize/
- *       readaloud/edge/v1?TrustedClientToken=<same token>&...
- *
- *   Sec-MS-GEC = UPPERCASE hex SHA-256 of
- *     "<windows-filetime-ticks><trusted client token>"
- *   where ticks = (unixSeconds + 11644473600) rounded DOWN to a
- *   5-minute boundary, times 10^7 (100 ns ticks). On HTTP 403 the
- *   server Date header is used to correct local clock skew and the
- *   handshake is retried once (what edge-tts does).
- *
- *   Handshake headers must look like Edge: Origin
- *   chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold and a matching
- *   Chrome/Edg User-Agent (major version must match Sec-MS-GEC-Version).
- *
- *   Then two text messages:
- *     Path:speech.config  (JSON: outputFormat
- *                          audio-24khz-48kbitrate-mono-mp3, boundaries off)
- *     Path:ssml           (SSML with the voice + escaped sentence)
- *   Replies: binary messages whose first 2 bytes are a big-endian
- *   header length; header contains "Path:audio", the rest is MP3.
- *   A text message with "Path:turn.end" ends the sentence.
- *
- * No third-party dependencies: the WebSocket client is implemented by
- * hand over SSLSocket (HTTP upgrade handshake, masked client frames,
- * ping->pong, fragmented-message reassembly). MP3 sentences are played
- * with MediaPlayer from a temp cache file, prefetching the next
- * sentence while the current one plays (same queue shape as GeminiTts).
- * Any failure calls [onFallback] with the not-yet-spoken text and a
- * short exact reason so the caller can drop to the phone voice.
+ * His only voice (2026-12-21): Edge Andrew. Gemini cloud
+ * voice removed; phone TTS emergency only if Edge fails.
  */
 class EdgeTts(private val context: Context, private val handler: Handler) {
 

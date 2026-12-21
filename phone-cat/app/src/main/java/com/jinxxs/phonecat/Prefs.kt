@@ -72,53 +72,21 @@ object Prefs {
     fun setVoiceName(ctx: Context, name: String) =
         prefs(ctx).edit().putString("voice_name", name).apply()
 
-    /** Voice chain (2026-12-20, simplified): Gemini cloud
-     *  first (perfect voice), Edge Andrew fallback, phone
-     *  TTS last emergency only. Kokoro/Google removed.
-     *  Kept as an enum for old saved values; anything saved
-     *  (incl. old KOKORO) migrates to CLOUD once. */
-    enum class VoiceMode { CLOUD, EDGE, PHONE }
-
-    fun voiceMode(ctx: Context): VoiceMode {
-        if (!prefs(ctx).getBoolean("cloud_first_v1", false)) {
-            prefs(ctx).edit().putBoolean("cloud_first_v1", true)
-                .putString("voice_mode", VoiceMode.CLOUD.name)
-                .putString("edge_voice_name",
-                    "en-US-AndrewNeural").apply()
-            return VoiceMode.CLOUD
-        }
-        val saved = prefs(ctx).getString("voice_mode", null)
-            ?: return VoiceMode.CLOUD
-        return try { VoiceMode.valueOf(saved) }
-            catch (_: Exception) { VoiceMode.CLOUD }
-    }
-
-    fun setVoiceMode(ctx: Context, mode: VoiceMode) =
-        prefs(ctx).edit().putString("voice_mode", mode.name).apply()
-
-    /** Gemini prebuilt voice: Charon (deep, default) or Puck. */
-    fun cloudVoiceName(ctx: Context): String {
-        val saved = prefs(ctx).getString("cloud_voice_name", GeminiTts.DEFAULT_VOICE)
-        return if (saved in GeminiTts.VOICES) saved!! else GeminiTts.DEFAULT_VOICE
-    }
-
-    fun setCloudVoiceName(ctx: Context, name: String) =
-        prefs(ctx).edit().putString(
-            "cloud_voice_name",
-            if (name in GeminiTts.VOICES) name else GeminiTts.DEFAULT_VOICE
-        ).apply()
-
-    /** Edge neural voice: Andrew (warm, default), Christopher, Eric, Roger, Guy. */
+    /** Voice (2026-12-21, Isaac): Edge Andrew ONLY.
+     *  Gemini cloud voice removed (crash/quota path gone);
+     *  phone TTS is emergency only if Edge fails. No voice
+     *  picker: any old saved Edge voice is ignored. */
     fun edgeVoiceName(ctx: Context): String {
-        val saved = prefs(ctx).getString("edge_voice_name", EdgeTts.DEFAULT_VOICE)
-        return if (saved in EdgeTts.VOICES) saved!! else EdgeTts.DEFAULT_VOICE
+        if (!prefs(ctx).getBoolean("edge_andrew_only_v1", false)) {
+            prefs(ctx).edit()
+                .putBoolean("edge_andrew_only_v1", true)
+                .putString("edge_voice_name", EdgeTts.DEFAULT_VOICE)
+                .remove("voice_mode")
+                .remove("cloud_voice_name")
+                .apply()
+        }
+        return EdgeTts.DEFAULT_VOICE // en-US-AndrewNeural
     }
-
-    fun setEdgeVoiceName(ctx: Context, name: String) =
-        prefs(ctx).edit().putString(
-            "edge_voice_name",
-            if (name in EdgeTts.VOICES) name else EdgeTts.DEFAULT_VOICE
-        ).apply()
 
     /** How xs listens. BIXBY_WAKE (default since 2026-12-20,
      *  Isaac: "i want him to hear like bixby"): a small offline
