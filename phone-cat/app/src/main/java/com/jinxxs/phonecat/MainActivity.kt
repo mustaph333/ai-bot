@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,11 +25,13 @@ import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Calendar
 
 /** Bro start-session screen + settings: session consent and
  *  controls first, then key, name/favourites, permissions,
@@ -52,23 +56,31 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var awaitingInstallPermission = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var edgeTts: EdgeTts
+    private var homeView: View? = null
+    private var settingsScroll: ScrollView? = null
+    private var homeBar: BroListeningBarView? = null
+    private var onItCard: View? = null
+    private var onItDetail: TextView? = null
+    private var onItButton: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         edgeTts = EdgeTts(this, Handler(Looper.getMainLooper()))
 
+        // Settings live on their own clean light screen,
+        // behind the gear on the home screen.
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 48)
-            setBackgroundColor(Color.rgb(10, 14, 34))
+            setPadding(dp(20f), dp(16f), dp(20f), dp(28f))
+            setBackgroundColor(Color.rgb(244, 248, 254))
         }
-
-        val orb = BroOrbView(this)
-        root.addView(orb, LinearLayout.LayoutParams(560, 168)
-            .apply { gravity = Gravity.CENTER_HORIZONTAL })
-
-        root.addView(label("Bro — your voice assistant", 26f, Color.WHITE))
+        root.addView(button("←  Back to Bro") {
+            showSettings(false)
+        })
+        root.addView(label("Settings", 26f, Color.WHITE))
+        root.addView(label(
+            "Bro — your voice assistant", 15f, Color.GRAY))
         val versionText = try {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
@@ -150,7 +162,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val consentBox = CheckBox(this).apply {
             text = "I understand and consent to mic + screen " +
                 "session while Bro session is active"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             isChecked = Prefs.sessionConsent(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 Prefs.setSessionConsent(this@MainActivity, checked)
@@ -229,7 +241,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             hint = "Paste key from aistudio.google.com/apikey"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(Prefs.geminiKey(this@MainActivity))
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             setHintTextColor(Color.GRAY)
         }
         root.addView(keyInput)
@@ -269,7 +281,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val userNameInput = EditText(this).apply {
             hint = "Your name (Bro uses it when talking to you)"
             setText(Prefs.userName(this@MainActivity))
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             setHintTextColor(Color.GRAY)
         }
         root.addView(userNameInput)
@@ -277,7 +289,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             hint = "Favourite apps, e.g. WhatsApp, YouTube, Gmail"
             setText(Prefs.favouriteApps(this@MainActivity)
                 .joinToString(", "))
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             setHintTextColor(Color.GRAY)
         }
         root.addView(favouriteInput)
@@ -397,7 +409,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for ((mode, text) in modeOptions) {
             modeGroup.addView(RadioButton(this).apply {
                 this.text = text
-                setTextColor(Color.rgb(190, 215, 255))
+                setTextColor(Color.rgb(90, 110, 140))
                 isChecked = mode == currentMode
                 setOnClickListener {
                     Prefs.setListenMode(this@MainActivity, mode)
@@ -465,7 +477,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(CheckBox(this).apply {
             text = "Hear \"Bro\" with screen off (" +
                 "more battery, pauses at 20% unplugged)"
-            setTextColor(Color.rgb(190, 215, 255))
+            setTextColor(Color.rgb(90, 110, 140))
             isChecked = Prefs.wakeScreenOff(this@MainActivity)
             setOnCheckedChangeListener { _, on ->
                 Prefs.setWakeScreenOff(this@MainActivity, on)
@@ -490,7 +502,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ).forEach { (level, text) ->
             sensGroup.addView(RadioButton(this).apply {
                 this.text = text
-                setTextColor(Color.rgb(190, 215, 255))
+                setTextColor(Color.rgb(90, 110, 140))
                 isChecked = Prefs.wakeSensitivity(this@MainActivity) == level
                 setOnClickListener {
                     Prefs.setWakeSensitivity(this@MainActivity, level)
@@ -516,7 +528,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ))
         root.addView(CheckBox(this).apply {
             text = "Learning on — remember facts about me"
-            setTextColor(Color.rgb(190, 215, 255))
+            setTextColor(Color.rgb(90, 110, 140))
             isChecked = Prefs.learningOn(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 Prefs.setLearningOn(this@MainActivity, checked)
@@ -619,7 +631,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for ((style, text) in replyOptions) {
             replyGroup.addView(RadioButton(this).apply {
                 this.text = text
-                setTextColor(Color.rgb(190, 215, 255))
+                setTextColor(Color.rgb(90, 110, 140))
                 isChecked = style == currentReply
                 setOnClickListener {
                     Prefs.setReplyStyle(this@MainActivity, style)
@@ -700,7 +712,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (lang in Prefs.ListenLanguage.values()) {
             langGroup.addView(RadioButton(this).apply {
                 text = lang.label
-                setTextColor(Color.rgb(190, 215, 255))
+                setTextColor(Color.rgb(90, 110, 140))
                 isChecked = lang == currentLang
                 setOnClickListener {
                     Prefs.setListenLanguage(this@MainActivity, lang)
@@ -725,7 +737,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ))
         root.addView(CheckBox(this).apply {
             text = "Agent mode — plan and do unknown commands"
-            setTextColor(Color.rgb(190, 215, 255))
+            setTextColor(Color.rgb(90, 110, 140))
             isChecked = Prefs.agentOn(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 Prefs.setAgentOn(this@MainActivity, checked)
@@ -772,7 +784,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         )) {
             budgetGroup.addView(RadioButton(this).apply {
                 this.text = text
-                setTextColor(Color.rgb(190, 215, 255))
+                setTextColor(Color.rgb(90, 110, 140))
                 isChecked = budget == currentBudget
                 setOnClickListener {
                     Prefs.setReasoningBudget(
@@ -804,7 +816,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(CheckBox(this).apply {
             text = "Self-check hard answers (critic pass, " +
                 "one extra free-Gemini call each)"
-            setTextColor(Color.rgb(190, 215, 255))
+            setTextColor(Color.rgb(90, 110, 140))
             isChecked = Prefs.smartSelfCheckOn(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 Prefs.setSmartSelfCheckOn(
@@ -827,7 +839,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (cap in listOf(5, 20, 50)) {
             capGroup.addView(RadioButton(this).apply {
                 text = "$cap/day"
-                setTextColor(Color.rgb(190, 215, 255))
+                setTextColor(Color.rgb(90, 110, 140))
                 isChecked = cap == currentCap
                 setOnClickListener {
                     Prefs.setSmartSelfCheckDailyCap(
@@ -941,7 +953,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val nameInput = EditText(this).apply {
             hint = "Assistant name"
             setText(Prefs.assistantName(this@MainActivity))
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             setHintTextColor(Color.GRAY)
         }
         root.addView(nameInput)
@@ -953,7 +965,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(CheckBox(this).apply {
             text = "Offline recognizer (only after downloading " +
                 "offline English below)"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             isChecked = Prefs.offlineRecognizer(this@MainActivity)
             setOnCheckedChangeListener { _, on ->
                 Prefs.setOfflineRecognizer(this@MainActivity, on)
@@ -981,7 +993,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
         root.addView(CheckBox(this).apply {
             text = "Noise gate (ignore near-silent room/TV noise)"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(13, 35, 80))
             isChecked = Prefs.noiseGate(this@MainActivity)
             setOnCheckedChangeListener { _, on ->
                 Prefs.setNoiseGate(this@MainActivity, on)
@@ -1043,7 +1055,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             13f, Color.GRAY
         ))
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        val settings = ScrollView(this).apply {
+            addView(root)
+            visibility = View.GONE
+            setBackgroundColor(Color.rgb(244, 248, 254))
+        }
+        settingsScroll = settings
+        val home = buildHome()
+        homeView = home
+        setContentView(FrameLayout(this).apply {
+            addView(home, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(settings, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+        })
         tts = TextToSpeech(this, this)
     }
 
@@ -1070,6 +1097,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshControlStatus()
         refreshWakeStatus()
         refreshMemoryStatus()
+        refreshHomeBar()
     }
 
     private fun refreshSessionStatus() {
@@ -1329,17 +1357,438 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 
+    // ---------- home screen (approved light design) ----------
+    private fun dp(value: Float): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun pillBackground(
+        fill: Int, stroke: Int, radiusDp: Float
+    ): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = dp(radiusDp).toFloat()
+        setColor(fill)
+        setStroke(dp(1f).coerceAtLeast(1), stroke)
+    }
+
+    private fun homeText(
+        text: String, size: Float, color: Int,
+        bold: Boolean = false, center: Boolean = false
+    ): TextView = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+        if (center) gravity = Gravity.CENTER
+    }
+
+    private fun showSettings(show: Boolean) {
+        settingsScroll?.visibility =
+            if (show) View.VISIBLE else View.GONE
+        homeView?.visibility =
+            if (show) View.GONE else View.VISIBLE
+        if (show) {
+            refreshSessionStatus()
+            refreshControlStatus()
+            refreshWakeStatus()
+            refreshMemoryStatus()
+        } else {
+            refreshHomeBar()
+        }
+    }
+
+    override fun onBackPressed() {
+        if (settingsScroll?.visibility == View.VISIBLE) {
+            showSettings(false)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    private fun refreshHomeBar() {
+        val bar = homeBar ?: return
+        when (OverlayService.sessionState) {
+            BroSessionState.ACTIVE -> {
+                bar.status = BroStatus.LISTENING
+                bar.detail = "Mic on · Screen " +
+                    if (XsAccessibilityService.isEnabled(this))
+                        "on" else "off"
+                bar.stopVisible = true
+                if (bar.transcript == "Tap to start a session" ||
+                    bar.transcript == "Paused — tap to resume"
+                ) {
+                    bar.transcript =
+                        "“What would you like to do?”"
+                }
+            }
+            BroSessionState.PAUSED -> {
+                bar.status = BroStatus.PAUSED
+                bar.detail = "Mic paused · Screen paused"
+                bar.stopVisible = true
+                bar.transcript = "Paused — tap to resume"
+            }
+            BroSessionState.OFF -> {
+                bar.status = BroStatus.IDLE
+                bar.detail = "Mic off · Screen off"
+                bar.stopVisible = false
+                bar.transcript = "Tap to start a session"
+            }
+        }
+    }
+
+    /** Start/pause/resume from the home bar or a chip.
+     *  Returns true when a session is (being) started. */
+    private fun homeSessionToggle(): Boolean {
+        return when (OverlayService.sessionState) {
+            BroSessionState.ACTIVE -> {
+                startForegroundService(
+                    Intent(this, OverlayService::class.java)
+                        .setAction(
+                            OverlayService.ACTION_PAUSE_SESSION))
+                mainHandler.postDelayed({ refreshHomeBar() }, 400)
+                false
+            }
+            BroSessionState.PAUSED -> {
+                startForegroundService(
+                    Intent(this, OverlayService::class.java)
+                        .setAction(
+                            OverlayService.ACTION_RESUME_SESSION))
+                mainHandler.postDelayed({ refreshHomeBar() }, 400)
+                true
+            }
+            BroSessionState.OFF -> {
+                when {
+                    !Prefs.sessionConsent(this) -> {
+                        toast("Review mic + screen consent " +
+                            "in Settings first.")
+                        showSettings(true)
+                        false
+                    }
+                    !Settings.canDrawOverlays(this) -> {
+                        toast("Allow Bro overlay in " +
+                            "Settings first.")
+                        showSettings(true)
+                        false
+                    }
+                    checkSelfPermission(
+                        Manifest.permission.RECORD_AUDIO) !=
+                        PackageManager.PERMISSION_GRANTED -> {
+                        toast("Allow microphone in " +
+                            "Settings first.")
+                        showSettings(true)
+                        false
+                    }
+                    else -> {
+                        startForegroundService(
+                            Intent(this,
+                                OverlayService::class.java)
+                                .setAction(OverlayService
+                                    .ACTION_START_SESSION))
+                        mainHandler.postDelayed(
+                            { refreshHomeBar() }, 500)
+                        true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun homeCommand(
+        command: String, cardDetail: String,
+        cardButton: String
+    ) {
+        onItCard?.visibility = View.VISIBLE
+        onItDetail?.text = cardDetail
+        onItButton?.text = cardButton
+        homeBar?.transcript = "“Bro, $command”"
+        if (OverlayService.sessionState ==
+            BroSessionState.OFF &&
+            (!Prefs.sessionConsent(this) ||
+                !Settings.canDrawOverlays(this) ||
+                checkSelfPermission(
+                    Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED)
+        ) {
+            homeSessionToggle()
+            return
+        }
+        startForegroundService(
+            Intent(this, OverlayService::class.java)
+                .setAction(OverlayService.ACTION_COMMAND)
+                .putExtra(
+                    OverlayService.EXTRA_COMMAND_TEXT, command))
+        mainHandler.postDelayed({ refreshHomeBar() }, 900)
+    }
+
+    private fun buildHome(): View {
+        val navy = Color.rgb(13, 35, 80)
+        val slate = Color.rgb(90, 110, 140)
+        val frame = FrameLayout(this)
+        frame.addView(
+            BroHomeBackgroundView(this),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(18f), dp(22f), dp(12f))
+        }
+        frame.addView(
+            column,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+
+        // Header: logo, Bro / AI Assistant, gear.
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            BroLogoView(this),
+            LinearLayout.LayoutParams(dp(58f), dp(58f)))
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14f), 0, 0, 0)
+        }
+        titles.addView(homeText("Bro", 30f, navy, bold = true))
+        titles.addView(homeText("AI Assistant", 16f, slate))
+        header.addView(
+            titles,
+            LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val gear = TextView(this).apply {
+            text = "⚙"
+            textSize = 27f
+            setTextColor(navy)
+            gravity = Gravity.CENTER
+            background = pillBackground(
+                Color.argb(215, 255, 255, 255),
+                Color.argb(90, 150, 180, 220), 30f)
+            contentDescription = "Bro settings"
+            setOnClickListener { showSettings(true) }
+        }
+        header.addView(
+            gear, LinearLayout.LayoutParams(dp(58f), dp(58f)))
+        column.addView(header)
+
+        // Greeting + question.
+        val hour = Calendar.getInstance()
+            .get(Calendar.HOUR_OF_DAY)
+        val greeting = when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..17 -> "Good afternoon"
+            else -> "Good evening"
+        }
+        column.addView(View(this), LinearLayout.LayoutParams(
+            1, dp(34f)))
+        column.addView(homeText(
+            greeting, 19f, slate, center = true))
+        column.addView(homeText(
+            "What can I do for you?", 30f, navy,
+            bold = true, center = true).apply {
+            setPadding(0, dp(8f), 0, dp(20f))
+        })
+
+        // Suggestion chips, two per row.
+        fun chip(
+            icon: String, labelText: String,
+            command: String, detail: String,
+            cardButton: String
+        ): TextView = TextView(this).apply {
+            text = "$icon  $labelText"
+            textSize = 15f
+            setTextColor(navy)
+            gravity = Gravity.CENTER
+            setPadding(dp(8f), dp(13f), dp(8f), dp(13f))
+            background = pillBackground(
+                Color.argb(205, 255, 255, 255),
+                Color.argb(90, 150, 180, 220), 28f)
+            setOnClickListener {
+                homeCommand(command, detail, cardButton)
+            }
+        }
+        fun chipRow(
+            left: TextView, right: TextView
+        ): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            row.addView(left, LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { rightMargin = dp(6f) })
+            row.addView(right, LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { leftMargin = dp(6f) })
+            row.setPadding(0, dp(5f), 0, dp(5f))
+            return row
+        }
+        column.addView(chipRow(
+            chip("▦", "Summarize my day",
+                "summarize my day",
+                "Summarizing your day…", "Open summary"),
+            chip("♫", "Play lo-fi beats",
+                "open YouTube and search lo-fi",
+                "Opening YouTube and searching " +
+                    "for “lo-fi”…",
+                "Open YouTube")
+        ))
+        column.addView(chipRow(
+            chip("⌖", "Find nearby coffee",
+                "find nearby coffee",
+                "Finding coffee near you…", "Open Maps"),
+            chip("🎙", "Set a reminder",
+                "set a reminder",
+                "Tell Bro what to remind you about…",
+                "Set reminder")
+        ))
+
+        // "On it" card, right-aligned like the design.
+        column.addView(View(this), LinearLayout.LayoutParams(
+            1, dp(16f)))
+        column.addView(homeText(
+            "Just now", 13f, slate, center = true))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(16f), dp(20f), dp(14f))
+            background = pillBackground(
+                Color.argb(232, 255, 255, 255),
+                Color.argb(70, 150, 180, 220), 26f)
+            elevation = dp(6f).toFloat()
+        }
+        onItCard = card
+        val cardHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        cardHeader.addView(homeText(
+            "✓", 24f, Color.rgb(30, 120, 230), bold = true))
+        cardHeader.addView(homeText(
+            "  On it", 24f, navy, bold = true))
+        cardHeader.addView(homeText(
+            "  ···", 18f, Color.rgb(90, 160, 240)))
+        card.addView(cardHeader)
+        val detail = homeText(
+            "Tap a suggestion, or say “Bro, open " +
+                "WhatsApp”.",
+            16f, slate).apply {
+            setPadding(0, dp(6f), 0, dp(14f))
+        }
+        onItDetail = detail
+        card.addView(detail)
+        val action = TextView(this).apply {
+            text = "Start session"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14f), 0, dp(14f))
+            background = pillBackground(
+                Color.rgb(25, 110, 235),
+                Color.rgb(25, 110, 235), 28f)
+            setOnClickListener {
+                if (OverlayService.sessionState ==
+                    BroSessionState.ACTIVE
+                ) {
+                    moveTaskToBack(true)
+                } else {
+                    homeSessionToggle()
+                }
+            }
+        }
+        onItButton = action
+        card.addView(action)
+        val cardFooter = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(10f), 0, 0)
+        }
+        cardFooter.addView(homeText(
+            "Dismiss", 15f, slate).apply {
+            setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+            setOnClickListener {
+                onItCard?.visibility = View.GONE
+            }
+        })
+        cardFooter.addView(homeText(
+            "Details", 15f, Color.rgb(30, 110, 220)).apply {
+            setPadding(dp(12f), dp(4f), 0, dp(4f))
+            setOnClickListener { showSettings(true) }
+        })
+        card.addView(cardFooter)
+        val cardRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        cardRow.addView(View(this), LinearLayout.LayoutParams(
+            0, 1, 0.22f))
+        cardRow.addView(card, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.78f))
+        column.addView(cardRow)
+
+        // Bottom listening bar — same view as the overlay.
+        column.addView(View(this), LinearLayout.LayoutParams(
+            0, 0, 1f))
+        val bar = BroListeningBarView(this)
+        homeBar = bar
+        bar.setOnTouchListener { _, event ->
+            if (event.action ==
+                android.view.MotionEvent.ACTION_UP
+            ) {
+                if (bar.isStopTap(event.x, event.y)) {
+                    startForegroundService(
+                        Intent(this, OverlayService::class.java)
+                            .setAction(OverlayService
+                                .ACTION_STOP_SESSION))
+                    mainHandler.postDelayed(
+                        { refreshHomeBar() }, 400)
+                } else {
+                    homeSessionToggle()
+                }
+            }
+            true
+        }
+        column.addView(bar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(118f)))
+        refreshHomeBar()
+        return frame
+    }
+
     private fun label(text: String, size: Float, color: Int): TextView =
         TextView(this).apply {
             this.text = text
             textSize = size
-            setTextColor(color)
-            setPadding(0, 24, 0, 8)
+            // Settings are light now: remap the old dark-theme
+            // colours to readable navy/slate.
+            setTextColor(when (color) {
+                Color.WHITE -> Color.rgb(13, 35, 80)
+                Color.rgb(190, 215, 255) ->
+                    Color.rgb(90, 110, 140)
+                Color.rgb(255, 214, 140) ->
+                    Color.rgb(150, 100, 10)
+                Color.rgb(255, 160, 160) ->
+                    Color.rgb(180, 40, 40)
+                else -> color
+            })
+            if (size >= 16f) typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(14f), 0, dp(6f))
         }
 
     private fun button(text: String, onClick: () -> Unit): Button =
         Button(this).apply {
             this.text = text
+            setAllCaps(false)
+            textSize = 15f
+            setTextColor(Color.rgb(13, 35, 80))
+            background = pillBackground(
+                Color.WHITE,
+                Color.argb(90, 150, 180, 220), 24f)
+            setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT)
+            params.topMargin = dp(6f)
+            params.bottomMargin = dp(6f)
+            layoutParams = params
             setOnClickListener { onClick() }
         }
 

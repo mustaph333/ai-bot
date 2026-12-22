@@ -16,7 +16,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.NetworkCapabilities
@@ -41,9 +40,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import java.util.Locale
 import kotlin.math.abs
 
@@ -67,16 +63,13 @@ import kotlin.math.abs
 class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private lateinit var wm: WindowManager
-    private lateinit var orbView: BroOrbView
+    private lateinit var orbView: BroListeningBarView
     private lateinit var orbParams: WindowManager.LayoutParams
-    private var caption: TextView? = null
-    private var captionParams: WindowManager.LayoutParams? = null
-    private var sessionControls: LinearLayout? = null
-    private var sessionControlsParams:
-        WindowManager.LayoutParams? = null
-    private var sessionIndicator: TextView? = null
-    private var sessionPrimaryButton: Button? = null
-    private var sessionStopButton: Button? = null
+    // One overlay window only: the bottom listening bar.
+    // Caption text lives inside the bar (transcript), and
+    // Pause/Resume/Stop are tap / stop-square on the bar,
+    // so nothing ever overlaps anything else.
+    private var captionHideRunnable: Runnable? = null
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -313,6 +306,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_TEST_HEARING = "com.jinxxs.phonecat.TEST_HEARING"
         // Timer/reminder fired: say this text out loud.
         const val ACTION_SPEAK = "com.jinxxs.phonecat.SPEAK"
+        const val ACTION_COMMAND = "com.jinxxs.phonecat.COMMAND"
+        const val EXTRA_COMMAND_TEXT = "command_text"
         const val ACTION_INTRO = "com.jinxxs.phonecat.INTRO"
         const val ACTION_START_SESSION =
             "com.jinxxs.phonecat.START_SESSION"
@@ -477,6 +472,30 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     }
                 }
             }
+            ACTION_COMMAND -> {
+                // Home-screen suggestion chip: start the
+                // session if needed, then run the command
+                // exactly as if it had been spoken.
+                val command =
+                    intent.getStringExtra(EXTRA_COMMAND_TEXT)
+                        .orEmpty()
+                if (command.isNotBlank()) handler.post {
+                    if (destroyed) return@post
+                    if (sessionState != BroSessionState.ACTIVE) {
+                        startSession()
+                    }
+                    if (sessionState == BroSessionState.ACTIVE) {
+                        handler.postDelayed({
+                            if (!destroyed &&
+                                sessionState ==
+                                    BroSessionState.ACTIVE
+                            ) {
+                                handleUserText(command)
+                            }
+                        }, 700)
+                    }
+                }
+            }
             ACTION_SPEAK -> {
                 // Timer/reminder fired: say it, wake pose, no greeting.
                 val text = intent.getStringExtra(EXTRA_SPEAK_TEXT).orEmpty()
@@ -534,10 +553,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         handler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         try { wm.removeView(orbView) } catch (_: Exception) {}
-        sessionControls?.let {
-            try { wm.removeView(it) } catch (_: Exception) {}
-        }
-        caption?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         muteBeepBriefly() // cover the recognizer end beep; restore is posted
         try { recognizer?.cancel() } catch (_: Exception) {}
         recognizer?.destroy()
@@ -605,10 +620,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private fun sessionPrompt() {
         showCaption(
-            "Listening — What would you like to do?\n" +
-                privacyDetail() +
-                " · Say stop to end session.",
-            0)
+            "\u201cWhat would you like to do?\u201d", 0)
     }
 
     private fun scheduleSessionListenFallback() {
@@ -789,31 +801,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun updateSessionUi() {
         if (::orbView.isInitialized) {
             orbView.detail = privacyDetail()
+            orbView.stopVisible =
+                sessionState != BroSessionState.OFF
+            if (sessionState == BroSessionState.OFF) {
+                orbView.transcript =
+                    "Tap to start a session"
+            }
         }
-        sessionIndicator?.text = when (sessionState) {
-            BroSessionState.ACTIVE ->
-                "● Mic ON\n● Screen " +
-                    if (screenSessionOn()) "ON" else "OFF"
-            BroSessionState.PAUSED ->
-                "● Mic PAUSED\n● Screen PAUSED"
-            BroSessionState.OFF ->
-                "● Mic OFF\n● Screen OFF"
-        }
-        sessionIndicator?.setTextColor(
-            when (sessionState) {
-                BroSessionState.ACTIVE -> Color.rgb(120, 255, 190)
-                BroSessionState.PAUSED -> Color.rgb(255, 214, 140)
-                BroSessionState.OFF -> Color.rgb(170, 185, 205)
-            })
-        sessionPrimaryButton?.text = when (sessionState) {
-            BroSessionState.ACTIVE -> "Pause"
-            BroSessionState.PAUSED -> "Resume"
-            BroSessionState.OFF -> "Start session"
-        }
-        sessionStopButton?.isEnabled =
-            sessionState != BroSessionState.OFF
-        sessionStopButton?.alpha =
-            if (sessionState == BroSessionState.OFF) 0.45f else 1f
         updateNotification()
     }
 
@@ -909,104 +903,35 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         return builder.build()
     }
 
-    /** Always-visible session controls under the orb/bar:
-     *  mic/screen indicators plus Pause/Resume and Stop. */
+    /** Session controls live on the listening bar itself
+     *  (tap = start/pause/resume, stop square = end,
+     *  long-press = settings). No second window. */
     private fun showSessionControls() {
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 12, 18, 12)
-            background = GradientDrawable().apply {
-                cornerRadius = 42f
-                setColor(Color.argb(238, 13, 18, 32))
-                setStroke(2, Color.argb(120, 110, 170, 255))
-            }
-        }
-        val indicator = TextView(this).apply {
-            text = "● Mic OFF\n● Screen OFF"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(170, 185, 205))
-            contentDescription =
-                "Bro session privacy indicators. Mic off. Screen off."
-        }
-        val primary = Button(this).apply {
-            text = "Start session"
-            textSize = 15f
-            setAllCaps(false)
-            setOnClickListener {
-                when (sessionState) {
-                    BroSessionState.ACTIVE ->
-                        pauseSession(speak = true)
-                    BroSessionState.PAUSED -> resumeSession()
-                    BroSessionState.OFF -> startSession()
-                }
-            }
-        }
-        val stop = Button(this).apply {
-            text = "Stop"
-            textSize = 15f
-            setAllCaps(false)
-            isEnabled = false
-            alpha = 0.45f
-            setOnClickListener { endSession(speak = true) }
-        }
-        controls.addView(
-            indicator,
-            LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        controls.addView(
-            primary,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT))
-        controls.addView(
-            stop,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT))
-        sessionControls = controls
-        sessionIndicator = indicator
-        sessionPrimaryButton = primary
-        sessionStopButton = stop
-        sessionControlsParams = WindowManager.LayoutParams(
-            820, 118,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 32
-            y = 462
-        }
-        wm.addView(controls, sessionControlsParams)
-        moveSessionControls()
+        updateSessionUi()
     }
 
-    private fun moveSessionControls() {
-        val controls = sessionControls ?: return
-        val params = sessionControlsParams ?: return
-        if (!::orbParams.isInitialized) return
-        params.x = (orbParams.x - 160).coerceAtLeast(0)
-        params.y = orbParams.y + orbParams.height + 10
-        try { wm.updateViewLayout(controls, params) }
-        catch (_: Exception) {}
-    }
-
-    // ---------- overlay orb/bar (the only UI) ----------
+    // ---------- overlay bottom listening bar (only UI) ----------
+    /** The exact bar from the home screen, anchored to the
+     *  bottom of the display, full width with margins.
+     *  Tap = start/pause/resume, stop square = end session,
+     *  long-press = settings. It never moves and nothing
+     *  is drawn over it. */
     private fun showOrb() {
-        orbView = BroOrbView(this)
+        orbView = BroListeningBarView(this)
+        val d = resources.displayMetrics.density
+        val screenWidth = resources.displayMetrics.widthPixels
         orbParams = WindowManager.LayoutParams(
-            500, 150,
+            screenWidth - (24 * d).toInt(),
+            (118 * d).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 32; y = 300
+            gravity = Gravity.BOTTOM or Gravity.START
+            x = (12 * d).toInt()
+            y = (12 * d).toInt()
         }
-        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
-        var moved = false; var longPressed = false
+        var longPressed = false
         val longPressRunnable = Runnable {
             longPressed = true
             openSettings()
@@ -1014,36 +939,30 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         orbView.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY
-                    startX = orbParams.x; startY = orbParams.y
-                    moved = false; longPressed = false
+                    longPressed = false
                     handler.postDelayed(longPressRunnable, 650)
                     true
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - downX).toInt()
-                    val dy = (e.rawY - downY).toInt()
-                    if (abs(dx) + abs(dy) > 18) {
-                        moved = true
-                        handler.removeCallbacks(longPressRunnable)
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPressRunnable)
+                    if (!longPressed) {
+                        if (orbView.isStopTap(e.x, e.y)) {
+                            endSession(speak = true)
+                        } else {
+                            onTap()
+                        }
                     }
-                    orbParams.x = startX + dx
-                    orbParams.y = startY + dy
-                    wm.updateViewLayout(orbView, orbParams)
-                    moveSessionControls()
-                    moveCaption()
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPressRunnable)
-                    if (!moved && !longPressed &&
-                        e.action == MotionEvent.ACTION_UP) onTap()
                     true
                 }
                 else -> false
             }
         }
         wm.addView(orbView, orbParams)
+        updateSessionUi()
     }
 
     /**
@@ -1073,56 +992,33 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         handler.postDelayed(idleRunnable, delayMs)
     }
 
-    // ---------- transcript caption under the orb ----------
+    // ---------- transcript inside the listening bar ----------
+    /** Caption text is the bar transcript — no separate
+     *  floating caption window to overlap the bar. */
     private fun showCaption(text: String, hideAfterMs: Long = 6000) {
-        val view = caption ?: TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(28, 14, 28, 14)
-            background = GradientDrawable().apply {
-                cornerRadius = 36f
-                setColor(Color.argb(232, 13, 18, 32))
-                setStroke(2, Color.argb(120, 110, 170, 255))
-            }
-            maxWidth = 860
-        }.also {
-            caption = it
-            captionParams = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.TOP or Gravity.START }
-            wm.addView(it, captionParams)
+        if (!::orbView.isInitialized) return
+        orbView.transcript = text.replace("\n", " ")
+        captionHideRunnable?.let {
+            handler.removeCallbacks(it)
         }
-        view.text = text
-        view.alpha = 0f
-        view.animate().alpha(1f).setDuration(220).start()
-        moveCaption()
-        handler.removeCallbacks(hideCaptionRunnable)
-        if (hideAfterMs > 0) handler.postDelayed(hideCaptionRunnable, hideAfterMs)
-    }
-
-    private fun moveCaption() {
-        val view = caption ?: return
-        val params = captionParams ?: return
-        view.post {
-            params.x = (orbParams.x + orbParams.width / 2 - view.width / 2).coerceAtLeast(0)
-            params.y = orbParams.y + orbParams.height + 140
-            try { wm.updateViewLayout(view, params) } catch (_: Exception) {}
+        captionHideRunnable = null
+        if (hideAfterMs > 0) {
+            val runnable = Runnable { hideCaption() }
+            captionHideRunnable = runnable
+            handler.postDelayed(runnable, hideAfterMs)
         }
     }
 
     private fun hideCaption() {
-        val view = caption ?: return
-        view.animate().alpha(0f).setDuration(300).withEndAction {
-            try { wm.removeView(view) } catch (_: Exception) {}
-            if (caption === view) { caption = null; captionParams = null }
-        }.start()
+        if (!::orbView.isInitialized) return
+        orbView.transcript = when (sessionState) {
+            BroSessionState.ACTIVE ->
+                "\u201cWhat would you like to do?\u201d"
+            BroSessionState.PAUSED ->
+                "Paused — tap to resume"
+            BroSessionState.OFF ->
+                "Tap to start a session"
+        }
     }
 
     // ---------- greeting + first-run introduction ----------
