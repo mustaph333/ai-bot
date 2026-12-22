@@ -6,33 +6,31 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Comprehension layer (Isaac 2026-12-18: "make him know what i
- * said not just reply randomly").
+ * Comprehension layer: understand what the user meant,
+ * never reply randomly.
  *
- * Before anything reaches the Gemini brain, a heard phrase goes
- * through here:
+ * Before anything reaches the Gemini brain, a heard phrase
+ * goes through here:
  *  1. Mishearing dictionary — accent/common-app fixes
- *     ("whats app" -> whatsapp, "ark readers" -> arc raiders),
- *     plus corrections Isaac taught him (persisted on phone).
- *  2. Intent router — open app / call / search / weather / timer /
- *     reminder / alarm / battery / time / date / memory / notes /
- *     sleep / stop / greeting / calc / question. Only true
- *     questions (and plain chat) may reach the brain.
- *  3. Confidence check — recognition alternatives + scores. If
- *     the alternatives disagree on intent, the top score is low,
- *     or the phrase looks garbled, xs asks "did you mean …?" or
- *     "say again" instead of answering randomly. A command-looking
- *     phrase is NEVER answered with chat.
+ *     ("whats app" -> whatsapp), plus corrections the user
+ *     taught Bro (persisted on phone, accent learning).
+ *  2. Intent router — core commands (email draft, calendar,
+ *     YouTube, dictation, edit), open/close apps, call,
+ *     search, weather, timer, reminder, alarm, battery,
+ *     time, date, memory, notes, sleep, stop, greeting,
+ *     calc, question. Only true questions/chat reach the
+ *     brain; a command is never answered with chat.
+ *  3. Confidence check — alternatives + scores. Disagreement,
+ *     low score or garbled speech gets "did you mean ...?"
+ *     or "say again" instead of a random answer.
  */
 object Comprehension {
 
     enum class Intent {
-        STOP, OPEN_APP, CALL, SEARCH, WEATHER, TIMER, REMINDER,
-        ALARM, BATTERY, TIME, DATE, MEMORY, NOTES, SLEEP,
-        GREETING, CALC, QUESTION, COMMAND_UNKNOWN, CHAT,
-        PHONE_CONTROL, NOTIFICATION, EYES, JARVIS, JARVIS2, AGENT,
-        SENTRY, MULTI_TASK, USAGE_PATTERNS, OFFLINE, COMPANION,
-        AUTOMATION
+        STOP, CORE, OPEN_APP, CALL, SEARCH, WEATHER, TIMER,
+        REMINDER, ALARM, BATTERY, TIME, DATE, MEMORY, NOTES,
+        SLEEP, GREETING, CALC, QUESTION, COMMAND_UNKNOWN,
+        CHAT, PHONE_CONTROL, AGENT
     }
 
     /** What to do with a heard phrase. */
@@ -49,144 +47,85 @@ object Comprehension {
         ctx.getSharedPreferences("xs_comprehension", Context.MODE_PRIVATE)
 
     // ---------- mishearing dictionary ----------
-    // Whole-phrase / word-boundary replacements, longest first.
-    // Tuned for Isaac's accent + the words he actually says.
+    // Whole-phrase / word-boundary replacements, longest
+    // first. Generic app/command/accent fixes only; personal
+    // corrections are learned per user on the phone.
     private val BUILT_IN: List<Pair<String, String>> = listOf(
         // apps
         "whats app" to "whatsapp", "what's app" to "whatsapp",
         "whatsap" to "whatsapp", "watsapp" to "whatsapp",
-        "watch app" to "whatsapp", "whats up app" to "whatsapp",
+        "watsap" to "whatsapp", "wats up" to "whatsapp",
+        "whatsup" to "whatsapp", "wattsapp" to "whatsapp",
+        "whatapp" to "whatsapp", "whasapp" to "whatsapp",
+        "watssap" to "whatsapp", "watch app" to "whatsapp",
         "you tube" to "youtube", "u tube" to "youtube",
+        "youtub" to "youtube", "yutube" to "youtube",
         "tik tok" to "tiktok", "tick tock" to "tiktok",
+        "tiktuk" to "tiktok", "tiktoc" to "tiktok",
         "insta gram" to "instagram", "insta" to "instagram",
-        "face book" to "facebook", "tele gram" to "telegram",
+        "instgram" to "instagram", "instegram" to "instagram",
+        "instagrm" to "instagram",
+        "face book" to "facebook", "facebok" to "facebook",
+        "tele gram" to "telegram", "telegrame" to "telegram",
+        "telegrm" to "telegram",
         "snap chat" to "snapchat", "playstore" to "play store",
         "google play store" to "play store",
         "messanger" to "messenger", "massenger" to "messenger",
-        "chrom" to "chrome", "g mail" to "gmail",
+        "chrom" to "chrome", "chromme" to "chrome",
+        "g mail" to "gmail", "gimail" to "gmail",
         "spotifi" to "spotify", "netflex" to "netflix",
-        // his world
-        "ark raiders" to "arc raiders", "arc readers" to "arc raiders",
-        "ark readers" to "arc raiders", "arc rider" to "arc raiders",
-        "arc riders" to "arc raiders", "our raiders" to "arc raiders",
-        "anime nana" to "animenana", "anima nana" to "animenana",
-        "enemy nana" to "animenana", "anemi" to "anime",
-        "black clover" to "black clover", "black cover" to "black clover",
-        "tokyo revengers" to "tokyo revengers",
-        "tokyo revenger" to "tokyo revengers",
-        // commands / abilities
-        "my usual app" to "my usual app", "usual aps" to "usual apps",
+        // core commands
+        "e mail" to "email", "calender" to "calendar",
+        "calandar" to "calendar", "schedul" to "schedule",
+        "dictashun" to "dictation", "diktation" to "dictation",
         "remind her" to "remind me", "remind air" to "remind me",
-        "remainder" to "reminder", "reminders" to "reminders",
-        "time her" to "timer", "timers" to "timers",
+        "remainder" to "reminder", "remindar" to "reminder",
+        "remider" to "reminder",
+        "time her" to "timer", "timmer" to "timer",
+        "taimer" to "timer", "taymer" to "timer",
+        "timr" to "timer",
         "whether" to "weather", "wether" to "weather",
-        "pomo doro" to "pomodoro", "flash light" to "flashlight",
-        "s o s" to "sos", "mug rib" to "maghrib",
-        "prayer thyme" to "prayer time",
+        "weater" to "weather", "wheather" to "weather",
+        "wedder" to "weather",
         "batterie" to "battery", "batery" to "battery",
-        "open up" to "open", "opened" to "open",
+        "baterie" to "battery", "batri" to "battery",
+        "alarme" to "alarm", "alaram" to "alarm",
+        "remimber" to "remember", "forgit" to "forget",
+        "scrol" to "scroll", "scrool" to "scroll",
+        "surch" to "search", "serch" to "search",
+        "serach" to "search",
+        "cloze" to "close", "klose" to "close",
+        "closs" to "close",
+        "obin" to "open", "oppin" to "open", "opn" to "open",
+        "openne" to "open", "o pen" to "open",
+        "hopen" to "open", "opem" to "open",
+        "mesage" to "message", "tomorow" to "tomorrow",
+        "tommorow" to "tomorrow", "minuts" to "minutes",
+        "minit" to "minute", "secnds" to "seconds",
         "wake me up at" to "wake me at",
-        "go to sleep" to "go to sleep", "sleep now" to "sleep",
-        "what do you remember" to "what do you remember",
+        "sleep now" to "sleep",
         "remember that" to "remember",
         "search for" to "search", "google for" to "search",
-        "call me" to "call", // "call me X" mishear of "call X" is rare; keep? no-op guard below
-        "my notes" to "my notes", "my note" to "my notes",
-        // eyes
-        "what do u see" to "what do you see",
-        "look at dis" to "look at this",
+        "my note" to "my notes",
         "reed this" to "read this",
-        "explain dis screen" to "explain this screen",
-        // jarvis
-        "scrol guard" to "scroll guard", "scroll gard" to "scroll guard",
-        "breifing" to "briefing", "morning breifing" to "morning briefing",
-        "madrid" to "madrid", "real madrid score" to "madrid score",
-        "german drill" to "german drill", "jerman" to "german",
-        "subscribtions" to "subscriptions",
-        "video ideea" to "video idea",
-        // Moroccan-accent English (Isaac 2026-12-18: "my English
-        // is not perfect so he use another word instead of what
-        // i said") — recognizer spellings of his command words.
-        "obin" to "open", "oppin" to "open", "opn" to "open",
-        "openne" to "open", "o pen" to "open", "hopen" to "open",
-        "wether" to "weather", "weater" to "weather",
-        "wheather" to "weather", "wedder" to "weather",
-        "watsap" to "whatsapp", "wats up" to "whatsapp",
-        "whatsup" to "whatsapp", "wattsapp" to "whatsapp",
-        "instgram" to "instagram", "instegram" to "instagram",
-        "tiktuk" to "tiktok", "youtub" to "youtube",
-        "telegrame" to "telegram", "chromme" to "chrome",
-        "gimail" to "gmail", "facebok" to "facebook",
-        "timmer" to "timer", "taimer" to "timer",
-        "taymer" to "timer", "remindar" to "reminder",
-        "remind me in" to "remind me in",
-        "brefing" to "briefing", "brifing" to "briefing",
-        "briefink" to "briefing", "morning brief" to "briefing",
-        "prayers" to "prayer times", "pray time" to "prayer times",
-        "flash lite" to "flashlight", "flashlight on" to "flashlight on",
-        "torch on" to "flashlight on", "torch off" to "flashlight off",
-        "translat" to "translate", "tranzlate" to "translate",
-        "germane" to "german", "jermany" to "german",
-        "madreed" to "madrid", "real madreed" to "madrid",
-        "madrid scor" to "madrid score",
-        "baterie" to "battery", "batri" to "battery",
-        "alarme" to "alarm", "remimber" to "remember",
-        "forgit" to "forget", "scrol" to "scroll",
-        "surch" to "search", "serch" to "search",
-        "cloze" to "close", "klose" to "close",
         "listen in arab" to "listen in arabic",
         "listen in franch" to "listen in french",
         "listen in inglish" to "listen in english",
-        "century mode" to "sentry mode", "centry" to "sentry",
-        // spelling/pronunciation slips (2026-12-21)
-        "whatapp" to "whatsapp", "whasapp" to "whatsapp",
-        "watssap" to "whatsapp", "watsapp" to "whatsapp",
-        "yutube" to "youtube", "tiktoc" to "tiktok",
-        "telegrm" to "telegram", "instagrm" to "instagram",
-        "opem" to "open", "closs" to "close", "serach" to "search",
-        "remider" to "reminder", "timr" to "timer",
-        "prayr" to "prayer", "flashligt" to "flashlight",
-        "translte" to "translate", "germn" to "german",
-        "alaram" to "alarm", "scrool" to "scroll",
-        "mesage" to "message", "ignor" to "ignore",
-        "snooz" to "snooze", "tomorow" to "tomorrow",
-        "tommorow" to "tomorrow", "minuts" to "minutes",
-        "minit" to "minute", "secnds" to "seconds",
-        "sentry mod" to "sentry mode", "guard mod" to "guard mode",
-        // Darija (Latin) basic commands -> English commands.
-        // Whole phrases first (longest-first sorting handles it).
-        "chno l jaw" to "weather", "kifach l jaw" to "weather",
-        "kifach ljaw" to "weather", "chno ljaw" to "weather",
-        "l jaw" to "weather", "ljaw" to "weather",
-        "chhal sa3a" to "what time is it",
-        "chhal lwaqt" to "what time is it",
-        "chhal l waqt" to "what time is it",
-        "aftah" to "open", "ftah" to "open", "7el" to "open",
-        "sedd" to "close", "sed" to "close", "sadd" to "close",
-        "fekkerni" to "remind me", "tfekkerni" to "remind me",
-        "awqat salat" to "prayer times",
-        "waqt salat" to "prayer times",
-        "tarjam" to "translate", "tarjem" to "translate",
-        // Arabic script basic commands (Arabic recognizer mode).
-        "شنو الجو" to "weather", "كيفاش الجو" to "weather",
-        "كيف الجو" to "weather", "الجو" to "weather",
-        "الطقس" to "weather",
-        "شحال الساعة" to "what time is it",
+        // Arabic-script basic commands (Arabic recognizer).
+        "شنو الجو" to "weather", "كيف الجو" to "weather",
+        "الجو" to "weather", "الطقس" to "weather",
         "كم الساعة" to "what time is it",
-        "افتح" to "open", "أفتح" to "open", "فتح" to "open",
-        "أغلق" to "close", "اغلق" to "close", "سكر" to "close",
-        "سد" to "close",
+        "افتح" to "open", "أفتح" to "open",
+        "أغلق" to "close", "اغلق" to "close",
         "ذكرني" to "remind me", "المؤقت" to "timer",
-        "مواقيت الصلاة" to "prayer times",
-        "أوقات الصلاة" to "prayer times", "الصلاة" to "prayer times",
-        "ترجم" to "translate", "البطارية" to "battery",
+        "البطارية" to "battery",
         "واتساب" to "whatsapp", "انستغرام" to "instagram",
         "يوتيوب" to "youtube", "تيك توك" to "tiktok",
         "فيسبوك" to "facebook", "تيليغرام" to "telegram",
         "استمع بالعربية" to "listen in arabic",
         "استمع بالفرنسية" to "listen in french",
         "استمع بالإنجليزية" to "listen in english"
-    ).filter { it.first != it.second && it.first != "call me" }
+    ).filter { it.first != it.second }
 
     private fun loadLearned(ctx: Context): JSONObject {
         val raw = prefs(ctx).getString("mishearings", "{}") ?: "{}"
@@ -195,8 +134,8 @@ object Comprehension {
 
     /**
      * Learn a correction: when the recognizer hears [heard],
-     * Isaac meant [meant]. Stored on phone only; secrets refused.
-     * Whole-phrase mapping (his exact mishearing), so it cannot
+     * the user meant [meant]. Stored on phone only; secrets refused.
+     * Whole-phrase mapping (their exact mishearing), so it cannot
      * rewrite unrelated sentences.
      */
     fun learnCorrection(ctx: Context, heard: String, meant: String): Boolean {
@@ -307,17 +246,18 @@ object Comprehension {
     // guessing. Plain chat is never rewritten.
     private val FUZZY_VERBS = listOf(
         "open", "close", "call", "search", "timer", "weather",
-        "briefing", "prayer", "flashlight", "translate",
-        "german", "madrid", "reminder", "battery", "alarm",
-        "sleep", "remember", "forget", "scroll", "tap",
-        "listen", "news", "focus", "journal", "workout"
+        "email", "calendar", "youtube", "dictate", "dictation",
+        "edit", "rewrite", "move", "schedule", "reminder",
+        "battery", "alarm", "sleep", "remember", "forget",
+        "scroll", "tap", "listen", "volume", "lock",
+        "select", "choose", "pause", "resume", "home", "back"
     )
     private val FUZZY_APPS = listOf(
         "whatsapp", "instagram", "tiktok", "youtube",
         "telegram", "chrome", "gmail", "spotify", "facebook",
         "messenger", "netflix", "discord", "snapchat",
         "camera", "gallery", "settings", "calculator",
-        "clock", "maps", "anime"
+        "clock", "maps", "calendar", "messages", "browser"
     )
 
     private fun editDistance(a: String, b: String): Int {
@@ -396,8 +336,9 @@ object Comprehension {
         "watch", "remember", "forget", "cancel", "sleep",
         "wake", "show", "find", "send", "message", "text",
         "tap", "click", "press", "type", "write", "scroll", "swipe",
-        "look", "read", "translate", "close", "listen",
-        "briefing", "weather", "prayer", "flashlight", "lock",
+        "select", "choose", "pick", "pause", "resume",
+        "look", "read", "close", "listen", "email", "move",
+        "dictate", "edit", "rewrite", "weather", "lock",
         "screenshot", "volume", "mute", "copy", "paste",
         "share", "navigate", "directions", "convert", "define",
         "spell", "uninstall", "clear", "split", "turn",
@@ -420,61 +361,30 @@ object Comprehension {
         val first = words.first()
 
         if (t in setOf("stop", "stop talking", "be quiet", "quiet",
-                "shut up", "stop it", "enough", "cancel that")
+                "shut up", "stop it", "enough", "cancel that",
+                "stop session", "end session", "pause",
+                "pause session", "resume", "resume session",
+                "start session", "continue", "continue please",
+                "go on", "keep going", "finish that",
+                "what were you saying")
         ) return Intent.STOP
-        // Jarvis pack: briefing/routines, translate/German,
-        // money guard, call helper, location, video, PC link,
-        // news/football. Before greetings so "good night" is
-        // the routine, and before eyes/brain so none of these
-        // commands become chat. Parser excludes questions and
-        // "translate this" (camera eyes).
-        // Jarvis wave 2: prayer/focus/money diary/shopping/
-        // cooking/health/mood/tutor/journal/people/system/
-        // find-phone/SOS/outfit. Before wave 1 so "stop
-        // interview" / "next step" land here, never chat.
-        // Direct do-anything commands (lock, volume, toggles,
-        // directions, currency, uninstall, what can you do…).
-        // Sentry guard + multi-task one-breath commands.
-        // Before everything else so "sentry mode on" and
-        // "flashlight on and weather" never become chat.
-        if (Automation.parse(t) != null) return Intent.AUTOMATION
-        if (Alive.parse(t) != null ||
-            XsCompanion.parse(t) != null) return Intent.COMPANION
-        if (Offline.parse(t) != null) return Intent.OFFLINE
-        if (Sentry.parse(t) != null) return Intent.SENTRY
-        if (UsagePatterns.parse(t) != null) {
-            return Intent.USAGE_PATTERNS
-        }
-        if (MultiTask.segments(t).size >= 2) {
-            return Intent.MULTI_TASK
-        }
+        // Bare session navigation apps.
+        if (t in setOf(
+                "camera", "messages", "message", "calculator",
+                "browser", "internet", "show camera",
+                "show messages", "show calculator",
+                "show browser"
+            )
+        ) return Intent.OPEN_APP
+        // Natural core commands first: email draft, calendar
+        // add/move, YouTube, dictation, edit. Known intent so
+        // did-you-mean never blocks them.
+        if (CoreCommands.parse(t) != null) return Intent.CORE
+        // Direct commands (lock, volume, toggles, directions,
+        // currency, uninstall, what can you do...).
         if (Agent.parseDirect(t) != null) return Intent.AGENT
-        if (Jarvis2.parse(t) != null) return Intent.JARVIS2
-        if (Jarvis.parse(t) != null) return Intent.JARVIS
         if (t in GREETINGS) return Intent.GREETING
         if (t == "sleep" || t == "go to sleep") return Intent.SLEEP
-
-        // Notification answers. In notification context (xs just
-        // asked "Reply, open, or ignore?") short answers count;
-        // "reply …" / "ignore" / "snooze" count anywhere so the
-        // phrase is never answered as random chat.
-        if (lastTopic == "notification" && t in setOf(
-                "reply", "open", "open it", "ignore", "snooze",
-                "later", "dismiss", "yes open", "open chat",
-                "open the chat", "read it", "show me"
-            )
-        ) return Intent.NOTIFICATION
-        if (Regex("""^reply\b.*""").matches(t) ||
-            t in setOf("ignore it", "ignore that", "snooze it",
-                "snooze notifications", "mute notifications")
-        ) return Intent.NOTIFICATION
-
-        // Eyes: camera ("what is this", "look at this", "read
-        // this", "translate this") + screen vision ("explain
-        // this screen"). Before phone control so "read this"
-        // is the camera, and before questions so "what is
-        // this" is not chat. "read screen" stays local control.
-        if (Eyes.parse(t) != null) return Intent.EYES
 
         // Phone control (accessibility): tap/type/scroll/back/
         // home/recents/read screen/open-then-tap/WhatsApp send.
@@ -484,12 +394,6 @@ object Comprehension {
 
         // App-open: parser already excludes questions/extra context.
         if (AppCommands.parseOpenCommand(t) != null) return Intent.OPEN_APP
-        if (t.contains("anime") && ("watch" in t || "open" in t)) {
-            return Intent.OPEN_APP
-        }
-        if (t.contains("arc raiders") &&
-            !QUESTION_STARTS.any { t.startsWith("$it ") }
-        ) return Intent.OPEN_APP
 
         // Memory / notes before generic verbs ("remember …").
         if (t.startsWith("remember") || t.contains("what do you remember") ||
@@ -531,11 +435,11 @@ object Comprehension {
         if (first in COMMAND_VERBS ||
             Regex("^(please|can you|could you|will you) ").containsMatchIn(t)
         ) return Intent.COMMAND_UNKNOWN
-        // Plain statement/chat ("i like arc raiders", "that was fun").
+        // Plain statement/chat ("that was fun").
         return Intent.CHAT
     }
 
-    /** Garbled = likely recognizer noise, not Isaac's words. */
+    /** Garbled = likely recognizer noise, not real words. */
     fun looksGarbled(text: String): Boolean {
         val t = clean(text)
         if (t.length < 2) return true
@@ -556,7 +460,7 @@ object Comprehension {
     }
 
     // ---------- candidate generation ----------
-    // When Isaac's pronunciation/spelling is unclear, Nova must
+    // When pronunciation/spelling is unclear, Bro must
     // offer his best guess ("did you mean X?") instead of
     // ignoring it or answering randomly. Candidates come from
     // near-miss words (edit distance to command/app vocabulary)
@@ -564,31 +468,29 @@ object Comprehension {
     private val KNOWN_PHRASES = listOf(
         "open whatsapp", "open instagram", "open youtube",
         "open tiktok", "open telegram", "open chrome",
+        "open camera", "open messages", "open calculator",
+        "open browser", "go home", "scroll down", "scroll up",
+        "select the first result", "pause session",
+        "stop session",
         "close whatsapp", "close instagram", "close youtube",
-        "weather", "weather tomorrow", "briefing",
-        "prayer times", "next prayer", "flashlight on",
-        "flashlight off", "battery", "what time is it",
+        "email my boss", "draft an email", "move my meeting",
+        "add a calendar event", "search youtube",
+        "start dictation", "stop dictation", "edit this text",
+        "weather", "weather tomorrow", "battery",
+        "what time is it", "timer 5 minutes",
         "my reminders", "my notes", "what do you remember",
-        "train my accent", "accent progress", "german drill",
-        "german phrase", "madrid score", "news", "scroll report",
-        "day plan", "alive status", "money lead", "scroll swap",
-        "research on youtube", "research on instagram",
-        "read screen", "explain this screen", "what is this",
-        "look at this", "read this", "take a screenshot",
-        "lock screen", "volume up", "volume down",
-        "turn on wifi", "turn off wifi", "sentry mode on",
-        "sentry mode off", "focus", "screen time",
-        "my usual apps", "offline status", "what can you do",
-        "lets talk", "command mode", "good night", "i am awake"
+        "train my accent", "accent progress",
+        "read screen", "take a screenshot", "lock screen",
+        "volume up", "volume down", "turn on wifi",
+        "turn off wifi", "what can you do", "lets talk",
+        "command mode", "continue", "stop talking"
     )
     private val CANDIDATE_WORDS = (FUZZY_VERBS + FUZZY_APPS + listOf(
-        "tomorrow", "minutes", "minute", "seconds", "times",
-        "prayer", "screen", "message", "reply", "ignore",
-        "snooze", "accent", "training", "progress", "research",
-        "video", "idea", "money", "scroll", "report", "plan",
-        "status", "usual", "offline", "online", "sentry",
-        "guard", "focus", "journal", "workout", "shopping",
-        "list", "reminders", "notes", "memory", "learned"
+        "tomorrow", "minutes", "minute", "seconds", "screen",
+        "message", "messages", "browser", "session",
+        "accent", "training", "progress", "boss",
+        "meeting", "event", "clipboard", "reminders", "notes",
+        "memory", "learned", "favourite", "favorite"
     )).distinct()
 
     /** Best-guess correction of [text], or null if none is close
@@ -644,7 +546,7 @@ object Comprehension {
      * (scores may be empty/-1 when the recognizer gives none —
      * then intent agreement between alternatives decides).
      *
-     * Isaac 2026-12-21: unclear pronunciation/spelling must
+     * Unclear pronunciation/spelling must
      * ALWAYS get "I heard X — did you mean Y? Say yes or no",
      * never a random answer and never silent ignore. So the
      * clarify bar is high: rival intents, low/medium confidence

@@ -5,21 +5,21 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Do-anything layer (Isaac 2026-12-18: "add all commands so xs
- * can do literally anything he says").
+ * Do-anything layer.
  *
  * Two parts:
- *  1. Direct commands parsed here (lock, screenshot, volume,
- *     toggles, clipboard, directions, currency, define/spell,
- *     calendar/email intents, song search, uninstall, clear
- *     notifications, split screen, "what can you do").
+ *  1. Direct commands parsed here (lock, screenshot,
+ *     volume, toggles, clipboard, directions, currency,
+ *     define/spell, calendar/email intents, song search,
+ *     uninstall, clear notifications, split screen,
+ *     "what can you do").
  *  2. Generic agent fallback: an unknown command goes to
- *     Gemini, which plans steps using ONLY the tool list below;
- *     OverlayService executes them one by one through
- *     accessibility, captions each step, asks Isaac's spoken
- *     yes before dangerous taps (send/delete/pay/install/
- *     uninstall/allow), stops on "stop", max [MAX_STEPS] steps,
- *     and fails honestly when a step cannot be done.
+ *     Gemini, which plans steps using ONLY the tool list
+ *     below; OverlayService executes them through
+ *     accessibility, captions each step, asks the user's
+ *     spoken yes before dangerous taps (send/delete/pay/
+ *     post/install/uninstall/allow), stops on "stop", max
+ *     [MAX_STEPS] steps, fails honestly when stuck.
  */
 object Agent {
 
@@ -220,8 +220,7 @@ object Agent {
         Regex("""^(?:play|play song|play music) (.+)$""")
             .find(t)?.let { m ->
                 val q = m.groupValues[1].trim()
-                // "play arc raiders" is a game, not a song.
-                if ("arc raiders" !in q && q != "music") {
+                if (q != "music") {
                     return Direct.PlaySong(q)
                 }
             }

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="xs_accessibility_description">Lets xs tap, type, scroll and read the screen when you ask by voice — for example "open WhatsApp", "tap Chats", "send WhatsApp to a friend saying hello". He always asks before sending, deleting, paying or installing, and never reads or types passwords. "Read screen" stays on this phone; only when you say "explain this screen" does he send masked screen text (and a screenshot on Android 11+) to Gemini, never with a password field showing. If usage watching is on in xs settings, he also notes which app is in front (name only, on this phone) to learn your usual apps — banking and password apps are never noted, and you can switch it off or clear it any time.</string>
-    <string name="xs_accessibility_label">xs phone control</string>
-    <string name="xs_notification_label">xs messages</string>
+    <string name="xs_accessibility_description">Lets Bro tap, type, scroll and read the screen when you ask by voice — for example "Bro, open WhatsApp", "tap Chats", "close Instagram". Bro always asks before sending, deleting, paying, posting or installing, and never reads or types password fields. "Read screen" stays on this phone and is never sent anywhere. Bro does not watch which apps you use.</string>
+    <string name="xs_accessibility_label">Bro phone control</string>
 </resources>

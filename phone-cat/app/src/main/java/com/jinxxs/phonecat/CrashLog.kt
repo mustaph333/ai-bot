@@ -8,8 +8,8 @@ import java.util.Locale
 
 /**
  * Last-crash note, kept on this phone only.
- * If xs dies, the next settings open shows when and why in one line,
- * so Isaac can screenshot it instead of guessing.
+ * If Bro dies, the next settings open shows when and why in
+ * one line, so the user can screenshot it instead of guessing.
  */
 object CrashLog {
 
@@ -47,7 +47,7 @@ object CrashLog {
     /** Shareable health text for settings (no key, no secrets). */
     fun shareText(context: Context): String {
         val crash = lastCrash(context) ?: "no crash/error logged"
-        return "xs health log\nLast crash/error: $crash\n" +
+        return "Bro health log\nLast crash/error: $crash\n" +
             "Assistant name: ${Prefs.assistantName(context)}\n" +
             "Listen mode: ${Prefs.listenMode(context)}\n" +
             "Voice: Edge Andrew only -> phone emergency\n" +

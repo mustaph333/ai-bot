@@ -11,7 +11,7 @@ import android.provider.Settings
 import java.util.Locale
 
 /**
- * Voice/text app commands for xs: "open WhatsApp", "call <name>", "search <query>".
+ * Voice/text app commands for Bro: "open WhatsApp", "call <name>", "search <query>".
  *
  * App opening, in order:
  *  1. Known-app map below (common apps + Samsung/Google system apps).
@@ -19,7 +19,7 @@ import java.util.Locale
  *  3. Not found -> say so, never guess-launch something unrelated.
  *
  * Safety: "call" only opens the dialer (ACTION_DIAL). It never places a call
- * itself; Isaac taps the call button. No CALL_PHONE permission needed.
+ * itself; the user taps the call button. No CALL_PHONE permission needed.
  */
 object AppCommands {
 
@@ -48,8 +48,27 @@ object AppCommands {
         "photos" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d"),
         "google photos" to listOf("com.google.android.apps.photos"),
         "clock" to listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock"),
-        "calculator" to listOf("com.sec.android.app.popupcalculator", "com.google.android.calculator"),
+        "calculator" to listOf(
+            "com.sec.android.app.popupcalculator",
+            "com.google.android.calculator",
+            "com.android.calculator2"),
         "camera" to listOf("com.sec.android.app.camera", "com.google.android.GoogleCamera"),
+        "messages" to listOf(
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.android.mms"),
+        "message" to listOf(
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.android.mms"),
+        "browser" to listOf(
+            "com.android.chrome",
+            "com.sec.android.app.sbrowser",
+            "org.mozilla.firefox"),
+        "internet" to listOf(
+            "com.sec.android.app.sbrowser",
+            "com.android.chrome",
+            "org.mozilla.firefox"),
         "settings" to listOf("com.android.settings")
     )
 
@@ -64,7 +83,9 @@ object AppCommands {
         "twitter" to "X", "snapchat" to "Snapchat", "gallery" to "Gallery",
         "photos" to "Photos", "google photos" to "Google Photos",
         "clock" to "Clock", "calculator" to "Calculator",
-        "camera" to "Camera", "settings" to "Settings"
+        "camera" to "Camera", "settings" to "Settings",
+        "messages" to "Messages", "message" to "Messages",
+        "browser" to "Browser", "internet" to "Browser"
     )
 
     /** Common recognizer mishearings -> canonical spoken name. */
@@ -79,7 +100,12 @@ object AppCommands {
         "tick tock" to "tiktok", "insta" to "instagram",
         "messanger" to "messenger", "chrom" to "chrome",
         "g mail" to "gmail", "spotifi" to "spotify",
-        "netflex" to "netflix"
+        "netflex" to "netflix", "calc" to "calculator",
+        "calculater" to "calculator",
+        "message app" to "messages",
+        "text messages" to "messages",
+        "web browser" to "browser",
+        "brower" to "browser"
     )
 
     /** Clean a spoken app name: "the WhatsApp app please" -> "whatsapp". */
@@ -105,7 +131,7 @@ object AppCommands {
      *   "open whatsapp"            -> "whatsapp"
      *   "x open whatsapp"          -> "whatsapp"   (wake prefix)
      *   "xs, open whatsapp"        -> "whatsapp"
-   *   "nova, open whatsapp"      -> "whatsapp"   (wake name)
+   *   "bro, open whatsapp"       -> "whatsapp"   (wake name)
      *   "open the whatsapp app"    -> "whatsapp"
      *   "open whats app"           -> "whatsapp"   (mishearing)
      *   "open whatsap please"      -> "whatsapp"   (mishearing)
@@ -134,7 +160,7 @@ object AppCommands {
 
         // Optional wake prefix, if it survived earlier stripping.
         text = text.replace(
-            Regex("^(hey |ok |okay |yes )?(nova|siri|xs|x s|ex es|excess|exes|axis|eggs|iks|ex|x) "),
+            Regex("^(hey |ok |okay |yes )?(bro|nova|siri|xs|x s|ex es|excess|exes|axis|eggs|iks|ex|x) "),
             ""
         ).trim()
         // Optional correction / polite prefixes.
@@ -155,7 +181,7 @@ object AppCommands {
         val appName = normalizeAppName(match.groupValues[2])
         if (appName.isEmpty()) return null
         // A known app followed by extra context ("open whatsapp in
-        // python", "open chrome and search cats") is a question/task
+        // python", "open chrome and search news") is a question/task
         // for the brain, not a plain app-open. Unknown names are
         // allowed up to 3 words so fuzzy home-screen labels still work.
         val known = appName in KNOWN
@@ -204,6 +230,22 @@ object AppCommands {
             }
             "settings" -> if (launch(context, Intent(Settings.ACTION_SETTINGS))) {
                 return "Settings"
+            }
+            "browser", "internet" -> {
+                // Default browser first; known packages/fuzzy
+                // below are the fallback if no default resolves.
+                val browse = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com")
+                )
+                if (launch(context, browse)) return "Browser"
+            }
+            "messages", "message" -> {
+                // Default SMS app first, without composing or
+                // sending anything.
+                val sms = Intent(Intent.ACTION_VIEW)
+                    .setData(Uri.parse("sms:"))
+                if (launch(context, sms)) return "Messages"
             }
         }
 
@@ -257,8 +299,8 @@ object AppCommands {
 
     /**
      * "call <name or number>": opens the dialer ONLY (ACTION_DIAL).
-     * A number-like target is pre-filled; a name opens the dialer so Isaac
-     * can search the contact himself. xs never places the call.
+     * A number-like target is pre-filled; a name opens the dialer so the user
+     * can search the contact. Bro never places the call.
      * Returns the spoken confirmation.
      */
     fun openDialer(context: Context, rawTarget: String): String {
@@ -273,9 +315,9 @@ object AppCommands {
         }
         val ok = launch(context, intent)
         return when {
-            !ok -> "I could not open the dialer, Isaac."
+            !ok -> "I could not open the dialer."
             numberLike -> "Dialer open with $digits. Tap call when you are ready — I never call by myself."
-            target.isEmpty() -> "Dialer open, Isaac."
+            target.isEmpty() -> "Dialer open."
             else -> "Dialer open. Search $target there and tap call yourself — I never call by myself."
         }
     }
@@ -283,7 +325,7 @@ object AppCommands {
     /** "search <query>": web search, with a browser fallback. */
     fun webSearch(context: Context, rawQuery: String): String {
         val query = rawQuery.trim().trim('.', '!', '?')
-        if (query.isEmpty()) return "Search what, Isaac? Say: search, then the thing."
+        if (query.isEmpty()) return "Search what? Say: search, then the thing."
         val searchIntent = Intent(Intent.ACTION_WEB_SEARCH)
             .putExtra(SearchManager.QUERY, query)
         if (launch(context, searchIntent)) return "Searching for $query."
@@ -292,7 +334,7 @@ object AppCommands {
             Uri.parse("https://www.google.com/search?q=" + Uri.encode(query))
         )
         return if (launch(context, browser)) "Searching for $query."
-        else "I could not open a browser to search, Isaac."
+        else "I could not open a browser to search."
     }
 
     private fun launch(context: Context, intent: Intent): Boolean {

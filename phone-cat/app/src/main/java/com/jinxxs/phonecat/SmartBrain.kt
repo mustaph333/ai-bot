@@ -9,32 +9,29 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Smart-as-possible layer (Isaac 2026-12-19: "just make him
- * smart as possible"), free only: same free Gemini key/quota,
+ * Smart layer, free only: same free Gemini key/quota,
  * spent where it matters.
  *
- *  - Hard-question detection: complex why/how, plans, compare,
- *    code, maths, money and multi-part questions get deeper
- *    Hydrogen thinking and (budget permitting) a critic
- *    self-check pass before xs speaks.
- *  - Grounding: questions about current facts (news, scores,
- *    prices, weather, latest/today) are routed to local tools
- *    or a web search BEFORE the brain, and the brain is told
- *    never to invent dates/prices/scores it cannot verify.
+ *  - Hard-question detection: complex why/how, plans,
+ *    compare, code, maths, money and multi-part questions
+ *    get deeper thinking and (budget permitting) a critic
+ *    self-check pass before Bro speaks.
+ *  - Grounding: current-fact questions (news, scores,
+ *    prices, weather, latest/today) are routed to a web
+ *    search BEFORE the brain; the brain never invents
+ *    dates/prices/scores it cannot verify.
  *  - Feedback learning: "good answer" / "bad answer" /
- *    "wrong" saves a style/topic lesson on the phone; relevant
- *    lessons join later prompts.
- *  - Ambiguity: a question with no clear referent gets ONE
- *    clarifying question instead of a guess.
- *  - Quota guard: the critic pass is capped per day in
- *    settings, so hard questions cannot eat the free quota.
+ *    "wrong" saves a style/topic lesson on the phone.
+ *  - Ambiguity: no clear referent = ONE clarifying
+ *    question instead of a guess.
+ *  - Quota guard: critic passes are capped per day.
  *
- * Everything here is local rules + local storage. Secrets are
- * refused by LearnedMemory.looksSecret before any lesson saves.
+ * Local rules + local storage only. Secrets are refused
+ * by LearnedMemory.looksSecret before any lesson saves.
  */
 object SmartBrain {
 
-    enum class Grounding { NONE, NEWS, ANIME_NEWS, SCORE, WEATHER, PRICE, CURRENT }
+    enum class Grounding { NONE, NEWS, SCORE, WEATHER, PRICE, CURRENT }
 
     data class Assessment(
         val hard: Boolean,
@@ -56,7 +53,7 @@ object SmartBrain {
         "is", "are", "was", "were", "i", "you", "me", "my", "it",
         "that", "this", "what", "how", "why", "when", "where", "who",
         "do", "does", "did", "can", "could", "should", "would",
-        "please", "xs", "isaac", "tell", "give", "say"
+        "please", "bro", "nova", "tell", "give", "say"
     )
 
     fun keywords(text: String): Set<String> =
@@ -129,7 +126,7 @@ object SmartBrain {
         hit(2, "money",
             "money", "buy", "price", "cost", "budget", "invest",
             "salary", "loan", "tax", "business", "sell", "profit",
-            "dirham", "subscription", "pay")
+            "subscription", "pay")
         hit(2, "risky topic",
             "legal", "contract", "visa", "medical", "health",
             "doctor", "symptom", "medicine")
@@ -166,21 +163,17 @@ object SmartBrain {
             Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(t)
         }
         return when {
-            has("anime news", "new anime episode",
-                "anime episodes") -> Grounding.ANIME_NEWS
             has("headlines", "latest news",
                 "what happened today", "world news") ||
                 (has("news") && has("today", "latest",
                     "current", "world")) -> Grounding.NEWS
-            has("score", "who won", "match result") ||
-                (has("madrid") && has("score", "won", "result",
-                    "match", "playing", "next game",
-                    "next match")) -> Grounding.SCORE
+            has("score", "who won", "match result",
+                "next game", "next match") -> Grounding.SCORE
             has("weather", "forecast", "temperature outside",
                 "rain today", "rain tomorrow") ->
                 Grounding.WEATHER
             has("price of", "how much is", "how much does",
-                "current price", "cheapest", "price in morocco",
+                "current price", "cheapest",
                 "price check") -> Grounding.PRICE
             // Latest/current/release asks are fact lookups;
             // casual "today" chat ("story today") is not.
@@ -213,14 +206,14 @@ object SmartBrain {
                 "tell me more", "more about it", "why is that"
             )
         ) {
-            return "About what exactly, Isaac? One detail and " +
+            return "About what exactly? One detail and " +
                 "I will answer properly instead of guessing."
         }
         if (cold && words.size <= 4 &&
             Regex("^(what|how|why) about (him|her|it|that|them)$")
                 .matches(t)
         ) {
-            return "About who or what, Isaac? Give me the name " +
+            return "About who or what? Give me the name " +
                 "or the topic and I will answer properly."
         }
         // "compare X" with no second side named.
@@ -230,12 +223,12 @@ object SmartBrain {
                 .containsMatchIn(compare.groupValues[1])
         ) {
             return "Compare ${compare.groupValues[1].trim()} " +
-                "with what, Isaac?"
+                "with what?"
         }
         if (Regex("^which is better$").matches(t) ||
             (t == "which is better" && cold)
         ) {
-            return "Which two things, Isaac? Name both and I " +
+            return "Which two things? Name both and I " +
                 "will compare them properly."
         }
         return null
@@ -341,10 +334,10 @@ object SmartBrain {
             .ifBlank { "general answers" }
         val note = feedback.note.ifBlank {
             if (feedback.positive) {
-                "Isaac liked this style/depth — keep it for " +
+                "The user liked this style/depth — keep it for " +
                     "similar questions."
             } else {
-                "Isaac marked this wrong/bad — double-check " +
+                "The user marked this wrong/bad — double-check " +
                     "facts, be concrete, state uncertainty."
             }
         }.take(180)
@@ -360,8 +353,8 @@ object SmartBrain {
         // and contradiction handling see it.
         LearnedMemory.add(
             ctx, "feedback",
-            (if (feedback.positive) "Isaac liked answers about "
-             else "Isaac disliked answers about ") + topic)
+            (if (feedback.positive) "The user liked answers about "
+             else "The user disliked answers about ") + topic)
         return true
     }
 

@@ -8,19 +8,20 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * xs's learned memory — local only, on this phone.
+ * Bro's learned memory — local only, on this phone.
  *
- * After each conversation exchange xs extracts durable facts,
- * preferences, routines and corrections (local rules here, plus a
- * Gemini extraction pass in OverlayService when a key is present)
- * and saves them here. Relevant memories are injected into the
- * Gemini prompt so answers use what he has learned, Siri-style.
+ * After each exchange Bro extracts durable facts,
+ * preferences, routines and corrections (local rules here,
+ * plus a Gemini extraction pass when a key is present) and
+ * saves them here. Relevant memories join the Gemini prompt.
+ * Existing entries are preserved across updates.
  *
- * Hard rule: secrets are NEVER stored. Anything that looks like a
- * password, key, card number, seed words, PIN or token is refused
- * by [looksSecret] before it can be saved, from any source.
- * Isaac can hear it ("what do you remember"), drop the last item
- * ("forget that"), clear it all in settings, or turn learning off.
+ * Hard rule: secrets are NEVER stored. Anything that looks
+ * like a password, key, card number, seed words, PIN or
+ * token is refused by [looksSecret] before it can be saved.
+ * The user can hear it ("what do you remember"), drop the
+ * last item ("forget that"), clear it in settings, or turn
+ * learning off.
  */
 object LearnedMemory {
 
@@ -65,7 +66,7 @@ object LearnedMemory {
                 }
             }
         } catch (_: Exception) {
-            // Corrupt store: start clean rather than crash the cat.
+            // Corrupt store: start clean rather than crash.
         }
         return out
     }
@@ -86,33 +87,43 @@ object LearnedMemory {
 
     /**
      * The "slot" a fact fills, for contradiction updates:
-     * "Isaac lives in Tangier" and later "Isaac lives in
-     * Agadir" share slot "lives"; likes/hates of the same
-     * thing share "taste:<thing>". Null = no slot, facts
-     * simply accumulate.
+     * "The user lives in X" and later "The user lives in Y"
+     * share slot "lives"; likes/hates of the same thing
+     * share "taste:<thing>". Null = no slot.
      */
     private fun slotOf(text: String): String? {
+        // Generic subject ("The user ...", a known name, or a
+        // legacy stored name) so contradiction updates work
+        // for any user and across the core-only migration.
         val t = normalize(text)
-        Regex("^isaac lives in ").find(t)?.let { return "lives" }
-        Regex("^isaac is from ").find(t)?.let { return "from" }
-        Regex("^call him ").find(t)?.let { return "call-name" }
-        Regex("^isaac works (as|at) ").find(t)?.let { return "works" }
-        Regex("^isaac s job is ").find(t)?.let { return "works" }
-        Regex("^isaac is (learning|studying) ").find(t)
-            ?.let { return "learning" }
-        Regex("^isaac s favourite (.+?) is ").find(t)?.let {
+        if (Regex("^(the user|.+?) lives in ").containsMatchIn(t) &&
+            " lives in " in t) return "lives"
+        if (" is from " in t) return "from"
+        if (Regex("^call (him|her|them) ").containsMatchIn(t) ||
+            " name is " in t) return "call-name"
+        if (" works as " in t || " works at " in t ||
+            " job is " in t) return "works"
+        if (" is learning " in t || " is studying " in t) {
+            return "learning"
+        }
+        Regex("favourite (.+?) is ").find(t)?.let {
             return "favourite:" + it.groupValues[1].trim()
         }
-        Regex("^isaac (likes|loves|hates|dislikes|prefers) (.+)$")
+        Regex("(likes|loves|hates|dislikes|prefers) (.+)$")
             .find(t)?.let {
                 return "taste:" + it.groupValues[2].trim()
             }
-        Regex("^isaac (liked|disliked) answers about (.+)$")
+        Regex("(liked|disliked) answers about (.+)$")
             .find(t)?.let {
                 return "feedback:" + it.groupValues[2].trim()
             }
         return null
     }
+
+    /** Display subject for new memories: the known user
+     *  name, else "The user". Never a hardcoded name. */
+    private fun subject(ctx: Context): String =
+        Prefs.userName(ctx).ifBlank { "The user" }
 
     /**
      * Save one learned item. Returns true only if it is new.
@@ -156,7 +167,7 @@ object LearnedMemory {
     /** Spoken / settings summary, newest last. */
     fun summary(ctx: Context, max: Int = 8): String {
         val all = loadEntries(ctx)
-        if (all.isEmpty()) return "I have not learned anything yet, Isaac. " +
+        if (all.isEmpty()) return "I have not learned anything yet. " +
             "Talk to me, or say: remember, then the thing."
         val shown = all.takeLast(max)
         val lines = shown.joinToString(". ") { it.text }
@@ -172,8 +183,8 @@ object LearnedMemory {
         val all = loadEntries(ctx)
         val weekAgo = System.currentTimeMillis() - 7L * 86_400_000L
         val week = all.filter { it.at >= weekAgo }
-        if (week.isEmpty()) return "Nothing new learned this week, " +
-            "Isaac. I remember ${all.size} things in total."
+        if (week.isEmpty()) return "Nothing new learned this " +
+            "week. I remember ${all.size} things in total."
         val byType = week.groupingBy { it.type }.eachCount()
             .entries.sortedByDescending { it.value }
             .joinToString(", ") { "${it.value} ${it.key}" }
@@ -222,7 +233,7 @@ object LearnedMemory {
 
     // ---------- local extraction rules (no key needed) ----------
     /**
-     * Learn from what Isaac just said, with plain rules. Returns the
+     * Learn from what the user just said, with plain rules. Returns the
      * texts newly learned (usually empty). Gemini extraction in
      * OverlayService catches the rest when a key is present.
      */
@@ -232,6 +243,7 @@ object LearnedMemory {
         val lower = text.lowercase(Locale.US)
         val learned = mutableListOf<String>()
 
+        val who = subject(ctx)
         fun learn(type: String, fact: String) {
             if (add(ctx, type, fact)) learned.add(fact)
         }
@@ -239,28 +251,28 @@ object LearnedMemory {
             if (lower.startsWith(prefix)) text.substring(prefix.length).trim()
                 .takeIf { it.length in 2..80 } else null
 
-        after("my name is ")?.let { learn("fact", "Isaac's name is $it") }
-        after("call me ")?.let { learn("preference", "Call him $it") }
-        after("i live in ")?.let { learn("fact", "Isaac lives in $it") }
-        after("i am from ")?.let { learn("fact", "Isaac is from $it") }
-        after("i'm from ")?.let { learn("fact", "Isaac is from $it") }
-        after("i work as ")?.let { learn("fact", "Isaac works as $it") }
-        after("i work at ")?.let { learn("fact", "Isaac works at $it") }
-        after("my job is ")?.let { learn("fact", "Isaac's job is $it") }
-        after("i am learning ")?.let { learn("fact", "Isaac is learning $it") }
-        after("i'm learning ")?.let { learn("fact", "Isaac is learning $it") }
-        after("i am studying ")?.let { learn("fact", "Isaac is studying $it") }
-        after("i like ")?.let { learn("preference", "Isaac likes $it") }
-        after("i love ")?.let { learn("preference", "Isaac loves $it") }
-        after("i hate ")?.let { learn("preference", "Isaac hates $it") }
-        after("i dislike ")?.let { learn("preference", "Isaac dislikes $it") }
-        after("i prefer ")?.let { learn("preference", "Isaac prefers $it") }
-        after("i always ")?.let { learn("routine", "Isaac always $it") }
-        after("i never ")?.let { learn("preference", "Isaac never $it") }
-        after("every morning i ")?.let { learn("routine", "Every morning Isaac $it") }
-        after("every evening i ")?.let { learn("routine", "Every evening Isaac $it") }
-        after("every day i ")?.let { learn("routine", "Every day Isaac $it") }
-        after("every night i ")?.let { learn("routine", "Every night Isaac $it") }
+        after("my name is ")?.let { learn("fact", "The user's name is $it") }
+        after("call me ")?.let { learn("preference", "Call them $it") }
+        after("i live in ")?.let { learn("fact", "$who lives in $it") }
+        after("i am from ")?.let { learn("fact", "$who is from $it") }
+        after("i'm from ")?.let { learn("fact", "$who is from $it") }
+        after("i work as ")?.let { learn("fact", "$who works as $it") }
+        after("i work at ")?.let { learn("fact", "$who works at $it") }
+        after("my job is ")?.let { learn("fact", "$who's job is $it") }
+        after("i am learning ")?.let { learn("fact", "$who is learning $it") }
+        after("i'm learning ")?.let { learn("fact", "$who is learning $it") }
+        after("i am studying ")?.let { learn("fact", "$who is studying $it") }
+        after("i like ")?.let { learn("preference", "$who likes $it") }
+        after("i love ")?.let { learn("preference", "$who loves $it") }
+        after("i hate ")?.let { learn("preference", "$who hates $it") }
+        after("i dislike ")?.let { learn("preference", "$who dislikes $it") }
+        after("i prefer ")?.let { learn("preference", "$who prefers $it") }
+        after("i always ")?.let { learn("routine", "$who always $it") }
+        after("i never ")?.let { learn("preference", "$who never $it") }
+        after("every morning i ")?.let { learn("routine", "Every morning $who $it") }
+        after("every evening i ")?.let { learn("routine", "Every evening $who $it") }
+        after("every day i ")?.let { learn("routine", "Every day $who $it") }
+        after("every night i ")?.let { learn("routine", "Every night $who $it") }
 
         Regex("""my favou?rite (.+?) is (.+)""").find(lower)?.let { m ->
             val what = m.groupValues[1].trim()
@@ -268,26 +280,26 @@ object LearnedMemory {
                 text.lowercase(Locale.US).indexOf(m.groupValues[2])
             ).trim()
             if (what.length in 2..30 && value.length in 1..60) {
-                learn("preference", "Isaac's favourite $what is $value")
+                learn("preference", "$who's favourite $what is $value")
             }
         }
         // Corrections replace the old slot value (slotOf):
         // "actually i live in Agadir now", "i no longer like X".
         after("actually i live in ")?.let {
-            learn("correction", "Isaac lives in " +
+            learn("correction", "$who lives in " +
                 it.removeSuffix(" now").trim())
         }
         after("i moved to ")?.let {
-            learn("correction", "Isaac lives in $it")
+            learn("correction", "$who lives in $it")
         }
         after("i no longer like ")?.let {
-            learn("correction", "Isaac dislikes $it")
+            learn("correction", "$who dislikes $it")
         }
         after("i no longer love ")?.let {
-            learn("correction", "Isaac dislikes $it")
+            learn("correction", "$who dislikes $it")
         }
         after("i stopped learning ")?.let {
-            learn("correction", "Isaac is learning " +
+            learn("correction", "$who is learning " +
                 "something else, not $it")
         }
         // "remember that ..." also becomes learned memory (the note
@@ -317,7 +329,7 @@ object LearnedMemory {
         val aliases = loadAliases(ctx)
         aliases.put(key, cmd)
         prefs(ctx).edit().putString("aliases", aliases.toString()).apply()
-        add(ctx, "correction", "When Isaac says \"$phrase\", he means: $cmd")
+        add(ctx, "correction", "When the user says \"$phrase\", they mean: $cmd")
         return true
     }
 
@@ -329,13 +341,16 @@ object LearnedMemory {
         return try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
     }
 
-    /** Count each app xs opens, and at what hour, to learn routines. */
+    /** Count each app Bro opens, to learn favourite apps. */
     fun recordAppUse(ctx: Context, appDisplayName: String) {
         val app = appDisplayName.trim()
         if (app.isEmpty()) return
-        // Banking/password apps are never learned (usage
-        // patterns privacy rule, 2026-12-19).
-        if (UsagePatterns.isSensitive("", app)) return
+        // Banking/password apps are never learned.
+        val lowerApp = app.lowercase(Locale.US)
+        if (listOf("bank", "password", "authenticator",
+                "wallet", "vault", "1password", "bitwarden",
+                "lastpass", "keepass").any { it in lowerApp }
+        ) return
         val usage = loadUsage(ctx)
         usage.put(app, usage.optInt(app, 0) + 1)
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -356,49 +371,6 @@ object LearnedMemory {
         return apps.sortedByDescending { it.second }.take(max)
     }
 
-    /**
-     * App Isaac usually opens around this hour (needs 3+ opens in
-     * the same hour, or 2+ in each neighbouring hour). Null if no
-     * clear routine yet — never invent one.
-     */
-    fun usualAppNow(ctx: Context): String? {
-        val usage = loadUsage(ctx)
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        var best: String? = null
-        var bestScore = 0
-        for ((app, _) in favouriteApps(ctx, 10)) {
-            val score = usage.optInt("$app@$hour", 0) * 2 +
-                usage.optInt("$app@${(hour + 23) % 24}", 0) +
-                usage.optInt("$app@${(hour + 1) % 24}", 0)
-            if (score > bestScore) { bestScore = score; best = app }
-        }
-        return if (bestScore >= 6) best else null
-    }
-
-    /** Legacy usage export for UsagePatterns import:
-     *  label -> (hour -> opens); hour -1 = total-only. */
-    fun legacyUsage(ctx: Context): Map<String, Map<Int, Int>> {
-        val usage = loadUsage(ctx)
-        val out = mutableMapOf<String, MutableMap<Int, Int>>()
-        val keys = usage.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val at = key.lastIndexOf('@')
-            if (at > 0) {
-                val app = key.substring(0, at)
-                val hour = key.substring(at + 1).toIntOrNull()
-                    ?: continue
-                out.getOrPut(app) { mutableMapOf() }[hour] =
-                    usage.optInt(key, 0)
-            } else {
-                val m = out.getOrPut(key) { mutableMapOf() }
-                if (m.isEmpty()) m[-1] = usage.optInt(key, 0)
-            }
-        }
-        return out
-    }
-
-    /** Clear legacy app-usage counts (usage memory clear). */
     fun clearUsage(ctx: Context) {
         prefs(ctx).edit().remove("app_usage").apply()
     }

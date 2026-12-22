@@ -1,79 +1,54 @@
 # ============================================================
-#  wake.py - wake name "Nova" + Siri/xs aliases (v3.2.1)
+#  wake.py - wake word "Bro" (core, generic)
 #
-#  Isaac named him Nova (2026-12-20): "Nova, open chrome",
-#  "hey Nova, weather", bare "Nova" -> "Yes, Isaac?" then he
-#  listens. Siri/x/xs variants still wake him too. He is
-#  Nova, xs the blue cat, not Apple's Siri.
-#  Mishearings series/sorry/seeri wake ONLY bare or before a
-#  command starter - "sorry I am late" never wakes him.
-#
-#  OPTIONAL: needs SpeechRecognition + sounddevice.
-#      pip install SpeechRecognition sounddevice
-#  (NOT pyaudio: no Python 3.14/3.15 wheel, build fails.)
-#  Not installed = wake word quietly off, typing/mic button
-#  still work. Config: WAKE_WORD = "nova", WAKE_ENABLED.
-#
-#  Low-resource (default, WAKE_LOW_RESOURCE): longer listen
-#  chunks, longer pauses, exponential backoff when nobody
-#  is talking (pause grows to ~8s), so the mic/CPU/network
-#  wake up far less often. Listener still sleeps while
-#  game mode is on (no FPS cost mid-match).
-#  Privacy: audio only goes to the free Google speech API
-#  in short chunks, same as the mic button. WAKE_ENABLED
-#  = False turns it fully off.
+#  "Bro, open Chrome", "hey Bro, ...", bare "Bro" ->
+#  ("Nova" still wakes as a hidden legacy alias.)
+#  listening, then the command. Optional: needs
+#  SpeechRecognition + sounddevice (not pyaudio).
+#  Low-resource listening with backoff while silent.
+#  Privacy: short audio chunks go to the free Google
+#  speech API, same as Talk. WAKE_ENABLED=False = off.
 # ============================================================
 
 import re
 import threading
 import time
 
-# How speech-to-text commonly writes "xs".
-WAKE_VARIANTS = (
-    "xs", "ex es", "x s", "ex-es", "excess", "exs", "ex ass",
-    "access",  # very common mis-hearing of "xs" said fast
-)
-
-# Words that may follow the wake word and are not command:
-_FILLER = ("hey", "ok", "okay", "please", "cat", "bro")
-
-# Nova is always the wake name (plus Siri/xs aliases),
-# whatever WAKE_WORD says - an old config with "siri" still
-# wakes on Nova, so renaming can't break it.
-NOVA_VARIANTS = ("nova", "hey nova", "ok nova", "okay nova",
-                 "yes nova")
-SIRI_VARIANTS = ("siri", "hey siri", "ok siri", "okay siri",
-                 "yes siri")
-# Contextual mishearings: wake only bare or before a command.
-SIRI_MISHEARINGS = ("series", "sorry", "seeri", "siry", "ciri")
+_FILLER = ("hey", "ok", "okay", "please")
+BRO_VARIANTS = ("bro", "hey bro", "ok bro",
+                 "okay bro", "yes bro")
+# Hidden legacy alias only - branding/help say Bro.
+LEGACY_ALIASES = ("nova", "hey nova", "ok nova",
+                  "okay nova", "yes nova")
+# Common mishearings wake only bare/before a command.
+MISHEARINGS = ("broh",)
 _COMMAND_STARTERS = (
-    "open", "close", "weather", "time", "remind", "search",
-    "play", "note", "type", "click", "find", "summarise",
-    "summarize", "briefing", "what", "how", "why", "when",
-    "tell", "show", "read", "copy", "game", "fps", "driver",
-    "phone", "send", "start", "stop", "skills")
+    "open", "close", "email", "draft", "add", "move",
+    "schedule", "dictate", "search", "play", "watch",
+    "remind", "note", "type", "click", "what", "how",
+    "why", "when", "tell", "show", "read", "copy",
+    "start", "stop", "help")
 
 
 def _variants_for(wake_word):
-    word = (wake_word or "nova").strip().lower()
-    variants = (list(WAKE_VARIANTS) + list(NOVA_VARIANTS)
-                + list(SIRI_VARIANTS))
+    word = (wake_word or "bro").strip().lower()
+    if word in ("nova", "siri", "xs", "x"):
+        word = "bro"  # legacy config migration
+    variants = list(BRO_VARIANTS) + list(LEGACY_ALIASES)
     if word not in variants:
         variants.insert(0, word)
-    # Longest first so "hey nova"/"ex es" win over partials.
+    # Longest first so "hey bro" wins over "bro".
     return sorted(set(variants), key=len, reverse=True)
 
 
-def match_wake(text, wake_word="nova"):
+def match_wake(text, wake_word="bro"):
     """Check one heard phrase for the wake word.
 
     Returns (heard, command):
       (False, None)  - no wake word, ignore the phrase
       (True, None)   - wake word only: listen for the command
       (True, "open chrome") - command came in the same breath
-    The wake word must be its own word(s), so "excessive"
-    or "boxes" never trigger it... except the exact variant
-    "excess"/"access" which speech-to-text produces for "xs".
+    The wake word must be its own word, near the start.
     """
     raw = (text or "").strip()
     if not raw:
@@ -96,8 +71,8 @@ def match_wake(text, wake_word="nova"):
             elif command.startswith(filler + " "):
                 command = command[len(filler):].strip(" .,!?")
         return True, (command or None)
-    # Contextual Siri mishearings: bare, or command follows.
-    for variant in SIRI_MISHEARINGS:
+    # Contextual mishearings: bare, or command follows.
+    for variant in MISHEARINGS:
         m = re.match(re.escape(variant) + r"\b[ .,!?]*(.*)$", low)
         if not m:
             continue
@@ -132,21 +107,21 @@ def _listen_chunk(timeout=2, phrase_limit=4):
 
 
 class WakeListener:
-    """Background thread: hear "xs" -> hear command -> route it.
+    """Background thread: hear "Bro" -> command -> route it.
 
     listen_fn(timeout, phrase_limit) -> text|None is injectable
-    for tests. paused_fn() -> True sleeps the listener (game
-    mode). on_command(text) routes like typed input - the
+    for tests. paused_fn() -> True sleeps the listener.
+    on_command(text) routes like typed input - the
     dry-run / dangerous-action gates still apply downstream.
     """
 
-    def __init__(self, on_command, on_wake=None, wake_word="nova",
+    def __init__(self, on_command, on_wake=None, wake_word="bro",
                  enabled=True, listen_fn=None, paused_fn=None,
                  chunk_pause=None, command_timeout=6,
                  low_resource=True, on_partial=None):
         self.on_command = on_command
         self.on_wake = on_wake
-        self.wake_word = wake_word or "nova"
+        self.wake_word = wake_word or "bro"
         self.enabled = enabled
         self.listen_fn = listen_fn or _listen_chunk
         self.paused_fn = paused_fn or (lambda: False)
@@ -187,7 +162,7 @@ class WakeListener:
         self._thread = threading.Thread(target=self._loop,
                                         daemon=True)
         self._thread.start()
-        return True, "Listening for 'Nova' (Siri/xs work too)."
+        return True, "Listening for 'Bro'."
 
     def stop(self):
         self._stop.set()
@@ -204,7 +179,7 @@ class WakeListener:
             except Exception:
                 pass
         if command is None:
-            # Bare "Nova" (or alias): listen once more.
+            # Bare "Bro" (or alias): listen once more.
             if self.on_partial and self.listen_fn is _listen_chunk:
                 try:
                     import voice
@@ -232,7 +207,7 @@ class WakeListener:
     def _loop(self):
         while not self._stop.is_set():
             if self.paused_fn():
-                # Game mode: sleep, zero mic/CPU cost.
+                # Paused: sleep, zero mic/CPU cost.
                 self._stop.wait(2)
                 continue
             if time.time() < self._cooldown_until:
@@ -248,7 +223,7 @@ class WakeListener:
                 try:
                     self.handle_phrase(text)
                 except Exception:
-                    pass  # listener must never kill the cat
+                    pass  # listener must never kill Bro
             elif self.low_resource:
                 # Silence: back off, mic opens less and less.
                 self._pause = min(self.max_pause,

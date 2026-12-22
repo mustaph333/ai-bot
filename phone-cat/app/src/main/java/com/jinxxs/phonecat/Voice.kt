@@ -5,12 +5,12 @@ import android.speech.tts.Voice
 import java.util.Locale
 
 /**
- * Voice quality helpers for xs.
+ * Voice quality helpers for Bro (phone emergency TTS).
  *
  * The phone's default TTS voice is often a small "compact" offline voice,
  * which sounds robotic. Most phones also carry better voices (Google's
  * network / high-quality English voices especially) — we enumerate them,
- * score them, and pick the best deep English one automatically. Isaac can
+ * score them, and pick the best deep English one automatically. The user can
  * override the choice in the settings screen; his pick is saved in Prefs.
  */
 object VoiceHelper {
@@ -19,7 +19,7 @@ object VoiceHelper {
     const val PITCH = 0.85f
     const val RATE = 0.95f
 
-    const val SAMPLE = "Welcome back, Isaac. How is your day?"
+    const val SAMPLE = "Hi, I am Bro. How can I help?"
 
     /** All English voices the engine offers, best first. */
     fun englishVoices(tts: TextToSpeech): List<Voice> {
@@ -35,7 +35,7 @@ object VoiceHelper {
 
     /**
      * Higher is better. Prefers en-US / en-GB, network and high-quality
-     * voices, and male voices (xs is a deep male voice). Penalises the
+     * voices, and male voices (Bro is a deep male voice). Penalises the
      * small compact / low-quality offline voices that sound bad.
      */
     fun score(voice: Voice): Int {
@@ -88,9 +88,9 @@ object VoiceHelper {
     }
 
     /**
-     * Apply Isaac's saved voice (or the best-scoring one if he never picked)
+     * Apply the saved voice (or the best-scoring one if none picked)
      * plus the deep/calm pitch and rate. Safe to call before every utterance,
-     * so a voice change in settings takes effect without restarting xs.
+     * so a voice change in settings takes effect without restarting Bro.
      * Returns the voice actually applied, or null if the engine has none.
      */
     fun apply(tts: TextToSpeech, savedVoiceName: String): Voice? {

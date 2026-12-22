@@ -1,0 +1,15 @@
+# Core install. Bro also runs without edge-tts (text only),
+# but edge-tts gives the free neural voice.
+requests
+Pillow
+edge-tts
+
+# OPTIONAL extras:
+# pyautogui          -> screen agent click/type/scroll (after your Yes)
+# pyttsx3            -> offline voice fallback
+# SpeechRecognition  -> talk to Bro + "Bro" wake word
+# sounddevice        -> microphone (prebuilt Windows wheel;
+#                       do not use pyaudio on new Pythons)
+# pystray            -> system tray icon
+# Install with:
+#   pip install pyautogui pyttsx3 SpeechRecognition sounddevice pystray

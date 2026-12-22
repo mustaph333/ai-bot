@@ -27,7 +27,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * Free voice for xs: Microsoft Edge "Read Aloud" neural TTS.
+ * Free voice for Bro: Microsoft Edge "Read Aloud" neural TTS.
  *
  * His only voice (2026-12-21): Edge Andrew. Gemini cloud
  * voice removed; phone TTS emergency only if Edge fails.
@@ -35,7 +35,7 @@ import javax.net.ssl.SSLSocketFactory
 class EdgeTts(private val context: Context, private val handler: Handler) {
 
     companion object {
-        // Edge's public read-aloud client token (not Isaac's secret;
+        // Edge's public read-aloud client token (not a user secret;
         // it ships inside Edge itself and in every edge-tts client).
         private const val TRUSTED_CLIENT_TOKEN =
             "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
@@ -97,7 +97,8 @@ class EdgeTts(private val context: Context, private val handler: Handler) {
         text: String,
         onStart: () -> Unit,
         onDone: () -> Unit,
-        onFallback: (String, String) -> Unit
+        onFallback: (String, String) -> Unit,
+        onSentence: (Int, String) -> Unit = { _, _ -> }
     ) {
         stop()
         val sentences = VoiceHelper.sentences(VoiceHelper.cleanForSpeech(text))
@@ -138,6 +139,13 @@ class EdgeTts(private val context: Context, private val handler: Handler) {
                     if (!started) {
                         started = true
                         handler.post { if (gen == generation) onStart() }
+                    }
+                    val sentenceIndex = i
+                    val sentenceText = sentences[i]
+                    handler.post {
+                        if (gen == generation) {
+                            onSentence(sentenceIndex, sentenceText)
+                        }
                     }
                     playMp3(current, gen)
                     clip = try { next?.get() } catch (_: Exception) { null }
@@ -317,7 +325,7 @@ class EdgeTts(private val context: Context, private val handler: Handler) {
 
     /**
      * Connect trying EVERY resolved address, IPv4 first, short
-     * timeout each. Isaac's network handed us an IPv6 address for
+     * timeout each. Some networks hand us an IPv6 address for
      * speech.platform.bing.com that black-holed (10s timeout in the
      * screenshot) while IPv4 would have worked — a raw SSLSocket does
      * no happy-eyeballs fallback, so we do it by hand. SNI and the

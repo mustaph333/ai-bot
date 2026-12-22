@@ -4,11 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -16,11 +11,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Siri-like local abilities that need NO Gemini key and no quota:
- * time/date, battery, calculations, unit conversion, durations for
- * timers/reminders, and Tangier weather from Open-Meteo (free, no
- * key). Pure parsing where possible; weather does network, so call
- * [weather] from a background thread only.
+ * Local abilities that need NO Gemini key and no quota:
+ * time/date, battery, calculations, unit conversion and
+ * durations for timers/reminders. Weather is a live web
+ * search (no hardcoded place), handled by OverlayService.
  */
 object LocalAbilities {
 
@@ -143,7 +137,7 @@ object LocalAbilities {
     // ---------- time / date / battery ----------
     fun timeNow(): String {
         val fmt = SimpleDateFormat("h:mm a", Locale.US)
-        return "It is ${fmt.format(Date())}, Isaac."
+        return "It is ${fmt.format(Date())}."
     }
 
     fun dateToday(): String {
@@ -151,18 +145,22 @@ object LocalAbilities {
         return "Today is ${fmt.format(Date())}."
     }
 
+    /** yyyy-MM-dd key for once-per-day warnings. */
+    fun todayKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
     fun battery(ctx: Context): String {
         val intent = ctx.registerReceiver(
             null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        ) ?: return "I cannot read the battery right now, Isaac."
+        ) ?: return "I cannot read the battery right now."
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-        if (level < 0 || scale <= 0) return "I cannot read the battery right now, Isaac."
+        if (level < 0 || scale <= 0) return "I cannot read the battery right now."
         val pct = level * 100 / scale
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
-        val warn = if (pct <= 20 && !charging) " Charge soon, my bro." else ""
+        val warn = if (pct <= 20 && !charging) " Charge soon." else ""
         return "Battery is $pct percent" +
             (if (charging) " and charging." else ".") + warn
     }
@@ -223,7 +221,7 @@ object LocalAbilities {
         } catch (_: Exception) {
             return null
         } ?: return null
-        return "That is ${formatNumber(value)}, Isaac."
+        return "That is ${formatNumber(value)}."
     }
 
     /** Tiny recursive-descent parser: + - * / % parentheses, unary minus. */
@@ -334,7 +332,7 @@ object LocalAbilities {
                 return "${formatNumber(value)} degrees " +
                     (if (fromF) "Fahrenheit" else "Celsius") + " is " +
                     "${formatNumber(result)} degrees " +
-                    (if (toF) "Fahrenheit" else "Celsius") + ", Isaac."
+                    (if (toF) "Fahrenheit" else "Celsius") + "."
             }
         val allNames = UNITS.flatMap { it.names }.sortedByDescending { it.length }
         val namePattern = allNames.joinToString("|") { Regex.escape(it) }
@@ -366,139 +364,7 @@ object LocalAbilities {
         if (families.none { from.label in it && to.label in it }) return null
         val result = value * from.toBase / to.toBase
         return "${formatNumber(value)} ${from.label} is " +
-            "${formatNumber(result)} ${to.label}, Isaac."
+            "${formatNumber(result)} ${to.label}."
     }
 
-    // ---------- Tangier weather (Open-Meteo, free, no key) ----------
-    private fun weatherWords(code: Int): String = when (code) {
-        0 -> "clear sky"
-        1 -> "mostly clear"
-        2 -> "partly cloudy"
-        3 -> "cloudy"
-        45, 48 -> "foggy"
-        51, 53, 55 -> "light drizzle"
-        56, 57 -> "freezing drizzle"
-        61, 63 -> "rain"
-        65 -> "heavy rain"
-        66, 67 -> "freezing rain"
-        71, 73, 75, 77 -> "snow"
-        80, 81 -> "rain showers"
-        82 -> "violent rain showers"
-        85, 86 -> "snow showers"
-        95 -> "thunderstorm"
-        96, 99 -> "thunderstorm with hail"
-        else -> "mixed weather"
-    }
-
-    /**
-     * Spoken Tangier weather. Background thread only (network).
-     * [tomorrow] = tomorrow's outlook instead of now/today.
-     * Returns null on any failure — caller says so honestly.
-     */
-    // 30-minute in-memory weather cache: repeat asks answer
-    // instantly instead of a fresh network round trip.
-    private val weatherCache = mutableMapOf<Boolean, Pair<Long, String>>()
-
-    // Persistent weather cache (offline-first): last good
-    // forecast survives restarts; offline answers say how
-    // old it is instead of failing.
-    private var appCtx: Context? = null
-    fun init(ctx: Context) { appCtx = ctx.applicationContext }
-
-    private fun saveWeatherCache(tomorrow: Boolean, text: String) {
-        val ctx = appCtx ?: return
-        ctx.getSharedPreferences("xs_offline", Context.MODE_PRIVATE)
-            .edit()
-            .putString("weather_$tomorrow", text)
-            .putLong("weather_at_$tomorrow",
-                System.currentTimeMillis())
-            .apply()
-    }
-
-    /** Last cached forecast with its age, or null. */
-    fun cachedWeather(tomorrow: Boolean): String? {
-        val ctx = appCtx ?: return null
-        val prefs = ctx.getSharedPreferences(
-            "xs_offline", Context.MODE_PRIVATE)
-        val text = prefs.getString("weather_$tomorrow", null)
-            ?: return null
-        val at = prefs.getLong("weather_at_$tomorrow", 0L)
-        val ageMin = (System.currentTimeMillis() - at) / 60000
-        val age = when {
-            ageMin < 2 -> "just now"
-            ageMin < 60 -> "$ageMin minutes ago"
-            ageMin < 60 * 24 -> "${ageMin / 60} hours ago"
-            else -> "${ageMin / (60 * 24)} days ago"
-        }
-        return "$text (cached, from $age — offline)"
-    }
-
-    fun weather(tomorrow: Boolean): String? {
-        weatherCache[tomorrow]?.let { (at, text) ->
-            if (System.currentTimeMillis() - at < 30 * 60 * 1000L) {
-                return text
-            }
-        }
-        val url = URL(
-            "https://api.open-meteo.com/v1/forecast" +
-                "?latitude=35.7595&longitude=-5.8340" +
-                "&current=temperature_2m,weather_code,wind_speed_10m" +
-                "&daily=temperature_2m_max,temperature_2m_min," +
-                "precipitation_probability_max,weather_code" +
-                "&timezone=Africa%2FCasablanca&forecast_days=2"
-        )
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10000; readTimeout = 15000
-            setRequestProperty("User-Agent", "xs-phone-cat")
-        }
-        try {
-            if (conn.responseCode !in 200..299) return cachedWeather(tomorrow)
-            val text = BufferedReader(
-                InputStreamReader(conn.inputStream, Charsets.UTF_8)
-            ).use { it.readText() }
-            val root = JSONObject(text)
-            val daily = root.optJSONObject("daily") ?: return null
-            val index = if (tomorrow) 1 else 0
-            val max = daily.optJSONArray("temperature_2m_max")?.optDouble(index)
-            val min = daily.optJSONArray("temperature_2m_min")?.optDouble(index)
-            val rain = daily.optJSONArray("precipitation_probability_max")
-                ?.optInt(index, -1) ?: -1
-            val dayCode = daily.optJSONArray("weather_code")?.optInt(index, -1) ?: -1
-            if (max == null || max.isNaN() || min == null || min.isNaN()) return null
-            val rainText = if (rain >= 0) " Rain chance $rain percent." else ""
-            val result = if (tomorrow) {
-                "Tomorrow in Tangier: ${weatherWords(dayCode)}, " +
-                    "${min.roundToInt()} to ${max.roundToInt()} degrees.$rainText"
-            } else {
-                val current = root.optJSONObject("current")
-                val now = current?.optDouble("temperature_2m")
-                val code = current?.optInt("weather_code", dayCode) ?: dayCode
-                val wind = current?.optDouble("wind_speed_10m")
-                val nowText = if (now != null && !now.isNaN()) {
-                    "Now ${now.roundToInt()} degrees, ${weatherWords(code)}."
-                } else {
-                    "Today: ${weatherWords(dayCode)}."
-                }
-                val windText = if (wind != null && !wind.isNaN() && wind >= 25) {
-                    " Windy, ${wind.roundToInt()} kilometres per hour."
-                } else ""
-                "$nowText Today ${min.roundToInt()} to " +
-                    "${max.roundToInt()} degrees.$rainText$windText"
-            }
-            weatherCache[tomorrow] =
-                System.currentTimeMillis() to result
-            saveWeatherCache(tomorrow, result)
-            return result
-        } catch (_: Exception) {
-            return cachedWeather(tomorrow)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    /** Hour of day, for morning-greeting / routine logic. */
-    fun hourNow(): Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-
-    fun todayKey(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 }

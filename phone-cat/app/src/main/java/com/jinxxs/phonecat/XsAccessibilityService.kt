@@ -4,35 +4,29 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
-import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Locale
 
 /**
- * Phone control for xs (Isaac approved 2026-12-18).
+ * Bro phone control (accessibility service; class name kept
+ * for migration so an already-enabled service stays on).
  *
- * This is the Android AccessibilityService Isaac turns on once in
- * Settings. It lets xs tap/type/scroll/read the screen in other
- * apps — the same kind of permission Siri-like helpers use.
+ * The user turns this on once in Settings. It lets Bro tap,
+ * type, scroll and read the screen in other apps.
  *
  * Privacy rules, enforced here:
- *  - Screen text is read on the phone only. Nothing in this file
- *    sends screen content anywhere; "read screen" is answered
- *    locally by OverlayService. The one exception is his own
- *    "explain this screen" eyes command: OverlayService then
- *    sends masked text (and, Android 11+, an in-memory
- *    screenshot) to Gemini — never when a password field is
- *    on screen, and settings can switch it off.
+ *  - Screen text is read on the phone only; "read screen"
+ *    is answered locally. Nothing here sends screen content
+ *    anywhere.
  *  - Password fields are never read and never typed into.
- *  - Dangerous taps (send/delete/pay/install…) are confirmed by
- *    OverlayService before this service is asked to tap.
+ *  - Dangerous taps (send/delete/pay/post/install) are
+ *    confirmed by OverlayService before any tap.
  */
 class XsAccessibilityService : AccessibilityService() {
 
@@ -41,25 +35,10 @@ class XsAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No screen-content collection. xs only looks at the
-        // screen when Isaac gives a phone-control command
-        // ("tap …", "read screen", WhatsApp flow).
-        // Usage patterns (Isaac asked 2026-12-19): window-state
-        // events tell UsagePatterns which app came forward, so
-        // he learns routines. Package name only — no screen
-        // text, nothing leaves the phone, banking/password
-        // apps excluded there, switchable in settings.
+        // No screen-content collection and no usage watching.
+        // Bro only looks at the screen when the user gives a
+        // phone-control command.
         if (instance == null) instance = this
-        try {
-            if (event?.eventType ==
-                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            ) {
-                UsagePatterns.onForegroundSeen(
-                    this, event.packageName?.toString())
-            } else {
-                UsagePatterns.confirmPending(this)
-            }
-        } catch (_: Exception) { }
     }
 
     override fun onInterrupt() {}
@@ -189,6 +168,49 @@ class XsAccessibilityService : AccessibilityService() {
         return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
     }
 
+    /**
+     * Select the nth visible tappable labelled item (1-based),
+     * in screen order. Password fields are never candidates.
+     * Returns the selected label, or null.
+     */
+    fun clickOrdinal(index: Int): String? {
+        if (index < 1) return null
+        val root = rootInActiveWindow ?: return null
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, nodes)
+        val seen = mutableSetOf<String>()
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
+        for (node in nodes) {
+            if (node.isPassword || !node.isVisibleToUser) continue
+            if (!node.isClickable) continue
+            val label = (node.text?.toString()
+                ?: node.contentDescription?.toString() ?: "").trim()
+            if (label.isEmpty()) continue
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() <= 0 || rect.height() <= 0) continue
+            val key = label.lowercase(Locale.US) + "@" +
+                rect.left + "," + rect.top
+            if (!seen.add(key)) continue
+            candidates.add(node to label)
+        }
+        candidates.sortWith(
+            compareBy<Pair<AccessibilityNodeInfo, String>> {
+                val rect = Rect()
+                it.first.getBoundsInScreen(rect)
+                rect.top
+            }.thenBy {
+                val rect = Rect()
+                it.first.getBoundsInScreen(rect)
+                rect.left
+            }
+        )
+        val target = candidates.getOrNull(index - 1) ?: return null
+        return if (clickNodeOrParent(target.first)) {
+            target.second
+        } else null
+    }
+
     fun tapAt(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
@@ -198,9 +220,9 @@ class XsAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Type [text] into the focused field (or the first visible
-     * text field). Refuses password fields — xs never enters
-     * passwords, PINs or codes for Isaac.
+     * Type [text] into the focused field (or the first
+     * visible text field). Refuses password fields — Bro
+     * never enters passwords, PINs or codes.
      * Returns: "ok", "password", or "nofield".
      */
     fun typeText(text: String): String {
@@ -259,9 +281,25 @@ class XsAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    /** Horizontal swipe. [right] = move content right-to-left
+     *  to reveal the next page/panel. */
+    fun scrollHorizontal(right: Boolean): Boolean {
+        val metrics = resources.displayMetrics
+        val y = metrics.heightPixels * 0.55f
+        val startX = metrics.widthPixels * if (right) 0.82f else 0.18f
+        val endX = metrics.widthPixels * if (right) 0.18f else 0.82f
+        val path = Path().apply {
+            moveTo(startX, y)
+            lineTo(endX, y)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
     /** True when any visible password field is on screen.
-     *  Screen vision refuses screenshots then — dots or a
-     *  shown password must never reach Gemini. */
+     *  Dictation/edit refuse to run then. */
     fun hasPasswordField(): Boolean {
         val root = rootInActiveWindow ?: return false
         val nodes = mutableListOf<AccessibilityNodeInfo>()
@@ -269,51 +307,6 @@ class XsAccessibilityService : AccessibilityService() {
         return nodes.any { it.isPassword && it.isVisibleToUser }
     }
 
-    /**
-     * Screenshot for "explain this screen" eyes. Android 11+
-     * (API 30) accessibility takeScreenshot only — Isaac's S9
-     * on Android 10 gets null and OverlayService falls back to
-     * masked screen text. The bitmap lives in memory only,
-     * never written to a file. Callback on a background thread.
-     */
-    fun takeScreenshotBitmap(onDone: (Bitmap?) -> Unit) {
-        if (Build.VERSION.SDK_INT < 30) {
-            onDone(null)
-            return
-        }
-        try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                { runnable -> Thread(runnable).start() },
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(result: ScreenshotResult) {
-                        var bitmap: Bitmap? = null
-                        try {
-                            val buffer = result.hardwareBuffer
-                            val wrapped = Bitmap.wrapHardwareBuffer(
-                                buffer, result.colorSpace
-                            )
-                            bitmap = wrapped?.copy(
-                                Bitmap.Config.ARGB_8888, false
-                            )
-                            buffer.close()
-                        } catch (_: Exception) {
-                            bitmap = null
-                        }
-                        onDone(bitmap)
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        onDone(null)
-                    }
-                }
-            )
-        } catch (_: Exception) {
-            onDone(null)
-        }
-    }
-
-    /** Package of the app currently in front, or null. */
     fun foregroundPackage(): String? =
         try { rootInActiveWindow?.packageName?.toString() }
         catch (_: Exception) { null }
@@ -382,7 +375,7 @@ class XsAccessibilityService : AccessibilityService() {
         var instance: XsAccessibilityService? = null
             private set
 
-        /** True when Isaac has switched xs phone control on. */
+        /** True when the user has switched Bro phone control on. */
         fun isEnabled(context: Context): Boolean {
             if (instance != null) return true
             val enabled = Settings.Secure.getString(

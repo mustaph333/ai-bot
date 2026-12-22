@@ -1,16 +1,14 @@
 # ============================================================
-#  vision.py - the cat's eyes (v3.1 fast loop)
+#  vision.py - Bro screen capture (core)
 #
 #  Screenshot with Pillow ImageGrab (Pillow is already a
 #  required library), shrunk to save bandwidth, sent to
 #  Gemini vision by brain.py. Read-only: looking never
-#  clicks. A click is only a plan Isaac approves (dry-run),
+#  clicks. A click is only a plan the user approves,
 #  and clicking itself needs optional pyautogui.
 #
-#  v3.1: fast screenshots (smaller), grayscale fingerprints
-#  for screenshot-diff (Gemini is only called when the
-#  screen actually changed), and circle-crop for the
-#  draw-a-circle teach mode.
+#  Fast screenshots (smaller) + grayscale fingerprints
+#  so the agent loop can tell if the screen changed.
 # ============================================================
 
 import base64
@@ -90,22 +88,6 @@ def frame_with_fingerprint(max_width=FAST_WIDTH, quality=75):
     return (_jpeg_bytes(img, max_width, quality), img.size,
             fingerprint_image(img))
 
-
-def crop_bbox(bbox, max_width=1000, pad=24):
-    """Screenshot cropped to a circled region (real pixels).
-    Returns (jpeg_base64, crop_size) or (None, None)."""
-    img = grab_image()
-    if img is None or not bbox:
-        return None, None
-    x0, y0, x1, y1 = [int(v) for v in bbox]
-    left = max(0, min(x0, x1) - pad)
-    top = max(0, min(y0, y1) - pad)
-    right = min(img.width, max(x0, x1) + pad)
-    bottom = min(img.height, max(y0, y1) + pad)
-    if right - left < 8 or bottom - top < 8:
-        return None, None
-    crop = img.crop((left, top, right, bottom))
-    return _encode(crop, max_width), crop.size
 
 
 def to_pixels(x1000, y1000, screen_size):

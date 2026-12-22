@@ -3,20 +3,27 @@ package com.jinxxs.phonecat
 import java.util.Locale
 
 /**
- * Phone-control command parser + safety rules (Isaac approved
- * full phone control 2026-12-18). Pure parsing, no Android UI:
- * OverlayService executes through XsAccessibilityService and
- * captions every action.
+ * Phone-control command parser + safety rules. Pure
+ * parsing, no Android UI: OverlayService executes through
+ * the accessibility service and captions every action.
  *
- * Safety: send/delete/pay/buy/install/confirm-style taps always
- * need Isaac's spoken yes first; password entry is refused.
+ * Safety: send/delete/pay/buy/install/post/confirm-style
+ * taps always need the user's spoken yes first; password
+ * entry is refused.
  */
 object PhoneControl {
 
     sealed class Command {
         data class Tap(val target: String) : Command()
+        /** Select the nth visible tappable item (1-based). */
+        data class SelectIndex(val index: Int) : Command()
         data class Type(val text: String) : Command()
-        data class Scroll(val down: Boolean) : Command()
+        /** Vertical scroll: [down] = see more below.
+         *  Horizontal scroll: [horizontal] true, [down] = right. */
+        data class Scroll(
+            val down: Boolean,
+            val horizontal: Boolean = false
+        ) : Command()
         object Back : Command()
         object Home : Command()
         object Recents : Command()
@@ -31,17 +38,35 @@ object PhoneControl {
         data class CloseApp(val app: String, val force: Boolean) : Command()
     }
 
-    // Taps that must never happen without Isaac's spoken yes.
+    // Taps that must never happen without a spoken yes.
     private val DANGEROUS = listOf(
         "send", "delete", "remove", "pay", "buy", "purchase",
         "install", "uninstall", "confirm payment", "place order",
         "checkout", "transfer", "withdraw", "format", "erase",
+        "post", "publish", "share now",
         "factory reset", "allow", "grant", "subscribe"
     )
 
     fun isDangerousTap(target: String): Boolean {
         val t = target.lowercase(Locale.US).trim()
         return DANGEROUS.any { t == it || t.startsWith("$it ") || t.contains(" $it") }
+    }
+
+    /** Mask secret-looking runs before any text leaves the
+     *  phone (agent screen texts, edit prompts). */
+    fun maskSecrets(text: String): String {
+        var out = text
+        out = out.replace(
+            Regex("""\b\d[\d -]{7,}\d\b"""), "[hidden number]")
+        out = out.replace(
+            Regex("""AIza[0-9A-Za-z_-]{10,}"""), "[hidden key]")
+        out = out.replace(
+            Regex("""\b(sk|ghp|gsk)_[0-9A-Za-z]{10,}"""),
+            "[hidden key]")
+        out = out.replace(
+            Regex("""\b[0-9a-f]{32,}\b""",
+                RegexOption.IGNORE_CASE), "[hidden code]")
+        return out
     }
 
     /** Parse a normalized (lowercase, dictionary-cleaned) phrase. */
@@ -91,9 +116,7 @@ object PhoneControl {
                 }
             }
 
-        // Read screen (local only). "read this" / "what do you
-        // see" are camera eyes and "what is on my screen" is
-        // screen vision — both live in Eyes.parse, checked first.
+        // Read screen (local only, never sent anywhere).
         if (t in setOf(
                 "read screen", "read the screen", "what is on screen",
                 "whats on screen", "what's on screen",
@@ -101,18 +124,16 @@ object PhoneControl {
             ) || t.startsWith("read the screen")
         ) return Command.ReadScreen
 
-        // Close app: "close instagram", "force close tiktok",
-        // "close this app". Mishearings clothes/claus are fixed
-        // in Comprehension.normalize before this runs. Excluded:
-        // stop talking/learning/translating/interview/cooking/
-        // ringing/notifications are other features, not apps.
+        // Close app: "close instagram", "force close
+        // tiktok", "close this app". Excluded phrases are
+        // other features, not apps.
         Regex(
             """^(force )?(?:close|exit|quit|kill|stop) (?:the )?(.+?)(?: app)?$"""
         ).find(t)?.let { m ->
             val app = m.groupValues[2].trim()
             val excluded = setOf(
-                "talking", "learning", "translating", "interview",
-                "cooking", "ringing", "notifications", "it now",
+                "talking", "learning", "dictation", "dictating",
+                "ringing", "notifications", "it now",
                 "focus", "game mode", "music", "song"
             )
             if (app !in excluded && app.isNotBlank()) {
@@ -124,7 +145,13 @@ object PhoneControl {
 
         // Navigation.
         if (t in setOf("back", "go back", "press back")) return Command.Back
-        if (t in setOf("home", "go home", "press home", "home screen")) {
+        if (t in setOf(
+                "home", "go home", "press home", "home screen",
+                "navigate home", "take me home", "open home",
+                "go to home", "go to home screen",
+                "go to the home screen", "show home screen"
+            )
+        ) {
             return Command.Home
         }
         if (t in setOf(
@@ -138,9 +165,17 @@ object PhoneControl {
         if (t in setOf("scroll up", "swipe up")) {
             return Command.Scroll(down = false)
         }
-        Regex("""^scroll (down|up)(?: .*)?$""").find(t)?.let { m ->
-            return Command.Scroll(down = m.groupValues[1] == "down")
-        }
+        Regex("""^(?:scroll|swipe) (down|up|left|right)(?: .*)?$""")
+            .find(t)?.let { m ->
+                return when (m.groupValues[1]) {
+                    "down" -> Command.Scroll(down = true)
+                    "up" -> Command.Scroll(down = false)
+                    "right" -> Command.Scroll(
+                        down = true, horizontal = true)
+                    else -> Command.Scroll(
+                        down = false, horizontal = true)
+                }
+            }
 
         // Send the already-typed message (confirm before tapping).
         if (t in setOf("send it", "send this", "send the message", "send message")) {
@@ -153,8 +188,28 @@ object PhoneControl {
             if (text.isNotBlank()) return Command.Type(text)
         }
 
-        // Tap/click/press <text on screen>.
-        Regex("""^(?:tap|click|press|touch) (?:on )?(?:the )?(.+)$""")
+        // Select by position: "select the first result",
+        // "choose second option", "tap the third button".
+        Regex(
+            """^(?:select|choose|pick|tap|click|press) """ +
+                """(?:the )?(first|second|third|fourth|fifth|""" +
+                """1st|2nd|3rd|4th|5th)(?: .*)?$"""
+        ).find(t)?.let { m ->
+            val index = when (m.groupValues[1]) {
+                "first", "1st" -> 1
+                "second", "2nd" -> 2
+                "third", "3rd" -> 3
+                "fourth", "4th" -> 4
+                else -> 5
+            }
+            return Command.SelectIndex(index)
+        }
+
+        // Tap/click/press/select/choose <text on screen>.
+        Regex(
+            """^(?:tap|click|press|touch|select|choose|pick) """ +
+                """(?:on )?(?:the )?(.+)$"""
+        )
             .find(t)?.let { m ->
                 val target = m.groupValues[1].trim()
                     .removeSuffix(" button").trim()

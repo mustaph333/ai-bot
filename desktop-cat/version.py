@@ -1,3 +1,2 @@
-# version.py - the cat's version. Bro bumps this on every upgrade;
-# updater.py compares it with the online manifest.
-VERSION = "3.3.0"
+# version.py - Bro version; updater compares with manifest.
+VERSION = "3.4.0"

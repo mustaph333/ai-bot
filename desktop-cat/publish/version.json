@@ -1,0 +1,27 @@
+{
+  "version": "3.4.0",
+  "files": [
+    "main.py",
+    "actions.py",
+    "brain.py",
+    "ui.py",
+    "memory.py",
+    "router.py",
+    "vision.py",
+    "voice.py",
+    "updater.py",
+    "startup.py",
+    "wake.py",
+    "tray.py",
+    "dive.py",
+    "install_bro.py",
+    "Install Bro.bat",
+    "version.py",
+    "tests.py",
+    "config.example.py",
+    "requirements.txt",
+    "README.md",
+    "assets/bro.png.b64",
+    "assets/bro.ico.b64"
+  ]
+}

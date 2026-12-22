@@ -1,20 +1,15 @@
-# Core install. The cat also runs without edge-tts (text only),
-# but edge-tts gives it the nice free voice, so it's included.
+# Core install. Bro also runs without edge-tts (text only),
+# but edge-tts gives the free neural voice.
 requests
 Pillow
 edge-tts
 
-# OPTIONAL (only if you want these features):
-# pyautogui          -> cat can click / type / press keys (after your Yes)
-# pyttsx3            -> offline voice fallback when no internet
-# SpeechRecognition  -> talk to Nova (click-to-talk + 'Nova' wake name)
-# sounddevice        -> microphone access (prebuilt Windows wheel;
-#                       pyaudio has NO Python 3.14/3.15 wheel and
-#                       fails building without MSVC - do not use it)
-# pystray            -> system tray icon (right-click menu by clock)
-# google-genai       -> Gemini Live streaming vision (v3.2;
-#                       without it, fast frame-loop fallback)
-# psutil             -> smoother ARC Raiders detection for game mode
-#                       (without it, Windows tasklist is used)
-# Install optional ones with:
-#   pip install pyautogui pyttsx3 SpeechRecognition sounddevice psutil pystray google-genai
+# OPTIONAL extras:
+# pyautogui          -> screen agent click/type/scroll (after your Yes)
+# pyttsx3            -> offline voice fallback
+# SpeechRecognition  -> talk to Bro + "Bro" wake word
+# sounddevice        -> microphone (prebuilt Windows wheel;
+#                       do not use pyaudio on new Pythons)
+# pystray            -> system tray icon
+# Install with:
+#   pip install pyautogui pyttsx3 SpeechRecognition sounddevice pystray

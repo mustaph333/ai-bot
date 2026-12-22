@@ -1,25 +1,26 @@
 # ============================================================
-#  actions.py - the cat's hands + safety brain (v2)
+#  actions.py - Bro's hands + safety brain (core)
 #
-#  Like bro: the cat PLANS first (dry-run), shows you the
+#  Bro PLANS first (dry-run), shows you the
 #  plan, and only acts after your Yes. Dangerous things
 #  (send / delete / pay / password / typing / clicking)
 #  ALWAYS ask, even if dry-run is switched off.
 #
 #  Only actions in ALLOWED_ACTIONS can ever run. There is
 #  still NO delete, NO shell, NO paying, NO sending mail.
-#  Every action is logged to cat.log for audit.
+#  Every action is logged to bro.log for audit.
 # ============================================================
 
 import os
+import shutil
 import subprocess
 import sys
 import webbrowser
-from datetime import datetime
-from urllib.parse import quote_plus, urlparse
+from datetime import datetime, timedelta
+from urllib.parse import quote_plus, urlencode, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG_FILE = os.path.join(HERE, "cat.log")
+LOG_FILE = os.path.join(HERE, "bro.log")
 NOTES_FILE = os.path.join(HERE, "notes.md")
 
 # --- risk levels ---
@@ -29,26 +30,18 @@ DANGEROUS = "dangerous"  # type/click/keys/send/delete/pay/password
 REFUSED = "refused"      # never runs, no matter who asks
 
 ALLOWED_ACTIONS = {
-    "open_app", "open_website", "web_search", "play_youtube_search",
-    "open_folder", "system_info", "set_reminder", "list_reminders",
-    "take_note", "read_notes", "clipboard_get", "clipboard_set",
-    "describe_screen",   # screenshot -> Gemini vision (read-only)
-    "startup_install",   # autostart Nova.lnk (bat fallback)
-    "startup_remove",    # remove autostart only
-    "startup_install_all",  # Desktop+Start Menu+autostart
-    "click_at",          # click planned by vision (always confirm)
-    "move_mouse",        # agent cursor move (always confirm)
-    "scroll",            # mouse wheel (always confirm standalone)
-    "type_text",         # always confirm
-    "press_keys",        # always confirm
-    "find_file",         # file brain search (safe roots only)
-    "open_file",         # open doc/image/text (never programs)
-    "summarise_file",    # read + local summary (text files)
-    "game_coach",        # FPS advice, local
-    "driver_check",      # safe driver advice, installs nothing
-    "phone_status",      # phone link status
-    "briefing",          # morning briefing text (safe)
-    "send_to_phone",     # queue a line for phone xs (LAN queue)
+    "open_app", "close_app", "open_website", "web_search",
+    "play_youtube_search", "open_folder", "system_info",
+    "set_reminder", "list_reminders", "take_note", "read_notes",
+    "clipboard_get", "clipboard_set",
+    "describe_screen",   # screenshot -> vision (read-only)
+    "email_draft",       # open Gmail compose draft, NEVER send
+    "calendar_event",    # Google Calendar editor/draft only
+    "dictate",           # cleaned dictation -> clipboard (confirm)
+    "edit_text",         # edit inline/clipboard text (confirm)
+    "startup_install", "startup_remove", "startup_install_all",
+    "update_check", "update_apply",
+    "click_at", "move_mouse", "scroll", "type_text", "press_keys",
 }
 
 # Words that make any action dangerous, whatever its name.
@@ -68,17 +61,21 @@ REFUSED_ACTIONS = {
 _RISK = {
     "open_app": SAFE, "open_website": SAFE, "web_search": SAFE,
     "play_youtube_search": SAFE, "open_folder": SAFE,
-    "system_info": SAFE, "list_reminders": SAFE, "read_notes": SAFE,
-    "describe_screen": SAFE,
-    "find_file": SAFE, "summarise_file": SAFE,
-    "game_coach": SAFE, "driver_check": SAFE,
-    "phone_status": SAFE, "briefing": SAFE,
-    "open_file": CAUTION, "send_to_phone": CAUTION,
+    "system_info": SAFE, "list_reminders": SAFE,
+    "read_notes": SAFE, "describe_screen": SAFE,
+    "update_check": SAFE,
     "set_reminder": CAUTION, "take_note": CAUTION,
     "clipboard_set": CAUTION,
     "startup_install": CAUTION, "startup_remove": CAUTION,
     "startup_install_all": CAUTION,
-    "clipboard_get": DANGEROUS,   # clipboard may hold a password
+    # Always ask, even with dry-run off: closing can lose
+    # unsaved work; drafts open pre-filled compose/editor
+    # windows; dictation/edit touch clipboard/text; update
+    # replaces code files.
+    "close_app": DANGEROUS, "email_draft": DANGEROUS,
+    "calendar_event": DANGEROUS, "dictate": DANGEROUS,
+    "edit_text": DANGEROUS, "update_apply": DANGEROUS,
+    "clipboard_get": DANGEROUS,
     "type_text": DANGEROUS, "press_keys": DANGEROUS,
     "click_at": DANGEROUS, "move_mouse": DANGEROUS,
     "scroll": DANGEROUS,
@@ -89,7 +86,7 @@ def classify_action(action):
     """Return SAFE / CAUTION / DANGEROUS / REFUSED for an action dict.
 
     This is the wall: even if the AI brain is tricked, the
-    classification here decides what needs Isaac's Yes and
+    classification here decides what needs the user's Yes and
     what never runs at all.
     """
     if not isinstance(action, dict):
@@ -127,7 +124,7 @@ def describe_action(action):
         return "do something unclear"
     name = str(action.get("name", "?"))
     detail = (action.get("app") or action.get("url")
-              or action.get("query") or action.get("game")
+              or action.get("query") or action.get("title")
               or action.get("folder")
               or action.get("text") or action.get("note") or "")
     if name == "click_at":
@@ -143,6 +140,21 @@ def describe_action(action):
                   f"({action.get('x')}, {action.get('y')})")
     if name == "set_reminder":
         detail = f"in {action.get('minutes')} min: {action.get('text')}"
+    if name == "email_draft":
+        detail = (f"to {action.get('to') or '(no recipient)'}"
+                  f"\nSubject: {action.get('subject', '')}"
+                  f"\n{action.get('body', '')}"
+                  "\nOpens as a Gmail draft - NOT sent.")
+    if name == "calendar_event":
+        detail = (f"{action.get('title', '')} at "
+                  f"{str(action.get('start', '')).replace('T', ' ')}"
+                  + (" (opens Calendar search to move it; "
+                     "nothing changes until you save)"
+                     if action.get("mode") == "move" else
+                     " (opens a Calendar draft to review/save)"))
+    if name in ("dictate", "edit_text"):
+        detail = str(action.get("text") or
+                     "your clipboard text")[:300]
     nice = {
         "open_app": "Open app", "open_website": "Open website",
         "web_search": "Search the web for",
@@ -156,25 +168,25 @@ def describe_action(action):
         "click_at": "Click", "type_text": "Type",
         "move_mouse": "Move mouse to", "scroll": "Scroll",
         "press_keys": "Press keys",
-        "startup_install": "Start with Windows (Nova icon in"
+        "startup_install": "Start with Windows (Bro icon in"
         " your Startup folder)",
         "startup_remove": "Stop starting with Windows (remove"
-        " Nova from your Startup folder)",
-        "startup_install_all": "Install Nova icon on Desktop"
+        " Bro from your Startup folder)",
+        "startup_install_all": "Install Bro icon on Desktop"
         " + Start Menu + autostart at login",
-        "find_file": "Find file", "open_file": "Open file",
-        "summarise_file": "Summarise file",
-        "game_coach": "FPS settings for",
-        "driver_check": "Driver check (advice only)",
-        "phone_status": "Phone link status",
-        "briefing": "Morning briefing",
-        "send_to_phone": "Queue for phone",
+        "close_app": "Close app",
+        "email_draft": "Email draft",
+        "calendar_event": "Calendar",
+        "dictate": "Copy dictated text to clipboard",
+        "edit_text": "Edit text",
+        "update_check": "Check for Bro updates",
+        "update_apply": "Update Bro code files",
     }.get(name, name)
     return f"{nice}: {detail}".strip().rstrip(":")
 
 
 def build_plan(action, dry_run=True):
-    """The dry-run plan shown to Isaac before anything happens."""
+    """The dry-run plan shown before anything happens."""
     risk = classify_action(action)
     lines = ["Plan (nothing done yet):",
              f"  1. {describe_action(action)}",
@@ -223,7 +235,7 @@ def run_action(action, config, reminder_callback=None, confirmed=False,
     if reminder_callback and "set_reminder" not in callbacks:
         callbacks["set_reminder"] = reminder_callback
     if not isinstance(action, dict):
-        return ActionResult(False, "That action made no sense, Isaac.",
+        return ActionResult(False, "That action made no sense.",
                             risk=REFUSED)
     name = str(action.get("name", "")).strip().lower()
     risk = classify_action(action)
@@ -254,6 +266,94 @@ def run_action(action, config, reminder_callback=None, confirmed=False,
     return result
 
 
+def gmail_draft_url(action):
+    """Gmail compose URL pre-filled as a DRAFT. Opening it
+    sends nothing; the user reviews and decides."""
+    params = {"view": "cm", "fs": "1",
+              "to": str(action.get("to", "")),
+              "su": str(action.get("subject", "")),
+              "body": str(action.get("body", ""))}
+    return ("https://mail.google.com/mail/?"
+            + urlencode({k: v for k, v in params.items() if v}))
+
+
+def calendar_url(action):
+    """Add -> TEMPLATE draft. Move -> search for the event
+    (no account/API access, so Bro never edits silently)."""
+    title = str(action.get("title", "")).strip()
+    if action.get("mode") == "move":
+        return ("https://calendar.google.com/calendar/u/0/r/"
+                "search?q=" + quote_plus(title))
+    try:
+        start = datetime.fromisoformat(str(action.get("start")))
+    except ValueError:
+        start = datetime.now() + timedelta(hours=1)
+    try:
+        minutes = int(action.get("duration_minutes", 60))
+    except (TypeError, ValueError):
+        minutes = 60
+    end = start + timedelta(minutes=max(5, min(24 * 60, minutes)))
+    fmt = "%Y%m%dT%H%M%S"
+    params = {"action": "TEMPLATE", "text": title,
+              "dates": f"{start.strftime(fmt)}/{end.strftime(fmt)}",
+              "details": "Draft created by Bro - review "
+                         "before saving."}
+    return ("https://calendar.google.com/calendar/render?"
+            + urlencode(params))
+
+
+# Common Windows apps Bro can detect for the first-run
+# intro / runtime allowlist. Detection only checks that a
+# known path exists - it never scans the whole disk.
+COMMON_APPS = {
+    "chrome": [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+               r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"],
+    "edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"],
+    "firefox": [r"C:\Program Files\Mozilla Firefox\firefox.exe"],
+    "vscode": [r"C:\Users\%USERNAME%\AppData\Local\Programs\Microsoft VS Code\Code.exe"],
+    "spotify": [r"C:\Users\%USERNAME%\AppData\Roaming\Spotify\Spotify.exe"],
+    "discord": [r"C:\Users\%USERNAME%\AppData\Local\Discord\Update.exe"],
+    "telegram": [r"C:\Users\%USERNAME%\AppData\Roaming\Telegram Desktop\Telegram.exe"],
+    "notepad": ["notepad.exe"],
+    "calculator": ["calc.exe"],
+    "explorer": ["explorer.exe"],
+    "paint": ["mspaint.exe"],
+    "word": [r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"],
+    "excel": [r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"],
+    "powerpoint": [r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE"],
+    "outlook": [r"C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE"],
+    "teams": [r"C:\Users\%USERNAME%\AppData\Local\Microsoft\Teams\Update.exe"],
+    "zoom": [r"C:\Users\%USERNAME%\AppData\Roaming\Zoom\bin\Zoom.exe"],
+    "slack": [r"C:\Users\%USERNAME%\AppData\Local\slack\slack.exe"],
+    "obs": [r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"],
+    "vlc": [r"C:\Program Files\VideoLAN\VLC\vlc.exe"],
+}
+
+
+def detect_installed_apps(configured=None, exists=None,
+                          which=None):
+    """{app_key: path} for configured + common apps that
+    actually exist. Injectable exists/which for tests.
+    Configured entries win; nothing is written to disk."""
+    exists = exists or os.path.exists
+    which = which or shutil.which
+    found = {}
+    for key, paths in COMMON_APPS.items():
+        for path in paths:
+            expanded = _expand(path)
+            if "\\" in expanded or "/" in expanded:
+                if exists(expanded):
+                    found[key] = expanded
+                    break
+            elif which(expanded):
+                found[key] = expanded
+                break
+    for key, path in (configured or {}).items():
+        found[str(key).lower()] = path
+    return found
+
+
 def _dispatch(name, action, config, callbacks):
     if name == "open_app":
         app = str(action.get("app", "")).strip().lower()
@@ -267,6 +367,68 @@ def _dispatch(name, action, config, callbacks):
         else:
             subprocess.Popen([path])
         return ActionResult(True, f"Opening {app}.")
+
+    if name == "close_app":
+        app = str(action.get("app", "")).strip().lower()
+        path = config.APPS.get(app)
+        if not path:
+            return ActionResult(
+                False, f"I don't know '{app}', so I won't "
+                       "close anything by guessing.")
+        exe = os.path.basename(_expand(path))
+        if not exe.lower().endswith(".exe"):
+            exe += ".exe"
+        if sys.platform.startswith("win"):
+            # No /F: ask the app to close, never force-kill.
+            done = subprocess.run(
+                ["taskkill", "/IM", exe],
+                capture_output=True, text=True, timeout=15)
+            if done.returncode != 0:
+                return ActionResult(
+                    False, f"{app} does not look open "
+                           f"({exe} not running).")
+        else:
+            done = subprocess.run(
+                ["pkill", "-x", exe[:-4]],
+                capture_output=True, text=True, timeout=15)
+            if done.returncode != 0:
+                return ActionResult(False, f"{app} does not "
+                                           "look open.")
+        return ActionResult(True, f"Closing {app}.")
+
+    if name == "email_draft":
+        cb = callbacks.get("email_draft")
+        if cb:
+            return cb(action)
+        url = gmail_draft_url(action)
+        webbrowser.open(url)
+        return ActionResult(
+            True, "Draft opened in Gmail - not sent. "
+                  "Review it and send it yourself if you want.")
+
+    if name == "calendar_event":
+        url = calendar_url(action)
+        webbrowser.open(url)
+        if action.get("mode") == "move":
+            return ActionResult(
+                True, "Calendar search opened. Open the "
+                      "event, move it, and save - I changed "
+                      "nothing myself.")
+        return ActionResult(
+            True, "Calendar draft opened - review and "
+                  "save it yourself.")
+
+    if name in ("dictate", "edit_text", "update_check",
+                "update_apply"):
+        cb = callbacks.get(name)
+        if not cb:
+            return ActionResult(False, "That helper is not "
+                                       "wired up.")
+        result = cb(action)
+        if isinstance(result, ActionResult):
+            return result
+        ok, msg = result
+        return ActionResult(ok, msg)
 
     if name == "open_website":
         url = str(action.get("url", "")).strip()
@@ -380,7 +542,7 @@ def _dispatch(name, action, config, callbacks):
             return ActionResult(False, "Click where? No coordinates.")
         import pyautogui  # optional; ImportError handled by caller
         # Visible agent cursor: glide, don't teleport, so
-        # Isaac can follow (and grab the mouse to stop).
+        # the user can follow (and grab the mouse to stop).
         pyautogui.moveTo(x, y, duration=0.25)
         if name == "move_mouse":
             return ActionResult(
@@ -413,15 +575,6 @@ def _dispatch(name, action, config, callbacks):
         import pyautogui
         pyautogui.hotkey(*[str(k).lower() for k in keys])
         return ActionResult(True, f"Pressed {'+'.join(map(str, keys))}.")
-
-    if name in ("find_file", "open_file", "summarise_file",
-                "game_coach", "driver_check", "phone_status",
-                "send_to_phone", "briefing"):
-        cb = callbacks.get(name)
-        if not cb:
-            return ActionResult(False, "That helper is not wired up.")
-        ok, msg = cb(action)
-        return ActionResult(ok, msg)
 
     if name in ("startup_install", "startup_remove",
                 "startup_install_all"):

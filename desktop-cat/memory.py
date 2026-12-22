@@ -1,10 +1,10 @@
 # ============================================================
-#  memory.py - how the cat learns, like bro (v2)
+#  memory.py - Bro memory (core, generic)
 #
-#  Bro is not magic: he WRITES THINGS DOWN and reads them
+#  Bro WRITES THINGS DOWN and reads them
 #  before every reply. The cat does the same:
 #    memory.md    - human-readable notebook (edit it freely;
-#                   the cat re-reads it before EVERY reply,
+#                   Bro re-reads it before EVERY reply,
 #                   so your edits count immediately)
 #    memory.json  - facts, preferences, notes, learned
 #                   commands, reminders, recent history
@@ -38,7 +38,9 @@ class Memory:
         self.commands = {}     # phrase -> action dict
         self.reminders = []    # [{due: epoch, text: str}]
         self.history = []      # [{role, text}] recent chat
-        self.last_briefing = ""  # YYYY-MM-DD of last briefing
+        self.last_briefing = ""  # legacy field, preserved
+        # First-run profile: {name, favourite_apps, intro_done}
+        self.profile = {}
         self.load()
 
     # ---------- loading / saving ----------
@@ -56,6 +58,9 @@ class Memory:
                 self.reminders = list(data.get("reminders", []))
                 self.history = list(data.get("history", []))[-MAX_HISTORY:]
                 self.last_briefing = str(data.get("last_briefing", "") or "")
+                profile = data.get("profile", {})
+                self.profile = dict(profile) if isinstance(
+                    profile, dict) else {}
             except (json.JSONDecodeError, OSError, AttributeError):
                 pass  # broken file: keep what we have, don't crash
 
@@ -63,12 +68,13 @@ class Memory:
         data = {"facts": self.facts, "preferences": self.preferences,
                 "notes": self.notes, "commands": self.commands,
                 "reminders": self.reminders, "history": self.history,
-                "last_briefing": self.last_briefing}
+                "last_briefing": self.last_briefing,
+                "profile": self.profile}
         with open(self.json_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        lines = ["# Cat Memory", "",
-                 "Everything your cat has learned. Edit this file and",
-                 "the cat reads your edits before its next reply.", "",
+        lines = ["# Bro Memory", "",
+                 "Everything Bro has learned. Edit this file and",
+                 "Bro reads your edits before its next reply.", "",
                  "## Facts"]
         lines += [f"- {x}" for x in self.facts] or ["- (nothing yet)"]
         lines += ["", "## Preferences"]
@@ -117,6 +123,31 @@ class Memory:
             if phrase in text:
                 return action
         return None
+
+    # ---------- first-run profile ----------
+
+    def set_profile(self, **fields):
+        """Store name / favourite_apps / intro_done. Existing
+        facts, notes and history are never touched."""
+        self.load()
+        for key, value in fields.items():
+            if value is not None:
+                self.profile[key] = value
+        self.save()
+        return dict(self.profile)
+
+    @property
+    def user_name(self):
+        return str(self.profile.get("name", "") or "").strip()
+
+    @property
+    def favourite_apps(self):
+        apps = self.profile.get("favourite_apps", [])
+        return list(apps) if isinstance(apps, list) else []
+
+    @property
+    def intro_done(self):
+        return bool(self.profile.get("intro_done"))
 
     # ---------- reminders (survive restart) ----------
 
@@ -199,29 +230,34 @@ class Memory:
     # ---------- feeding the brain ----------
 
     def context_text(self):
-        """Read memory FRESH before every reply, like bro.
+        """Read memory FRESH before every reply.
 
         Re-loads memory.json and reads memory.md from disk, so
-        anything Isaac edited by hand is known immediately.
+        hand edits are known immediately.
         """
         self.load()
         parts = [f"Today is {date.today().isoformat()}."]
+        if self.user_name:
+            parts.append(f"User's name: {self.user_name}.")
+        if self.favourite_apps:
+            parts.append("Favourite apps: "
+                         + ", ".join(self.favourite_apps))
         if self.facts:
-            parts.append("Facts you remember about your human:")
+            parts.append("Facts you remember about the user:")
             parts += [f"- {x}" for x in self.facts]
         if self.preferences:
-            parts.append("His preferences (follow these):")
+            parts.append("Their preferences (follow these):")
             parts += [f"- {x}" for x in self.preferences]
         if self.notes:
-            parts.append("His recent notes:")
+            parts.append("Their recent notes:")
             parts += [f"- {x}" for x in self.notes[-10:]]
         if self.commands:
-            parts.append("Commands he taught you (phrase -> action):")
+            parts.append("Commands they taught you (phrase -> action):")
             parts += [f'- "{p}" -> {a}' for p, a in self.commands.items()]
         upcoming = self.upcoming_reminders()
         if upcoming:
             parts.append("Waiting reminders: " + "; ".join(upcoming))
-        # The human notebook itself: Isaac may have edited it.
+        # The notebook itself may have been hand-edited.
         try:
             with open(self.md_path, encoding="utf-8") as f:
                 md = f.read().strip()
@@ -236,12 +272,3 @@ class Memory:
         return "\n".join(parts)
 
 
-    # ---------- morning briefing (once per day) ----------
-
-    def briefing_done(self, today_iso):
-        self.load()
-        return self.last_briefing == today_iso
-
-    def mark_briefing(self, today_iso):
-        self.last_briefing = today_iso
-        self.save()

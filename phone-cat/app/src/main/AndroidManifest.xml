@@ -9,52 +9,26 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- Bixby-like Nova wake: microphone foreground service so
-         the offline wake ear can hear "Nova" screen-off, plus a
+    <!-- Wake word "Bro": microphone foreground service so the
+         offline wake ear can hear "Bro" screen-off, plus a
          partial wake lock only while that ear runs in the dark. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Timers/reminders on time. Android 12+: Isaac allows it in
-         settings ("Alarms and reminders"); without it reminders
-         still fire, possibly minutes late in deep sleep. -->
+    <!-- Timers/reminders on time. Android 12+: the user allows
+         it in settings ("Alarms and reminders"); without it
+         reminders still fire, possibly minutes late. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <!-- Jarvis location reminders: coarse area only, home
-         transition check on the phone, never uploaded. Isaac
-         grants it in settings; without it xs says so honestly. -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Jarvis call helper: answer/reject a ringing call by
-         voice. Isaac grants it in settings; caller names come
-         from the call notification he already enabled. -->
-    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
-    <!-- Jarvis wave 2: screen-time report + anti-scroll nudge.
-         Special access Isaac grants in Android settings
-         ("Usage access"); without it xs says so honestly. -->
-    <uses-permission
-        android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions"
-        xmlns:tools="http://schemas.android.com/tools" />
-    <!-- Jarvis wave 2: brightness by voice. Special access
-         Isaac grants in settings ("Modify system settings"). -->
-    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
-    <!-- Jarvis wave 2: flashlight by voice. -->
-    <uses-permission android:name="android.permission.FLASHLIGHT" />
-    <!-- Find-my-phone ring vibrates too. -->
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Eyes use the SYSTEM camera app (Isaac taps the shutter),
-         so eyes need no CAMERA permission. Sentry mode uses
-         the front camera directly (screen off/locked), so it
-         does: Isaac grants it in settings, and without it
-         sentry still alarms/notifies, just no photo. -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Companion health: step counter. Isaac grants it in
-         settings; without it steps stay 0 and xs says so. -->
-    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <uses-feature android:name="android.hardware.camera"
-        android:required="false" />
+    <!-- In-app Update button: hand a downloaded Bro APK to
+         Android's installer. Never silent — Android asks the
+         user to confirm, and may first ask to allow Bro to
+         install unknown apps. Same package id, so the key,
+         name, memory and settings are preserved. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Package visibility (Android 11+): let xs see launcher apps so
-         "open <app>" can find them by name, plus dialer/browser/search. -->
+    <!-- Package visibility (Android 11+): let Bro see launcher
+         apps so "open <app>" can find them by name, plus
+         dialer, search, browser, email, calendar and clock. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -67,15 +41,35 @@
             <action android:name="android.intent.action.WEB_SEARCH" />
         </intent>
         <intent>
-            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
         </intent>
-        <!-- System camera capture for eyes ("what is this"). -->
         <intent>
-            <action android:name="android.media.action.IMAGE_CAPTURE" />
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/event" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="https" />
+            <data android:scheme="content"
+                android:host="com.android.calendar" />
+        </intent>
+        <!-- Camera app, for "camera" / "open camera". -->
+        <intent>
+            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+        </intent>
+        <!-- Default messages app, for "messages". -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="sms" />
+        </intent>
+        <!-- Default browser app, for "browser". -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_BROWSER" />
         </intent>
         <!-- System clock app, for "set an alarm for 7 am". -->
         <intent>
@@ -83,14 +77,14 @@
         </intent>
     </queries>
 
-    <!-- Cleartext is only for the PC link: desktop xs listens
-         on Isaac's own home network (http://192.168.x.x). All
-         internet feeds and Gemini stay https. -->
+    <!-- Package id is kept from earlier versions so an update
+         preserves the user's key, name, memory and settings.
+         The app itself is Bro: generic, core-only. -->
     <application
         android:allowBackup="false"
-        android:usesCleartextTraffic="true"
-        android:icon="@drawable/pose_idle"
-        android:label="xs phone cat"
+        android:usesCleartextTraffic="false"
+        android:icon="@drawable/bro_orb"
+        android:label="Bro"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
@@ -108,13 +102,14 @@
             android:foregroundServiceType="microphone|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating desktop-pet overlay with offline wake-word listening the user starts and stops manually" />
+                android:value="Bro voice-assistant overlay orb/bar with an explicit user-started session, pause and stop controls, and mic/screen privacy indicators" />
         </service>
 
-        <!-- Phone control (Isaac approved): tap/type/scroll/read
-             screen on his voice command. He turns it on once in
-             Android Accessibility settings; xs asks before
-             send/delete/pay/install and never touches passwords. -->
+        <!-- Bro phone control: tap/type/scroll/read screen on
+             the user's voice command. Turned on once in
+             Android Accessibility settings; Bro asks before
+             send/delete/pay/post/install and never touches
+             password fields. -->
         <service
             android:name=".XsAccessibilityService"
             android:exported="true"
@@ -128,37 +123,12 @@
                 android:resource="@xml/xs_accessibility_service" />
         </service>
 
-        <!-- Notification awareness: Isaac turns on notification
-             access once; xs announces new WhatsApp/Instagram
-             (toggle: Messenger/Telegram) messages and asks
-             reply/open/ignore. Text stays on the phone, codes
-             are masked, replies need his spoken yes. -->
-        <service
-            android:name=".XsNotificationListener"
-            android:exported="true"
-            android:label="@string/xs_notification_label"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
-        <!-- Eyes camera capture: translucent, opens the system
-             camera, sends the photo once to Gemini vision,
-             deletes the temp file, answers through the cat. -->
-        <activity
-            android:name=".CaptureActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Lets the system camera write the eyes photo into
-             app-private cache only (cacheDir/eyes/photo-*.jpg). -->
+        <!-- Serves only the downloaded update APK from
+             cache/updates to the system installer. -->
         <provider
-            android:name=".EyesFileProvider"
-            android:authorities="com.jinxxs.phonecat.eyes"
-            android:exported="true"
+            android:name=".BroFileProvider"
+            android:authorities="com.jinxxs.phonecat.fileprovider"
+            android:exported="false"
             android:grantUriPermissions="true" />
 
         <!-- Timers/reminders fire here: notification + voice. -->

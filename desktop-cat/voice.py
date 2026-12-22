@@ -1,11 +1,11 @@
 # ============================================================
 #  voice.py - ears + mouth, both OPTIONAL (v2)
 #
-#  Talk to the cat:  pip install SpeechRecognition sounddevice
+#  Talk to Bro:  pip install SpeechRecognition sounddevice
 #  (sounddevice, NOT pyaudio: pyaudio has no Python 3.14/3.15
 #  wheel and fails building without MSVC. sounddevice ships
 #  a prebuilt Windows wheel and needs no numpy - raw bytes.)
-#  Cat talks back:   pip install edge-tts   (nice free neural
+#  Bro talks back:   pip install edge-tts   (nice free neural
 #                    voice, no key, needs internet) - PRIMARY
 #                    pip install pyttsx3    (offline fallback)
 #  Nothing installed? Everything degrades gracefully:
@@ -23,7 +23,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Free Microsoft neural voice (edge-tts, no API key).
-# Isaac's choice: English deep male only, no language switching.
+# Default: English deep male; config VOICE_NAME overrides.
 VOICE_ENGLISH = "en-US-ChristopherNeural"   # deep male
 
 
@@ -121,7 +121,7 @@ def _collect_phrase(get_block, timeout=6, phrase_limit=12,
         frames.append(block)
         # Partial transcripts (v3.1): hand a snapshot of the
         # audio so far to the caller every ~1.1s so a safe
-        # first step can start while Isaac still talks.
+        # first step can start while the user still talks.
         if on_snapshot and now() - last_snapshot >= snapshot_interval:
             last_snapshot = now()
             try:
@@ -297,39 +297,45 @@ def _play_mp3(path):
         try:
             import ctypes
             mci = ctypes.windll.winmm.mciSendStringW
-            mci(f'open "{path}" type mpegvideo alias catvoice', None, 0, None)
-            mci("play catvoice wait", None, 0, None)
-            mci("close catvoice", None, 0, None)
+            mci(f'open "{path}" type mpegvideo alias brovoice', None, 0, None)
+            mci("play brovoice wait", None, 0, None)
+            mci("close brovoice", None, 0, None)
             return
         except Exception:
             pass
         os.startfile(path)  # fallback: default player
 
 
+_SPEAK_LOCK = threading.Lock()
+
+
 def speak(text, enabled=True, voice_name=None):
-    """Speak in a thread. edge-tts first, pyttsx3 offline fallback."""
+    """Speak in a thread, serialized: instant "On it" and
+    the later confirmation queue instead of overlapping.
+    edge-tts first, pyttsx3 offline fallback."""
     if not enabled or not text:
         return
 
     def _talk():
-        # 1) edge-tts: nice free neural voice, needs internet.
-        try:
-            import asyncio
-            import edge_tts
-            audio = os.path.join(HERE, "_voice.mp3")
-            asyncio.run(edge_tts.Communicate(
-                text, pick_voice(text, voice_name)).save(audio))
-            _play_mp3(audio)
-            return
-        except Exception:
-            pass
-        # 2) pyttsx3: offline fallback, robot-ish but always works.
-        try:
-            import pyttsx3
-            engine = pyttsx3.init()
-            engine.say(text)
-            engine.runAndWait()
-        except Exception:
-            pass  # no voice: bubble already said it
+        with _SPEAK_LOCK:
+            # 1) edge-tts: nice free neural voice, needs internet.
+            try:
+                import asyncio
+                import edge_tts
+                audio = os.path.join(HERE, "_bro_voice.mp3")
+                asyncio.run(edge_tts.Communicate(
+                    text, pick_voice(text, voice_name)).save(audio))
+                _play_mp3(audio)
+                return
+            except Exception:
+                pass
+            # 2) pyttsx3: offline fallback, robot-ish but always works.
+            try:
+                import pyttsx3
+                engine = pyttsx3.init()
+                engine.say(text)
+                engine.runAndWait()
+            except Exception:
+                pass  # no voice: overlay already said it
 
     threading.Thread(target=_talk, daemon=True).start()

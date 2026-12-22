@@ -20,12 +20,12 @@ import java.util.Locale
  *
  * Each item is persisted (survives service restarts) and scheduled
  * with AlarmManager. When it fires, [ReminderReceiver] posts a
- * high-importance notification AND asks the floating cat to say it
+ * high-importance notification AND asks Bro to say it
  * out loud (best effort: if Android blocks starting the service
  * from the background, the notification still lands).
  *
- * Exact alarms: on Android 12+ exact timing needs Isaac to allow
- * "Alarms and reminders" for xs in settings (button in settings).
+ * Exact alarms: on Android 12+ exact timing needs the user
+ * to allow "Alarms and reminders" for Bro in settings.
  * Without it we schedule inexact-but-while-idle, which can land a
  * few minutes late in deep sleep — said honestly in the README.
  */
@@ -128,7 +128,7 @@ object Reminders {
             try {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.at, pi)
             } catch (_: Exception) {
-                // Notification is lost; item stays listed so Isaac can see it.
+                // Notification is lost; item stays listed for the user.
             }
         }
     }
@@ -142,7 +142,7 @@ object Reminders {
 
     fun describe(ctx: Context): String {
         val items = all(ctx).filter { it.at > System.currentTimeMillis() }
-        if (items.isEmpty()) return "No timers or reminders set, Isaac."
+        if (items.isEmpty()) return "No timers or reminders set."
         val fmt = SimpleDateFormat("h:mm a", Locale.US)
         val lines = items.take(5).joinToString(". ") { item ->
             val what = if (item.kind == "timer") "Timer" else "Reminder: ${item.text}"
@@ -151,7 +151,7 @@ object Reminders {
         return "You have ${items.size}. $lines."
     }
 
-    /** Today's remaining reminders, for the morning greeting. */
+    /** Today's remaining reminders. */
     fun todayTexts(ctx: Context): List<String> {
         val now = System.currentTimeMillis()
         val endOfDay = now + 18 * 60 * 60 * 1000L
@@ -161,17 +161,22 @@ object Reminders {
     }
 }
 
-/** Fires timers/reminders: notification + voice via the cat. */
+/** Fires timers/reminders: notification + Bro voice. */
 class ReminderReceiver : BroadcastReceiver() {
+    private fun nameSuffix(context: Context): String {
+        val name = Prefs.userName(context)
+        return if (name.isBlank()) "" else ", $name"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getIntExtra("reminder_id", -1)
         val item = Reminders.all(context).firstOrNull { it.id == id } ?: return
         Reminders.remove(context, id)
 
         val spoken = if (item.kind == "timer") {
-            "Timer done, Isaac."
+            "Timer done" + nameSuffix(context) + "."
         } else {
-            "Reminder, Isaac: ${item.text}."
+            "Reminder" + nameSuffix(context) + ": ${item.text}."
         }
 
         // Notification (always lands, even if voice is blocked).
@@ -179,7 +184,7 @@ class ReminderReceiver : BroadcastReceiver() {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
                 NotificationChannel(
-                    "xs_reminders", "xs timers and reminders",
+                    "bro_reminders", "Bro timers and reminders",
                     NotificationManager.IMPORTANCE_HIGH
                 )
             )
@@ -187,12 +192,12 @@ class ReminderReceiver : BroadcastReceiver() {
                 context, id, Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE
             )
-            val notification = Notification.Builder(context, "xs_reminders")
+            val notification = Notification.Builder(context, "bro_reminders")
                 .setContentTitle(
-                    if (item.kind == "timer") "xs timer done" else "xs reminder"
+                    if (item.kind == "timer") "Bro timer done" else "Bro reminder"
                 )
                 .setContentText(spoken)
-                .setSmallIcon(R.drawable.pose_happy)
+                .setSmallIcon(R.drawable.bro_orb)
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
@@ -201,7 +206,7 @@ class ReminderReceiver : BroadcastReceiver() {
             // Notification blocked: voice attempt below still runs.
         }
 
-        // Voice: ask the floating cat to say it. If the service is
+        // Voice: ask Bro to say it. If the service is
         // already running this just delivers onStartCommand; if not,
         // Android may refuse a background foreground-service start —
         // caught, notification above is the guarantee.

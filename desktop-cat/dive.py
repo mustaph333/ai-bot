@@ -1,30 +1,19 @@
 # ============================================================
-#  dive.py - Skydive-like fast agent mode (v3.1)
+#  dive.py - Bro screen agent (core, trimmed)
 #
-#  Isaac asked for the fast computer-agent feel: live screen
-#  watch, start while he is still speaking, draw a circle to
-#  teach, corrections mid-task, mouse-takeover stop, Esc
-#  stop, multi-step click/type/scroll/app tasks, email draft
-#  dictation, find-a-video-frame, shortcuts/routines.
-#
-#  Free version: Gemini (his own free key) + Pillow
-#  screenshots + optional pyautogui hands. Safety walls stay:
-#  overall plan + Yes before a task, EXTRA Yes before any
-#  Send/Delete-style click, pay/password/shell refused,
-#  typing secrets refused, Esc / mouse takeover stops at
-#  once. Pure logic lives here so tests need no GUI/mic.
+#  Multi-step tasks + screenshot agent loop, Skydive-style:
+#  plan + Yes first, EXTRA Yes before Send/Delete-style
+#  clicks, pay/password/shell/secrets refused, Esc or
+#  mouse takeover stops at once. No routines, no screen
+#  watching, no find-frame/circle-teach extras.
+#  Pure logic here so tests need no GUI/mic.
 # ============================================================
 
-import json
-import os
 import re
-import threading
 import time
 
 import actions
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROUTINES_FILE = os.path.join(HERE, "routines.json")
+import router
 
 STOP_PHRASES = {
     "stop", "stop it", "stop task", "cancel", "cancel task",
@@ -202,11 +191,11 @@ def step_to_action(step, apps=(), folders=()):
                 "seconds": max(0.2, min(30.0, float(m.group(1))))}
     if low in ("what time is it", "time"):
         return {"name": "system_info"}
-    if low in ("briefing", "morning briefing"):
-        return {"name": "briefing"}
-    m = re.match(r"(?:fps settings|best settings) for (.+)", low)
-    if m:
-        return {"name": "game_coach", "game": m.group(1).strip()}
+    # Natural core steps (close app, YouTube, email draft,
+    # calendar) reuse the router so phrasing stays in sync.
+    local = router.parse_local(raw, apps=apps, folders=folders)
+    if local and local.get("action"):
+        return local["action"]
     return None
 
 
@@ -273,7 +262,7 @@ def partial_safe_step(text, apps=(), folders=()):
     Returns (step_text, action) or None."""
     low = _low(text)
     # Strip a wake prefix if present.
-    low = re.sub(r"^(?:hey |ok |okay |yes )?(?:nova|siri|xs|x)[,:\s]+",
+    low = re.sub(r"^(?:hey |ok |okay |yes )?(?:bro|siri|xs|x)[,:\s]+",
                  "", low)
     m = re.match(r"open ([a-z0-9 ._-]+?)(?: and\b.*)?$", low)
     if not m:
@@ -303,23 +292,6 @@ def diff_ratio(prev, cur):
         total += abs(a - b)
     return total / (len(prev) * 255.0)
 
-
-def changed_cells(prev, cur, cols=32, rows=18, threshold=28):
-    """Grid cells that changed -> (count, bbox in 0-1000)."""
-    if not prev or not cur or len(prev) != len(cur):
-        return cols * rows, (0, 0, 1000, 1000)
-    changed = []
-    for i, (a, b) in enumerate(zip(prev, cur)):
-        if abs(a - b) >= threshold:
-            changed.append((i % cols, i // cols))
-    if not changed:
-        return 0, None
-    xs = [c[0] for c in changed]
-    ys = [c[1] for c in changed]
-    bbox = (int(min(xs) / cols * 1000), int(min(ys) / rows * 1000),
-            int((max(xs) + 1) / cols * 1000),
-            int((max(ys) + 1) / rows * 1000))
-    return len(changed), bbox
 
 
 # ------------------------------------------------------------
@@ -381,28 +353,11 @@ class TakeoverDetector:
 # ------------------------------------------------------------
 
 def parse_email_draft(text):
-    """'draft email to Ahmed saying ...' ->
-    {to, subject, body} or None."""
-    raw = _clean(text)
-    m = re.match(
-        r"(?:draft|write|dictate)(?: an?)? email"
-        r"(?: to ([^,;:]+?))?"
-        r"(?: about ([^,;:]+?))?"
-        r"(?: saying| that says|:)\s*(.+)$", raw, re.I)
-    if not m:
-        m = re.match(
-            r"email draft(?: to ([^,;:]+?))?[:\s]+(.+)$",
-            raw, re.I)
-        if m:
-            return {"to": (m.group(1) or "").strip(),
-                    "subject": "", "body": m.group(2).strip()}
-        return None
-    return {"to": (m.group(1) or "").strip(),
-            "subject": (m.group(2) or "").strip(),
-            "body": m.group(3).strip()}
+    """Natural email ask -> {to, subject, body} or None."""
+    return router.parse_email(text)
 
 
-def local_email_draft(draft, user_name="Isaac"):
+def local_email_draft(draft, user_name=""):
     """Plain local draft when no brain key / brain fails."""
     to = draft.get("to") or "there"
     subject = draft.get("subject") or "Hello"
@@ -411,82 +366,9 @@ def local_email_draft(draft, user_name="Isaac"):
         body = body[0].upper() + body[1:]
     if body and body[-1] not in ".!?":
         body += "."
+    sign = f"Best regards,\n{user_name}" if user_name else "Best regards"
     return (f"Subject: {subject}\n\nHello {to},\n\n{body}\n\n"
-            f"Best regards,\n{user_name}")
-
-
-# ------------------------------------------------------------
-# Routines / shortcuts store
-# ------------------------------------------------------------
-
-BUILTIN_ROUTINES = {
-    "morning": "briefing then open chrome",
-    "study": "open vscode then search django tutorial",
-    "video": "open chrome then search youtube studio",
-    "game": "fps settings for arc raiders",
-}
-
-
-class RoutineStore:
-    """Named step lists in routines.json (local only).
-    Secret-looking routines are refused, never stored."""
-
-    def __init__(self, path=None):
-        self.path = path or ROUTINES_FILE
-        self.routines = dict(BUILTIN_ROUTINES)
-        self._load()
-
-    def _load(self):
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                for name, steps in data.items():
-                    if isinstance(steps, str) and steps.strip():
-                        self.routines[str(name).lower()] = steps
-        except Exception:
-            pass
-
-    def _save(self):
-        custom = {k: v for k, v in self.routines.items()
-                  if BUILTIN_ROUTINES.get(k) != v}
-        try:
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump(custom, f, ensure_ascii=False, indent=1)
-            return True
-        except OSError:
-            return False
-
-    def create(self, name, steps_text):
-        name = _low(name)
-        steps_text = _clean(steps_text)
-        if not name or not steps_text:
-            return False, "Name it and give me the steps."
-        if looks_secret(steps_text):
-            return False, "No secrets in routines. Refused."
-        if len(split_steps(steps_text)) > 12:
-            return False, "Max 12 steps in a routine."
-        self.routines[name] = steps_text
-        self._save()
-        return True, f"Routine '{name}' saved: {steps_text}"
-
-    def get(self, name):
-        return self.routines.get(_low(name))
-
-    def delete(self, name):
-        name = _low(name)
-        if name in BUILTIN_ROUTINES and \
-                self.routines.get(name) == BUILTIN_ROUTINES[name]:
-            return False, "That one is built in, it stays."
-        if name not in self.routines:
-            return False, f"No routine called '{name}'."
-        del self.routines[name]
-        self._save()
-        return True, f"Routine '{name}' deleted."
-
-    def listing(self):
-        names = ", ".join(sorted(self.routines))
-        return f"Routines: {names}. Say 'run routine morning'."
+            f"{sign}")
 
 
 # ------------------------------------------------------------
@@ -494,8 +376,10 @@ class RoutineStore:
 # ------------------------------------------------------------
 
 def parse_command(text, apps=(), folders=()):
-    """Skydive-style commands -> dict or None (brain/local)."""
+    """Agent commands -> dict or None (brain/local)."""
     raw = _clean(text)
+    raw = re.sub(r"^(?:hey |ok |okay |yes )?(?:bro|nova)[,: ]+",
+                 "", raw, flags=re.I)
     low = _low(raw)
     if not low:
         return None
@@ -507,22 +391,11 @@ def parse_command(text, apps=(), folders=()):
             "instead"):
         return {"kind": "correction", "task": correction}
 
-    if low in ("watch my screen", "watch screen",
-               "live watch", "start watching",
-               "watch the screen", "screen watch on"):
-        return {"kind": "watch_on"}
-    if low in ("stop watching", "watch off", "screen watch off",
-               "stop watch"):
-        return {"kind": "watch_off"}
     if low in ("fast mode", "fast mode on", "go fast",
                "speed mode"):
         return {"kind": "fast_on"}
     if low in ("fast mode off", "normal speed", "slow mode"):
         return {"kind": "fast_off"}
-    if low in ("draw circle", "circle this", "teach circle",
-               "let me circle", "i will circle it",
-               "draw a circle"):
-        return {"kind": "teach_circle"}
     if low in ("type mode", "switch to typing",
                "typing mode", "i will type"):
         return {"kind": "input_mode", "mode": "type"}
@@ -534,27 +407,7 @@ def parse_command(text, apps=(), folders=()):
     if draft:
         return {"kind": "email_draft", "draft": draft}
 
-    m = re.match(
-        r"(?:find|watch for)(?: the)? (?:video )?frame"
-        r"(?: where| when| with)?\s+(.+)", raw, re.I)
-    if m or low.startswith("find the moment"):
-        what = m.group(1).strip() if m else raw
-        pause = bool(re.search(r"\bpause\b", low))
-        what = re.sub(r"\band pause\b|\bpause\b", "", what,
-                      flags=re.I).strip(" .,")
-        return {"kind": "find_frame", "what": what,
-                "pause": pause}
 
-    m = re.match(
-        r"(?:create|save|make) routine (?:called )?(.+?)"
-        r"(?: do| to|:)\s*(.+)$", raw, re.I)
-    if m:
-        return {"kind": "routine_create",
-                "name": m.group(1).strip(),
-                "steps": m.group(2).strip()}
-    m = re.match(r"run routine (.+)$", low)
-    if m:
-        return {"kind": "routine_run", "name": m.group(1).strip()}
     m = re.match(r"delete routine (.+)$", low)
     if m:
         return {"kind": "routine_delete",
@@ -565,10 +418,6 @@ def parse_command(text, apps=(), folders=()):
     if m:
         return {"kind": "routine_run", "name": m.group(1).strip()}
 
-    if low in ("help me in this game", "game help",
-               "what do i do in this game",
-               "help me play", "how do i play this"):
-        return {"kind": "game_help"}
 
     m = re.match(
         r"(?:agent|do this|do it on screen|on screen)[:\s]+(.+)$",

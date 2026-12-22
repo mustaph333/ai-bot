@@ -1,21 +1,12 @@
 # ============================================================
-#  updater.py - bro upgrades the cat from his side (v2.1)
+#  updater.py - Bro updates (core, manual by default)
 #
-#  On startup (background thread, never blocks the cat):
-#    1. Fetch version.json manifest from Isaac's GitHub repo.
-#    2. If online version > local VERSION, download the listed
-#       CODE files only. Sprites travel as base64 TEXT
-#       (assets/pose-<name>.png.b64) because the GitHub
-#       push path only accepts UTF-8 files.
-#    3. Verify every download: non-empty, .py files must
-#       compile, sprite .b64 must base64-decode to bytes
-#       carrying a PNG signature, then land locally as
-#       assets/pose-<name>.png. Any failure = abort,
-#       nothing touched.
-#    4. Back up each replaced file to <name>.bak, then swap.
-#  NEVER touched: config.py (his key), memory.json,
-#  memory.md, notes.md - his data is not code.
-#  Offline / any error: silent, cat runs as before.
+#  check_for_update() only reads the publisher manifest.
+#  check_and_update() downloads listed CODE files only,
+#  verifies each (Python compiles, icon .b64 decodes to a
+#  real PNG/ICO), backs up, then swaps; any failure aborts
+#  with nothing touched. NEVER touched: config.py (key),
+#  memory.json/md, notes.md - user data is not code.
 # ============================================================
 
 import base64
@@ -34,30 +25,23 @@ MANIFEST_URL = BASE_URL + "version.json"
 
 # The only files an update may ever replace.
 CODE_FILES = {
-    "main.py", "actions.py", "brain.py", "cat_ui.py",
+    "main.py", "actions.py", "brain.py", "ui.py",
     "memory.py", "router.py", "vision.py", "voice.py",
-    "skills.py", "updater.py", "watch.py", "startup.py",
-    "wake.py", "gamemode.py", "briefing.py",
-    "filebrain.py", "gamecoach.py", "phonelink.py", "tray.py",
-    "dive.py", "streamvision.py", "install_nova.py",
-    "Install Nova.bat",
-    "version.py", "tests.py",
-    "config.example.py", "requirements.txt", "README.md",
+    "updater.py", "startup.py", "wake.py", "tray.py",
+    "dive.py", "install_bro.py", "Install Bro.bat",
+    "version.py", "tests.py", "config.example.py",
+    "requirements.txt", "README.md",
 }
-# Bro's playbooks: skills/<name>.md only, strict name shape.
-SKILL_FILE_RE = re.compile(r"^skills/[a-z0-9][a-z0-9-]*\.md$")
-# Character sprites + Nova icon: assets/pose-<name>.png.b64,
-# assets/nova.png.b64, assets/nova.ico.b64 only (base64
-# text on the wire, decoded to the real file on disk).
+# Generic Bro icon only: assets/bro.png.b64 /
+# assets/bro.ico.b64 (base64 text, decoded on disk).
 ASSET_FILE_RE = re.compile(
-    r"^assets/(pose-[a-z0-9][a-z0-9-]*\.png"
-    r"|nova\.(?:png|ico))\.b64$")
+    r"^assets/bro\.(?:png|ico)\.b64$")
 ICO_SIGNATURE = b"\x00\x00\x01\x00"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Belt and braces: these are refused even if a manifest lists them.
-PROTECTED = {"config.py", "memory.json", "memory.md", "notes.md",
-             "phone_queue.jsonl", "cat.log", "routines.json",
-             ".nova_installed"}
+PROTECTED = {"config.py", "memory.json", "memory.md",
+             "notes.md", "bro.log", "nova.log", "cat.log",
+             ".bro_installed", ".nova_installed"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -73,7 +57,7 @@ def parse_version(text):
 
 def _fetch_bytes(url, timeout=8):
     req = urllib.request.Request(
-        url, headers={"User-Agent": "desktop-cat-updater"})
+        url, headers={"User-Agent": "bro-updater"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
@@ -83,19 +67,33 @@ def _is_safe_name(name):
         return False
     if name in CODE_FILES:
         return os.path.basename(name) == name
-    # skills/<name>.md and assets/pose-<name>.png.b64 - no
-    # slashes or traversal beyond the one fixed folder,
-    # enforced by the regex shape.
-    return bool(SKILL_FILE_RE.match(name)
-                or ASSET_FILE_RE.match(name))
+    # Icon .b64 only; regex shape blocks traversal.
+    return bool(ASSET_FILE_RE.match(name))
 
 
 def _local_name(name):
-    """Manifest name -> path written on disk. Sprite .b64
+    """Manifest name -> path written on disk. Icon .b64
     text lands as the real .png; everything else is itself."""
     if ASSET_FILE_RE.match(name):
         return name[:-len(".b64")]
     return name
+
+
+def check_for_update(fetch=None, local_version=None):
+    """Version check only - downloads nothing."""
+    fetch = fetch or _fetch_bytes
+    local_version = local_version or VERSION
+    try:
+        manifest = json.loads(fetch(MANIFEST_URL).decode("utf-8"))
+        remote = str(manifest.get("version", ""))
+        status = ("update_available"
+                  if parse_version(remote) > parse_version(local_version)
+                  else "up_to_date")
+        return {"status": status, "version": local_version,
+                "remote_version": remote or local_version}
+    except Exception as exc:
+        return {"status": "offline", "version": local_version,
+                "remote_version": "", "error": str(exc)}
 
 
 def check_and_update(base_dir=None, fetch=None, local_version=None):
@@ -113,7 +111,7 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
         files = manifest.get("files") or []
         names = [n for n in files if _is_safe_name(n)]
         if parse_version(remote_version) <= parse_version(local_version):
-            # Repair pass: same version but a sprite .png is
+            # Repair pass: same version but the icon is
             # missing locally (e.g. an older updater skipped
             # the .b64 entries) - fetch just those assets.
             names = [n for n in names
@@ -138,9 +136,9 @@ def check_and_update(base_dir=None, fetch=None, local_version=None):
             elif name.endswith(".md"):
                 data.decode("utf-8")  # playbooks must be text
             elif ASSET_FILE_RE.match(name):
-                # Sprite arrives as base64 text: strict-decode,
-                # then verify the PNG signature before it can
-                # land as assets/pose-<name>.png.
+                # Icon arrives as base64 text: strict-decode,
+                # then verify the PNG/ICO signature before it can
+                # land as the icon file.
                 try:
                     data = base64.b64decode(
                         b"".join(data.split()), validate=True)
