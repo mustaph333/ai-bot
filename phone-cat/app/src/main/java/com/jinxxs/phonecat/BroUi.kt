@@ -33,6 +33,7 @@ class BroHomeBackgroundView(context: Context) : View(context) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -97,6 +98,7 @@ class BroHomeBackgroundView(context: Context) : View(context) {
 class BroLogoView(context: Context) : View(context) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         typeface = Typeface.create(
@@ -198,6 +200,24 @@ class BroListeningBarView(context: Context) : View(context) {
         }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // Smooth animation state: displayed level interpolates
+    // toward the mic/speech target every vsync frame, so
+    // motion is fluid at 30-60fps instead of jumping on
+    // each recognizer level update.
+    private var displayedLevel = 0f
+    private var lastFrameAt = 0L
+    private fun smoothLevel(target: Float, now: Long): Float {
+        val dt = if (lastFrameAt == 0L) 16L
+            else (now - lastFrameAt).coerceIn(1L, 100L)
+        lastFrameAt = now
+        val alpha = dt / (dt + 90f) // ~90ms time constant
+        displayedLevel += (target - displayedLevel) * alpha
+        if (kotlin.math.abs(target - displayedLevel) < 0.001f) {
+            displayedLevel = target
+        }
+        return displayedLevel
+    }
     private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(205, 222, 245)
         typeface = Typeface.SANS_SERIF
@@ -212,6 +232,9 @@ class BroListeningBarView(context: Context) : View(context) {
     }
 
     init {
+        // Transparent circular window: no square background,
+        // no halo plate — only the round orb is drawn.
+        setBackgroundColor(Color.TRANSPARENT)
         contentDescription = "Bro, Idle. Mic off · Screen off"
     }
 
@@ -277,12 +300,14 @@ class BroListeningBarView(context: Context) : View(context) {
         // no constant redraw loop.
         val active = status == BroStatus.LISTENING ||
             status == BroStatus.SPEAKING
-        val level = when (status) {
+        val now = SystemClock.uptimeMillis()
+        val targetLevel = when (status) {
             BroStatus.LISTENING -> micLevel
             BroStatus.SPEAKING -> speechLevel
             else -> 0f
         }
-        val now = SystemClock.uptimeMillis()
+        val level = if (active) smoothLevel(targetLevel, now)
+            else { displayedLevel = 0f; lastFrameAt = 0L; 0f }
 
         // Glowing orb, left.
         val orbCx = if (compact) 40f * d else 58f * d
@@ -392,7 +417,10 @@ class BroListeningBarView(context: Context) : View(context) {
                 3f * d, 3f * d, paint)
         }
 
-        if (active) postInvalidateDelayed(80)
+        // Vsync-driven (30-60fps) ONLY while listening or
+        // speaking; idle/thinking/paused draw once and stay
+        // static — low energy, no redraw loop.
+        if (active) postInvalidateOnAnimation()
     }
 
     private fun wrapText(
@@ -473,7 +501,7 @@ class BroFloatingOrbView(context: Context) : View(context) {
         }
 
     // Low energy: tiny level wiggles do not redraw; the
-    // 80ms animation tick already refreshes while active.
+    // vsync animation already refreshes while active.
     var micLevel: Float = 0f
         set(value) {
             val v = value.coerceIn(0f, 1f)
@@ -498,7 +526,28 @@ class BroFloatingOrbView(context: Context) : View(context) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    // Smooth animation state: displayed level interpolates
+    // toward the mic/speech target every vsync frame, so
+    // motion is fluid at 30-60fps instead of jumping on
+    // each recognizer level update.
+    private var displayedLevel = 0f
+    private var lastFrameAt = 0L
+    private fun smoothLevel(target: Float, now: Long): Float {
+        val dt = if (lastFrameAt == 0L) 16L
+            else (now - lastFrameAt).coerceIn(1L, 100L)
+        lastFrameAt = now
+        val alpha = dt / (dt + 90f) // ~90ms time constant
+        displayedLevel += (target - displayedLevel) * alpha
+        if (kotlin.math.abs(target - displayedLevel) < 0.001f) {
+            displayedLevel = target
+        }
+        return displayedLevel
+    }
+
     init {
+        // Transparent circular window: no square background,
+        // no halo plate — only the round orb is drawn.
+        setBackgroundColor(Color.TRANSPARENT)
         contentDescription = "Bro, Idle. Mic off · Screen off"
     }
 
@@ -534,30 +583,35 @@ class BroFloatingOrbView(context: Context) : View(context) {
         // orb is hidden and never animates then either.
         val active = status == BroStatus.LISTENING ||
             status == BroStatus.SPEAKING
-        val level = when (status) {
+        val targetLevel = when (status) {
             BroStatus.LISTENING -> micLevel
             BroStatus.SPEAKING -> speechLevel
             else -> 0f
         }
+        val level = if (active) smoothLevel(targetLevel, now)
+            else { displayedLevel = 0f; lastFrameAt = 0L; 0f }
         val color = accent()
         val baseR = min(w, h) * 0.30f
         val pulse = if (active) {
             1f + 0.06f * sin(now / 280.0).toFloat()
         } else 1f
         val orbR = baseR * pulse * (1f + level * 0.22f)
+        // Hard cap: glow/rings/arc/rim never reach the square
+        // window edge, so no clipped square halo can appear.
+        val maxR = min(w, h) / 2f - 2f * d
 
         paint.alpha = 255
         // Soft outer glow.
         paint.style = Paint.Style.FILL
         paint.shader = RadialGradient(
-            cx, cy, orbR * 1.45f,
+            cx, cy, min(orbR * 1.45f, maxR),
             Color.argb(55, Color.red(color),
                 Color.green(color), Color.blue(color)),
             Color.argb(0, Color.red(color),
                 Color.green(color), Color.blue(color)),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, orbR * 1.45f, paint)
+        canvas.drawCircle(cx, cy, min(orbR * 1.45f, maxR), paint)
         paint.shader = null
 
         // Expanding rings while listening/speaking.
@@ -568,8 +622,9 @@ class BroFloatingOrbView(context: Context) : View(context) {
             for (i in 0 until 2) {
                 val phase =
                     ((now + i * 700L) % 1400L) / 1400f
-                val ringR = orbR + phase * 9f * d *
-                    (0.6f + level)
+                val ringR = min(
+                    orbR + phase * 9f * d * (0.6f + level),
+                    maxR)
                 paint.strokeWidth = 2f * d
                 paint.color = Color.argb(
                     ((1f - phase) * 150).toInt(),
@@ -586,7 +641,7 @@ class BroFloatingOrbView(context: Context) : View(context) {
             paint.strokeCap = Paint.Cap.ROUND
             paint.color = Color.argb(220, Color.red(color),
                 Color.green(color), Color.blue(color))
-            val arcR = orbR + 8f * d
+            val arcR = min(orbR + 8f * d, maxR)
             val start = -60f
             canvas.drawArc(
                 RectF(cx - arcR, cy - arcR,
@@ -618,9 +673,12 @@ class BroFloatingOrbView(context: Context) : View(context) {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.4f * d
         paint.color = Color.argb(120, 170, 215, 255)
-        canvas.drawCircle(cx, cy, orbR + 5f * d, paint)
+        canvas.drawCircle(cx, cy, min(orbR + 5f * d, maxR), paint)
         paint.style = Paint.Style.FILL
 
-        if (active) postInvalidateDelayed(80)
+        // Vsync-driven (30-60fps) ONLY while listening or
+        // speaking; idle/thinking/paused draw once and stay
+        // static — low energy, no redraw loop.
+        if (active) postInvalidateOnAnimation()
     }
 }

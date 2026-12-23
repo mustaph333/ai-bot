@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon: transparent background, circular orb
+     foreground inset into the safe zone. No square tile;
+     the visible shape is the round orb itself. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/transparent" />
+    <foreground>
+        <inset
+            android:drawable="@drawable/bro_orb"
+            android:inset="14%" />
+    </foreground>
+</adaptive-icon>

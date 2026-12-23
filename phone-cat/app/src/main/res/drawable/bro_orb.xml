@@ -1,33 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Bro orb icon as a vector so it can be pushed as text
-     (push-files is UTF-8 only; the old bro_orb.png binary
-     never reached GitHub and broke build #50 at resource
-     linking). Same look: dark navy tile, blue orb, ring,
-     white highlight. Used as launcher icon and as the
-     notification small icon. -->
+<!-- Bro orb icon: CIRCLE ONLY on transparent background.
+     No square/cube tile (2026-12-23 correction). Vector so
+     it pushes as text. Also the notification small icon. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- dark navy tile -->
-    <path
-        android:fillColor="#0D1220"
-        android:pathData="M0,0h108v108h-108z" />
-    <!-- soft outer ring -->
+    <!-- soft outer ring, inside the circle -->
     <path
         android:fillColor="#2640C4FF"
-        android:pathData="M54,14a40,40 0,1 0,0.001 0zM54,22a32,32 0,1 1,-0.001 0z" />
-    <!-- orb -->
+        android:pathData="M54,4a50,50 0,1 0,0.001 0zM54,12a42,42 0,1 1,-0.001 0z" />
+    <!-- orb body -->
     <path
         android:fillColor="#40C4FF"
-        android:pathData="M54,26a28,28 0,1 0,0.001 0z" />
+        android:pathData="M54,12a42,42 0,1 0,0.001 0z" />
     <!-- deeper lower shade -->
     <path
         android:fillColor="#402878C8"
-        android:pathData="M54,26a28,28 0,1 0,0.001 0zM54,34a20,20 0,1 1,-0.001 0z" />
+        android:pathData="M54,12a42,42 0,1 0,0.001 0zM54,24a30,30 0,1 1,-0.001 0z" />
     <!-- highlight -->
     <path
         android:fillColor="#96FFFFFF"
-        android:pathData="M44,36a8,8 0,1 0,0.001 0z" />
+        android:pathData="M40,30a11,11 0,1 0,0.001 0z" />
 </vector>

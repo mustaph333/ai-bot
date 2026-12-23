@@ -14,8 +14,8 @@ android {
         // Bump BOTH on every release: settings shows versionName.
         // applicationId is kept from earlier versions so updates
         // preserve the user's key, name, memory and settings.
-        versionCode = 52
-        versionName = "2026.12.22.10"
+        versionCode = 53
+        versionName = "2026.12.22.11"
         // One ABI (arm64) keeps the APK small.
         ndk { abiFilters += "arm64-v8a" }
     }

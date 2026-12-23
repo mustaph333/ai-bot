@@ -251,8 +251,14 @@ object LearnedMemory {
             if (lower.startsWith(prefix)) text.substring(prefix.length).trim()
                 .takeIf { it.length in 2..80 } else null
 
-        after("my name is ")?.let { learn("fact", "The user's name is $it") }
-        after("call me ")?.let { learn("preference", "Call them $it") }
+        after("my name is ")?.let {
+            learn("fact",
+                "The user's name is ${Prefs.normalizeUserName(it)}")
+        }
+        after("call me ")?.let {
+            learn("preference",
+                "Call them ${Prefs.normalizeUserName(it)}")
+        }
         after("i live in ")?.let { learn("fact", "$who lives in $it") }
         after("i am from ")?.let { learn("fact", "$who is from $it") }
         after("i'm from ")?.let { learn("fact", "$who is from $it") }

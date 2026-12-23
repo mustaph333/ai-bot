@@ -58,7 +58,7 @@ screen labels (never passwords) to Gemini with your key.
 
 Start is one Allow flow (Start session -> Allow -> overlay/mic Allow -> session starts). Outside the app only a small circular animated orb floats — drag it anywhere, tap pause/resume, double-tap stop, long-press settings; only while a session is on and only over other apps, animation only while listening/speaking (low energy).
 
-Version **2026.12.22.10** (code 52). Updating over an older
+Version **2026.12.22.11** (code 53). Circular orb icon (transparent, no square tile), smooth vsync orb animation while listening/speaking only (static idle), preferred name pronounced correctly (Rais = rah-EES, never Rice). Updating over an older
 install keeps your Gemini key, name, learned memory, accent
 memory, favourite apps and settings — the package id is
 unchanged on purpose.

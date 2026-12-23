@@ -83,7 +83,8 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:icon="@drawable/bro_orb"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Bro"
         android:theme="@android:style/Theme.Material.NoActionBar">
 

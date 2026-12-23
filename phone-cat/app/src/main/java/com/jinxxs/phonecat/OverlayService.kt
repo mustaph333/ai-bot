@@ -1173,10 +1173,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    /** ", Sam" when the user's name is known, else "". */
-    // No name suffix: video showed "Rice" in nearly every
-    // reply. Short replies, no name, ever.
+    /** No name suffix on ordinary replies: video showed the
+     *  name in nearly every line (overtalk). The preferred
+     *  name (Rais) is used only where it belongs: greeting,
+     *  bare-wake "Yes, Rais?", intro and reminders. */
     private fun nameSuffix(): String = ""
+    private fun greetingName(): String {
+        val name = Prefs.userName(this)
+        return if (name.isBlank()) "" else ", $name"
+    }
 
     /** Instant acknowledgement for actions that take a beat. */
     private fun onIt() {
@@ -1197,7 +1202,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (now - Prefs.lastGreetingAt(this) < GREETING_GAP_MS) return
         Prefs.setLastGreetingAt(this, now)
         val favourites = Prefs.favouriteApps(this)
-        val msg = "Welcome back${nameSuffix()}. " +
+        val msg = "Welcome back${greetingName()}. " +
             if (favourites.isNotEmpty()) {
                 "Say open ${favourites.first()}, or tell me " +
                     "what you need."
@@ -1273,6 +1278,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 return true
             }
             val name = CoreCommands.parseUserName(heard)
+                ?.let { Prefs.normalizeUserName(it) }
             if (name == null) {
                 say("Sorry, I did not catch your name. " +
                     "Say it again, or say skip.")
@@ -1583,6 +1589,26 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 Comprehension.Intent.GREETING)
         ) {
             say("Understood: $text.")
+        }
+
+        // Preferred name by voice, any time: "call me Rais" /
+        // "my name is Rais" (recognizer may hear Rice — Prefs
+        // normalizes it to Rais, rah-EES when spoken).
+        if (lower.startsWith("call me ") ||
+            lower.startsWith("my name is ")) {
+            val parsed = CoreCommands.parseUserName(text)
+                ?.let { Prefs.normalizeUserName(it) }
+            if (!parsed.isNullOrBlank()) {
+                Prefs.setUserName(this, parsed)
+                if (Prefs.learningOn(this)) {
+                    LearnedMemory.add(this, "preference",
+                        "Call them $parsed")
+                }
+                say("Okay, $parsed. I will call you $parsed.")
+                showCaption("Preferred name: $parsed", 5000)
+                sessionPrompt()
+                return
+            }
         }
 
         // Session controls by voice. Exact "stop" ends the
@@ -5982,9 +6008,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             wakeBackoffMs = WAKE_RESTART_MS
             lastHeardText = heard
             lastHeardAt = SystemClock.elapsedRealtime()
-            say("Yes${nameSuffix()}?")
+            say("Yes${greetingName()}?")
             showCaption(
-                "${Prefs.assistantName(this)} — Yes${nameSuffix()}? " +
+                "${Prefs.assistantName(this)} — Yes${greetingName()}? " +
                     "Say the command.", 4000)
             handler.postDelayed({ startCommandListen() }, 1400)
             return

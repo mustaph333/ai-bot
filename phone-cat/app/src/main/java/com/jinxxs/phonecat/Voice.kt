@@ -159,6 +159,22 @@ object VoiceHelper {
         t = t.replace("&", " and ")
         t = t.replace(Regex("\\s*[-—–]\\s+"), ", ")
         t = t.replace(Regex("[|\\\\^~<>]"), " ")
+        // Name pronunciation (2026-12-23): Rais is rah-EES,
+        // not "Rice". Speech-only respelling — captions and
+        // stored text keep the real spelling "Rais". Edge
+        // Andrew and the phone fallback both read Rah-ees
+        // with the right two syllables.
+        t = t.replace(
+            Regex("(?i)\\b(?:Rais|Raïs|Ra['’]is)\\b"),
+            "Rah-ees")
+        // Guard: if the brain/history still emits the old
+        // mishearing as a vocative ("..., Rice." / "Hi Rice"),
+        // speak the name right. Plain food "rice" is untouched.
+        t = t.replace(
+            Regex("(?i)(,\\s*)Rice(?=\\s*[.!?])"), "$1Rah-ees")
+        t = t.replace(
+            Regex("(?i)\\b(Hi|Hello|Yes|Okay|Welcome back) Rice\\b"),
+            "$1 Rah-ees")
         // Collapse whitespace/newlines into single spaces.
         t = t.replace(Regex("\\s+"), " ").trim()
         return t

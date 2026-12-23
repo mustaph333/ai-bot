@@ -857,7 +857,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             toast("Asking Edge Andrew for Bro voice…")
             edgeTts.speak(
                 voiceName = Prefs.edgeVoiceName(this),
-                text = VoiceHelper.SAMPLE,
+                text = Prefs.userName(this).let { name ->
+                    if (name.isBlank()) VoiceHelper.SAMPLE
+                    else "Hi $name, I am Bro. How can I help?"
+                },
                 onStart = {},
                 onDone = {},
                 onFallback = { _, why ->

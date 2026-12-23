@@ -90,6 +90,17 @@ class BroOrbView(context: Context) : View(context) {
         typeface = Typeface.SANS_SERIF
     }
 
+    private var displayedLevel = 0f
+    private var lastFrameAt = 0L
+    private fun smoothLevel(target: Float, now: Long): Float {
+        val dt = if (lastFrameAt == 0L) 16L
+            else (now - lastFrameAt).coerceIn(1L, 100L)
+        lastFrameAt = now
+        displayedLevel += (target - displayedLevel) *
+            (dt / (dt + 90f))
+        return displayedLevel
+    }
+
     init {
         contentDescription = "Bro, Idle. Mic off · Screen off"
     }
@@ -127,11 +138,14 @@ class BroOrbView(context: Context) : View(context) {
             1f + 0.06f * sin(
                 SystemClock.uptimeMillis() / 280.0).toFloat()
         } else 1f
-        val level = when (status) {
+        val targetLevel = when (status) {
             BroStatus.LISTENING -> micLevel
             BroStatus.SPEAKING -> speechLevel
             else -> 0f
         }
+        val level = if (active) smoothLevel(
+            targetLevel, SystemClock.uptimeMillis())
+            else { displayedLevel = 0f; lastFrameAt = 0L; 0f }
         val cx = h / 2f + 6f
         val cy = h / 2f
         val orbR = h * 0.30f * pulse * (1f + level * 0.25f)
@@ -152,6 +166,7 @@ class BroOrbView(context: Context) : View(context) {
         canvas.drawText(label(), textX, cy + 18f, statusPaint)
         canvas.drawText(detail, textX, cy + 54f, detailPaint)
 
-        if (active) postInvalidateDelayed(80)
+        // Vsync 30-60fps while active only; static idle.
+        if (active) postInvalidateOnAnimation()
     }
 }

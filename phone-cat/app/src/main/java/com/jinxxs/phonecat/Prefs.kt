@@ -47,22 +47,27 @@ object Prefs {
      *  Existing installs keep their stored key/memory; if a
      *  name is already in learned memory, OverlayService
      *  migrates it here on first start. */
-    // Video bug 2026-12-23: "Rais" was learned/heard as
-    // "Rice" and spoken in nearly every reply. Those
-    // mishearings map to the name he goes by, Isaac, and
-    // are never stored or spoken as-is.
-    private fun cleanUserName(raw: String): String {
-        val n = raw.trim().take(40)
+    // Correction 2026-12-23: he told Bro "call me Rais" —
+    // the name was right, Edge just pronounced it "Rice".
+    // Preferred/display name is Rais (pronounced rah-EES;
+    // VoiceHelper respells it for speech only). Recognizer
+    // mishearings of it, and the earlier Isaac mapping from
+    // .10, migrate to Rais on upgrade. Fresh installs still
+    // ask their name — no personal default for other users.
+    fun normalizeUserName(raw: String): String {
+        val n = raw.trim().trim('.', '!', '?').take(40)
         return if (n.lowercase() in setOf(
-                "rice", "rais", "reiss", "ryce", "raice",
-                "mustapha rais", "mustapha rice")
-        ) "Isaac" else n
+                "rice", "rais", "raïs", "ra'is", "ra’is",
+                "raees", "rayis", "reiss", "ryce", "raice",
+                "isaac", "mustapha rais", "mustapha rice",
+                "mustapha isaac")
+        ) "Rais" else n
     }
     fun userName(ctx: Context): String =
-        cleanUserName(prefs(ctx).getString("user_name", "") ?: "")
+        normalizeUserName(prefs(ctx).getString("user_name", "") ?: "")
     fun setUserName(ctx: Context, name: String) =
         prefs(ctx).edit().putString(
-            "user_name", cleanUserName(name)).apply()
+            "user_name", normalizeUserName(name)).apply()
 
     /** First-run introduction completed (name + favourite
      *  apps asked once; skipping also completes it). */

@@ -216,10 +216,13 @@ object GeminiClient {
         val prompt = buildString {
             append(if (fast) SYSTEM_FAST else SYSTEM)
             if (userName.isNotBlank()) {
-                append("\n\nThe user's name is ")
+                append("\n\nThe user's preferred name is ")
                     .append(userName)
-                    .append(". Use it rarely, not every line. " +
-                        "Never call him Rice or Rais.")
+                    .append(". Use it rarely, not every line.")
+                if (userName.equals("Rais", ignoreCase = true)) {
+                    append(" Write it Rais, pronounced " +
+                        "rah-EES. Never call him Rice or Isaac.")
+                }
             }
             if (chatFocus) {
                 // Free talk overrides human/short/fast length:
