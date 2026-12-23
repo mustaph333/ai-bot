@@ -47,11 +47,22 @@ object Prefs {
      *  Existing installs keep their stored key/memory; if a
      *  name is already in learned memory, OverlayService
      *  migrates it here on first start. */
+    // Video bug 2026-12-23: "Rais" was learned/heard as
+    // "Rice" and spoken in nearly every reply. Those
+    // mishearings map to the name he goes by, Isaac, and
+    // are never stored or spoken as-is.
+    private fun cleanUserName(raw: String): String {
+        val n = raw.trim().take(40)
+        return if (n.lowercase() in setOf(
+                "rice", "rais", "reiss", "ryce", "raice",
+                "mustapha rais", "mustapha rice")
+        ) "Isaac" else n
+    }
     fun userName(ctx: Context): String =
-        prefs(ctx).getString("user_name", "") ?: ""
+        cleanUserName(prefs(ctx).getString("user_name", "") ?: "")
     fun setUserName(ctx: Context, name: String) =
         prefs(ctx).edit().putString(
-            "user_name", name.trim().take(40)).apply()
+            "user_name", cleanUserName(name)).apply()
 
     /** First-run introduction completed (name + favourite
      *  apps asked once; skipping also completes it). */

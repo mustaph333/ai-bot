@@ -56,9 +56,9 @@ never starts the microphone or screen session by itself.
 Read-screen stays on the phone; agent tasks may send masked
 screen labels (never passwords) to Gemini with your key.
 
-Start is one Allow flow (Start session -> Allow -> overlay/mic Allow -> session starts). Floating bar: compact, opaque, only while a session is on and only over other apps.
+Start is one Allow flow (Start session -> Allow -> overlay/mic Allow -> session starts). Outside the app only a small circular animated orb floats — drag it anywhere, tap pause/resume, double-tap stop, long-press settings; only while a session is on and only over other apps, animation only while listening/speaking (low energy).
 
-Version **2026.12.22.9** (code 51). Updating over an older
+Version **2026.12.22.10** (code 52). Updating over an older
 install keeps your Gemini key, name, learned memory, accent
 memory, favourite apps and settings — the package id is
 unchanged on purpose.
@@ -83,10 +83,18 @@ version code), then opens Android's installer.
 - The new APK must be signed with the same key as the
   installed one or Android refuses it. If the check or
   download fails, Bro says why and nothing is installed.
-- Publishing an update: build the APK, attach it to a
-  GitHub Release tagged e.g. `bro-2026.12.22.9` (asset
-  named `bro.apk`, notes may include `versionCode: 51`),
-  and bump `phone-cat/version.json` to match.
+- Publishing an update is automatic once the workflow in
+  `.github/workflows/build-phone-cat.yml` carries the
+  release step: every successful build publishes a GitHub
+  Release tagged `bro-<version>` with asset `bro.apk` and
+  `versionCode: <code>` in the notes, so
+  `releases/latest/download/bro.apk` always answers.
+  Actions artifacts alone are NOT downloadable in-app
+  (they need a GitHub login/token) — that missing release
+  was the old "Download failed (HTTP 404)". If no release
+  exists yet, Bro now says "not published yet" in plain
+  words and points to the manual Actions-artifact install
+  instead of a bare 404.
 
 ## First run
 

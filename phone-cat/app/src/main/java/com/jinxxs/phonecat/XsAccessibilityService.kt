@@ -265,38 +265,111 @@ class XsAccessibilityService : AccessibilityService() {
         return focused?.isPassword == true
     }
 
-    /** Scroll the screen (gesture swipe). [down] = see more below. */
-    fun scroll(down: Boolean): Boolean {
+    /** Scroll the screen (gesture swipe). [down] = see more
+     *  below. Full centre-screen swipe (Reels needs this,
+     *  not a scroll node). dispatchGesture only means
+     *  "accepted" — use scrollAsync for real completion. */
+    fun scroll(down: Boolean): Boolean =
+        swipe(down, horizontal = false, strong = false, null)
+
+    /** Swipe with completion callback: [done] gets true only
+     *  when Android reports the gesture completed, false if
+     *  cancelled/rejected. [strong] = longer, slower swipe
+     *  for the retry when the screen did not move. */
+    fun scrollAsync(
+        down: Boolean, horizontal: Boolean, strong: Boolean,
+        done: (Boolean) -> Unit
+    ) {
+        if (!swipe(down, horizontal, strong, done)) done(false)
+    }
+
+    private fun swipe(
+        down: Boolean, horizontal: Boolean, strong: Boolean,
+        done: ((Boolean) -> Unit)?
+    ): Boolean {
         val metrics = resources.displayMetrics
-        val x = metrics.widthPixels / 2f
-        val startY = metrics.heightPixels * if (down) 0.75f else 0.30f
-        val endY = metrics.heightPixels * if (down) 0.30f else 0.75f
-        val path = Path().apply {
-            moveTo(x, startY)
-            lineTo(x, endY)
+        val w = metrics.widthPixels.toFloat()
+        val h = metrics.heightPixels.toFloat()
+        // Centre column, clear of the edge-snapped orb and of
+        // Instagram's right-side action rail / bottom nav.
+        val path = Path()
+        if (horizontal) {
+            val y = h * 0.52f
+            val startX = w * if (down) 0.84f else 0.16f
+            val endX = w * if (down) 0.16f else 0.84f
+            path.moveTo(startX, y)
+            path.lineTo((startX + endX) / 2f, y)
+            path.lineTo(endX, y)
+        } else {
+            val x = w * 0.46f
+            val startY = h * if (down) {
+                if (strong) 0.86f else 0.78f
+            } else if (strong) 0.18f else 0.26f
+            val endY = h * if (down) {
+                if (strong) 0.16f else 0.24f
+            } else if (strong) 0.84f else 0.76f
+            path.moveTo(x, startY)
+            path.lineTo(x, (startY + endY) / 2f)
+            path.lineTo(x, endY)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
+            .addStroke(GestureDescription.StrokeDescription(
+                path, 0, if (strong) 520 else 420))
             .build()
-        return dispatchGesture(gesture, null, null)
+        val callback = done?.let {
+            object : GestureResultCallback() {
+                override fun onCompleted(
+                    g: GestureDescription?
+                ) = it(true)
+                override fun onCancelled(
+                    g: GestureDescription?
+                ) = it(false)
+            }
+        }
+        return try {
+            dispatchGesture(gesture, callback, null)
+        } catch (_: Exception) { false }
+    }
+
+    /** Fingerprint of what is on screen (package + visible
+     *  labels with positions), to verify a scroll/open really
+     *  changed the screen before Bro says "done". Local
+     *  only, never sent anywhere. */
+    fun screenSignature(): String {
+        val root = rootInActiveWindow ?: return ""
+        val parts = mutableListOf(
+            root.packageName?.toString() ?: "")
+        collectSignature(root, parts, 80)
+        return parts.joinToString("|").hashCode().toString() +
+            ":" + parts.size
+    }
+
+    private fun collectSignature(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>, limit: Int
+    ) {
+        if (out.size >= limit || node.isPassword) return
+        if (node.isVisibleToUser) {
+            val label = (node.text?.toString()?.trim()
+                ?: node.contentDescription?.toString()?.trim()
+                ?: "")
+            if (label.isNotEmpty()) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                out.add(label.take(40) + "@" + rect.top)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectSignature(child, out, limit)
+            if (out.size >= limit) return
+        }
     }
 
     /** Horizontal swipe. [right] = move content right-to-left
      *  to reveal the next page/panel. */
-    fun scrollHorizontal(right: Boolean): Boolean {
-        val metrics = resources.displayMetrics
-        val y = metrics.heightPixels * 0.55f
-        val startX = metrics.widthPixels * if (right) 0.82f else 0.18f
-        val endX = metrics.widthPixels * if (right) 0.18f else 0.82f
-        val path = Path().apply {
-            moveTo(startX, y)
-            lineTo(endX, y)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
-            .build()
-        return dispatchGesture(gesture, null, null)
-    }
+    fun scrollHorizontal(right: Boolean): Boolean =
+        swipe(right, horizontal = true, strong = false, null)
 
     /** True when any visible password field is on screen.
      *  Dictation/edit refuse to run then. */

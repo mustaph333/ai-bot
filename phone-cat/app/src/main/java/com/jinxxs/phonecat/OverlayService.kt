@@ -458,7 +458,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 if (!destroyed) startSession()
             }
             ACTION_PAUSE_SESSION -> handler.post {
-                if (!destroyed) pauseSession(speak = true)
+                if (!destroyed) pauseSession(speak = false)
             }
             ACTION_RESUME_SESSION -> handler.post {
                 if (!destroyed) resumeSession()
@@ -721,7 +721,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (runIntro || !Prefs.introDone(this)) {
             startIntro()
         } else {
-            say("Listening. What would you like to do?")
+            say("Listening.")
             sessionPrompt()
             scheduleSessionListenFallback()
         }
@@ -752,7 +752,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 "Screen paused. Tap orb to resume, double-tap to stop.",
             0)
         if (speak) {
-            say("Session paused. Microphone and screen are paused.")
+            say("Paused.")
         } else {
             stopSpeaking()
         }
@@ -778,7 +778,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         applyForegroundType()
         updateSessionUi()
         refreshListeningVisual()
-        say("Listening. What would you like to do?")
+        say("Listening.")
         sessionPrompt()
         scheduleSessionListenFallback()
     }
@@ -812,7 +812,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 "Open Bro and tap Start session.",
             9000)
         if (speak && wasActive) {
-            say("Session ended. Microphone and screen are off.")
+            say("Session ended.")
         } else if (!speak) {
             stopSpeaking()
         }
@@ -937,7 +937,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         val d = resources.displayMetrics.density
         val metrics = resources.displayMetrics
-        val size = (76 * d).toInt()
+        val size = (64 * d).toInt()
         val margin = (8 * d).toInt()
         val maxX = (metrics.widthPixels - size).coerceAtLeast(0)
         val maxY = (metrics.heightPixels - size).coerceAtLeast(0)
@@ -953,9 +953,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             gravity = Gravity.TOP or Gravity.START
             x = if (savedX >= 0) savedX.coerceIn(0, maxX)
                 else (maxX - margin).coerceAtLeast(0)
-            y = if (savedY >= 0) savedY.coerceIn(0, maxY)
-                else (metrics.heightPixels * 0.72f).toInt()
+            // Never parked over the top bar / create button:
+            // a saved top position (video) resets to lower
+            // right; dragging also stops below the top strip.
+            y = if (savedY >= metrics.heightPixels * 0.14f) {
+                savedY.coerceIn(0, maxY)
+            } else {
+                (metrics.heightPixels * 0.72f).toInt()
                     .coerceIn(0, maxY)
+            }
         }
         var downRawX = 0f
         var downRawY = 0f
@@ -996,7 +1002,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         orbParams.x = (startX + dx.toInt())
                             .coerceIn(0, maxX)
                         orbParams.y = (startY + dy.toInt())
-                            .coerceIn(0, maxY)
+                            .coerceIn(
+                                (72 * d).toInt()
+                                    .coerceAtMost(maxY), maxY)
                         try {
                             wm.updateViewLayout(orbView, orbParams)
                         } catch (_: Exception) {}
@@ -1083,7 +1091,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun onTap() {
         when (sessionState) {
             BroSessionState.OFF -> startSession()
-            BroSessionState.ACTIVE -> pauseSession(speak = true)
+            BroSessionState.ACTIVE -> pauseSession(speak = false)
             BroSessionState.PAUSED -> resumeSession()
         }
     }
@@ -1166,10 +1174,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     /** ", Sam" when the user's name is known, else "". */
-    private fun nameSuffix(): String {
-        val name = Prefs.userName(this)
-        return if (name.isBlank()) "" else ", $name"
-    }
+    // No name suffix: video showed "Rice" in nearly every
+    // reply. Short replies, no name, ever.
+    private fun nameSuffix(): String = ""
 
     /** Instant acknowledgement for actions that take a beat. */
     private fun onIt() {
@@ -1361,6 +1368,149 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (!speaking && !thinking) scheduleWake(WAKE_RESTART_MS)
     }
 
+    private var verifiedFlowGen = 0
+
+    /**
+     * Open an app and VERIFY it reached the foreground
+     * before saying so (video bug: "done, Instagram open"
+     * while home was showing). Polls the foreground package,
+     * retries the launch once, else says plainly it failed.
+     * [then] runs only after verification.
+     */
+    private fun openAppVerified(
+        appName: String,
+        then: ((String) -> Unit)? = null
+    ) {
+        val resolved = AppCommands.packageForApp(this, appName)
+        val opened = AppCommands.openApp(this, appName)
+        if (opened == null) {
+            if (!suggestClosestApp(appName)) {
+                say("I could not find " +
+                    AppCommands.normalizeAppName(appName) +
+                    " installed.")
+                showCaption(
+                    "\u201c$lastHeardText\u201d \u2192 " +
+                        "app not found", 6000)
+                backToIdle(5000)
+            }
+            return
+        }
+        markAppOpened()
+        if (Prefs.learningOn(this)) {
+            LearnedMemory.recordAppUse(this, opened)
+        }
+        captionAction("Opening $opened\u2026")
+        val pkg = resolved?.first
+        val control = XsAccessibilityService.instance
+        if (pkg == null || control == null) {
+            // Cannot verify (no phone control): say opening,
+            // never "done".
+            say("Opening $opened.")
+            recordHistory(lastCommandText, "Opening $opened.")
+            if (then != null) {
+                handler.postDelayed({ then(opened) }, 1800)
+            } else backToIdle(5000)
+            return
+        }
+        val gen = ++verifiedFlowGen
+        var attempts = 0
+        var retried = false
+        lateinit var poll: Runnable
+        poll = Runnable {
+            if (destroyed || gen != verifiedFlowGen) {
+                return@Runnable
+            }
+            val fg = XsAccessibilityService.instance
+                ?.foregroundPackage()
+            if (fg == pkg) {
+                if (then == null) say("Opening $opened.")
+                showCaption(
+                    "\u201c$lastHeardText\u201d \u2192 " +
+                        "$opened open \u2713", 6000)
+                recordHistory(
+                    lastCommandText, "$opened opened (verified).")
+                if (then != null) {
+                    handler.postDelayed({
+                        if (!destroyed &&
+                            gen == verifiedFlowGen
+                        ) then(opened)
+                    }, 900)
+                } else backToIdle(5000)
+                return@Runnable
+            }
+            attempts++
+            if (attempts == 7 && !retried) {
+                retried = true
+                AppCommands.openApp(this, appName)
+            }
+            if (attempts >= 16) {
+                say("$opened did not open. Say it again.")
+                captionAction("$opened did not open \u2717")
+                recordHistory(
+                    lastCommandText, "$opened failed to open.")
+                backToIdle(6000)
+                return@Runnable
+            }
+            handler.postDelayed(poll, 350)
+        }
+        handler.postDelayed(poll, 350)
+    }
+
+    /**
+     * Real swipe + verify the screen moved before saying
+     * "scrolled" (video bug: claimed scroll, same post).
+     * Orb hides during the swipe so it cannot eat the
+     * gesture. One stronger retry, then honest failure.
+     */
+    private fun scrollVerified(
+        down: Boolean, horizontal: Boolean,
+        doneLabel: String, announce: Boolean = true
+    ) {
+        val control = XsAccessibilityService.instance
+        if (control == null) {
+            say("Phone control is off. I cannot scroll.")
+            backToIdle(5000)
+            return
+        }
+        val gen = ++verifiedFlowGen
+        val before = control.screenSignature()
+        if (::orbView.isInitialized) {
+            orbView.visibility = View.GONE
+        }
+        fun finish(moved: Boolean) {
+            updateOverlayVisibility()
+            if (moved) {
+                captionAction(doneLabel)
+                if (announce) say(doneLabel)
+                recordHistory(lastCommandText, doneLabel)
+            } else {
+                captionAction("Swiped, screen did not move.")
+                say("I swiped, but the screen did not move.")
+                recordHistory(
+                    lastCommandText, "Scroll did not move screen.")
+            }
+            backToIdle(5000)
+        }
+        fun attempt(strong: Boolean) {
+            control.scrollAsync(down, horizontal, strong) { ok ->
+                handler.postDelayed({
+                    if (destroyed || gen != verifiedFlowGen) {
+                        updateOverlayVisibility()
+                        return@postDelayed
+                    }
+                    val after = XsAccessibilityService.instance
+                        ?.screenSignature() ?: ""
+                    val moved = ok && after.isNotBlank() &&
+                        after != before
+                    if (moved) finish(true)
+                    else if (!strong) attempt(true)
+                    else finish(false)
+                }, 700)
+            }
+        }
+        attempt(false)
+    }
+
 
     /**
      * App did not open: suggest the closest installed app
@@ -1422,6 +1572,18 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             } else {
                 "Heard: “${heardOriginal.trim()}” → understood: “$text”"
             }, 5000)
+        // Repeat back the understood command briefly whenever
+        // hearing had to be corrected, so a misunderstanding
+        // is caught before/without a wrong claim. Clear
+        // commands echo in their short result instead.
+        if (Comprehension.clean(heardOriginal) != text &&
+            Comprehension.classify(text, lastTopic) !in setOf(
+                Comprehension.Intent.CHAT,
+                Comprehension.Intent.QUESTION,
+                Comprehension.Intent.GREETING)
+        ) {
+            say("Understood: $text.")
+        }
 
         // Session controls by voice. Exact "stop" ends the
         // session (mic + screen off). "Stop talking/quiet" only
@@ -1448,7 +1610,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             )
         ) {
             if (sessionState == BroSessionState.ACTIVE) {
-                say("Listening. What would you like to do?")
+                say("Listening.")
                 sessionPrompt()
                 scheduleWake(WAKE_RESTART_MS)
             } else {
@@ -1520,26 +1682,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             sessionState == BroSessionState.ACTIVE
         ) {
             lastCommandText = text
-            val opened = AppCommands.openApp(this, bareApp)
-            if (opened != null) {
-                markAppOpened()
-                if (Prefs.learningOn(this)) {
-                    LearnedMemory.recordAppUse(this, opened)
-                }
-                say("Opening $opened${nameSuffix()}.")
-                showCaption(
-                    "“$lastHeardText” → Opening $opened ✓",
-                    6000)
-                recordHistory(text, "Opening $opened.")
-            } else if (suggestClosestApp(bareApp)) {
-                return
-            } else {
-                say("I could not find $bareApp installed${nameSuffix()}.")
-                showCaption(
-                    "“$lastHeardText” → $bareApp not found",
-                    6000)
-            }
-            backToIdle(5000)
+            openAppVerified(bareApp)
             return
         }
         Regex(
@@ -1805,35 +1948,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     this, lastCommandText, "open $appName")
             }
             lastCommandText = text
-            val opened = AppCommands.openApp(this, appName)
-            if (opened != null) {
-                markAppOpened()
-                if (Prefs.learningOn(this)) {
-                    LearnedMemory.recordAppUse(this, opened)
-                }
-                say("Opening $opened${nameSuffix()}.")
-                // Result-first short caption (accessibility/home):
-                // one line, so "open signal → Opening
-                // Instagram ✓" must fit without truncation.
-                showCaption(
-                    "\u201c$lastHeardText\u201d \u2192 " +
-                        "Opening $opened \u2713", 6000)
-                recordHistory(text, "Opening $opened.")
-            } else if (suggestClosestApp(appName)) {
-                return
-            } else {
-                say(
-                    "I could not find " +
-                        AppCommands.normalizeAppName(appName) +
-                        " installed${nameSuffix()}. Say the app " +
-                        "name exactly as it shows on your home screen."
-                )
-                showCaption(
-                    "\u201c$lastHeardText\u201d \u2192 " +
-                        "app not found", 6000
-                )
-            }
-            backToIdle(5000)
+            openAppVerified(appName)
             return
         }
 
@@ -2161,19 +2276,20 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     askBrain(text)
                     return
                 }
-                if (!Prefs.agentOn(this)) {
-                    say("I heard \"$text\"${nameSuffix()}, but I do " +
-                        "not know that command. Agent mode is " +
-                        "off in settings.")
-                    backToIdle(8000)
-                    scheduleWake(WAKE_RESTART_MS)
-                    return
-                }
-                // Generic agent fallback: Gemini plans steps
-                // with its tools and Bro executes them, instead
-                // of "unknown command". Dangerous steps still
-                // need the user's spoken yes; stop cancels.
-                runAgentFallback(text)
+                // Never act on a misunderstood command: no
+                // agent guessing. Repeat what was heard, ask
+                // what he meant, learn the correction.
+                pendingCorrectionHeard = text
+                pendingCorrectionAt =
+                    SystemClock.elapsedRealtime()
+                say("I heard \"$text\", but I do not understand. " +
+                    "What did you mean?")
+                showCaption(
+                    "Not understood: “$text” — say it again " +
+                        "clearly, I learn it.", 10000)
+                handler.postDelayed({
+                    if (!destroyed) startCommandListen()
+                }, 2400)
                 return
             }
             else -> Unit
@@ -2860,11 +2976,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             }
             is PhoneControl.Command.Type -> doType(command.text)
             is PhoneControl.Command.Scroll -> {
-                val ok = if (command.horizontal) {
-                    control.scrollHorizontal(command.down)
-                } else {
-                    control.scroll(command.down)
-                }
                 val label = when {
                     command.horizontal && command.down ->
                         "Scrolled right."
@@ -2872,9 +2983,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     command.down -> "Scrolled down."
                     else -> "Scrolled up."
                 }
-                captionAction(if (ok) label else "Scroll failed${nameSuffix()}.")
-                say(if (ok) label else "I could not scroll${nameSuffix()}.")
-                backToIdle(5000)
+                scrollVerified(
+                    command.down, command.horizontal, label)
             }
             PhoneControl.Command.Back -> {
                 val ok = control.pressBack()
@@ -2908,27 +3018,32 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 backToIdle(10000)
             }
             is PhoneControl.Command.OpenThenTap -> {
-                val gen = ++controlFlowGen
-                val opened = AppCommands.openApp(this, command.app)
-                if (opened == null) {
-                    say("I could not find ${command.app} installed${nameSuffix()}.")
-                    captionAction("Open ${command.app}: not found.")
-                    backToIdle(6000)
-                    return
-                }
-                markAppOpened()
-                captionAction("Opening $opened, then tapping \"${command.target}\"…")
-                say("Opening $opened.")
-                handler.postDelayed({
-                    if (destroyed || gen != controlFlowGen) return@postDelayed
-                    if (PhoneControl.isDangerousTap(command.target)) {
-                        askConfirm("tap \"${command.target}\" in $opened") {
-                            doTap(command.target)
-                        }
+                openAppVerified(command.app) { opened ->
+                    if (PhoneControl.isDangerousTap(
+                            command.target)
+                    ) {
+                        askConfirm(
+                            "tap \"${command.target}\" in $opened"
+                        ) { doTap(command.target) }
                     } else {
                         doTap(command.target)
                     }
-                }, 1800)
+                }
+            }
+            is PhoneControl.Command.OpenThenScroll -> {
+                openAppVerified(command.app) { opened ->
+                    val label = when {
+                        command.horizontal && command.down ->
+                            "Scrolled right."
+                        command.horizontal -> "Scrolled left."
+                        command.down -> "Scrolled down."
+                        else -> "Scrolled up."
+                    }
+                    captionAction("$opened open, scrolling\u2026")
+                    scrollVerified(
+                        command.down, command.horizontal,
+                        "$opened open. $label")
+                }
             }
             is PhoneControl.Command.WhatsAppSend ->
                 whatsAppSendFlow(command.name, command.message)
@@ -2992,9 +3107,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 ) {
                     XsAccessibilityService.instance?.pressHome()
                 }
-                say("Closed $display from the screen${nameSuffix()}. " +
-                    "It may still run in the background — say " +
-                    "force close $display to kill it fully.")
+                say("Closed $display.")
                 captionAction(
                     "Closed $display (home; may run in background).")
                 recordHistory(lastCommandText, "Closed $display.")
@@ -4660,14 +4773,31 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5) // top-5 alternatives: more rivals = better did-you-mean
-            // Longer silence tolerance so he is not cut off mid-thought.
+            // Top-8 alternatives + confidence: judge() re-ranks
+            // them with app/command vocabulary, so a clear
+            // "open instagram" alternative beats a garbled top.
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
+            // Vocabulary bias where the recognizer supports it
+            // (Android 13+; ignored harmlessly below that, the
+            // re-rank in judge() covers older phones).
+            putExtra(
+                "android.speech.extra.BIASING_STRINGS",
+                arrayListOf(
+                    "Bro", "open Instagram", "open WhatsApp",
+                    "open YouTube", "open TikTok", "scroll down",
+                    "scroll up", "close Instagram", "go home",
+                    "read screen", "open camera", "open messages",
+                    "timer", "remind me", "weather", "battery")
+            )
+            // Do not cut speech early: long silence tolerance,
+            // especially for commands with a pause mid-phrase
+            // ("open instagram … and scroll down").
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (wake || barge) 1200L else 2200L)
+                if (wake || barge) 1600L else 3200L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (wake || barge) 900L else 1800L)
+                if (wake || barge) 1200L else 2600L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                if (wake || barge) 4000L else 6000L)
+                if (wake || barge) 5000L else 9000L)
         }
 
     private fun listenMode(): Prefs.ListenMode = Prefs.listenMode(this)
@@ -5530,7 +5660,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
             }
             listeningForCommand = false
-            pauseSession(speak = true)
+            pauseSession(speak = false)
             return
         }
         // "Stop talking/quiet" interrupts speech only; the
@@ -5835,7 +5965,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             strippedAlts.add(if (isWake) cmd else alt.trim())
             scores.getOrNull(i)?.let { strippedScores.add(it) }
         }
-        val commandAlts = strippedAlts.filter { it.isNotBlank() }
+        // Keep alternatives and confidence scores aligned:
+        // dropping a blank alt must drop its score too, or
+        // judge() reads another phrase's confidence.
+        val paired = strippedAlts.mapIndexed { i, alt ->
+            alt to strippedScores.getOrNull(i)
+        }.filter { it.first.isNotBlank() }
+        val commandAlts = paired.map { it.first }
+        val commandScores = paired.mapNotNull { it.second }
 
         // Bare wake name ("Bro", alias Siri/x/xs) -> "Yes${nameSuffix()}?"
         // then listen for the command.
@@ -5919,7 +6056,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         wakeBackoffMs = WAKE_RESTART_MS
 
         when (val verdict = Comprehension.judge(
-            this, commandAlts, strippedScores, lastTopic
+            this, commandAlts,
+            if (commandScores.size == commandAlts.size) {
+                commandScores
+            } else emptyList(),
+            lastTopic
         )) {
             is Comprehension.Verdict.Act -> {
                 handleUserText(verdict.text, heard)
@@ -5968,9 +6109,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         verdict.heard.ifBlank { heard }
                     pendingCorrectionAt =
                         SystemClock.elapsedRealtime()
-                    say("I heard \"${verdict.heard}\"${nameSuffix()}, but I " +
-                        "did not understand. What did you mean? " +
-                        "Say the correct phrase and I will learn it.")
+                    say("I heard \"${verdict.heard}\", but I do " +
+                        "not understand. What did you mean?")
                     showCaption(
                         "Not understood — what did you mean? " +
                             "Say it correct, I learn it.", 10000)

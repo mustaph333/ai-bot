@@ -29,6 +29,12 @@ object PhoneControl {
         object Recents : Command()
         object ReadScreen : Command()
         data class OpenThenTap(val app: String, val target: String) : Command()
+        /** "open instagram and scroll down" — two real steps,
+         *  executed and verified in order, never brain chat. */
+        data class OpenThenScroll(
+            val app: String, val down: Boolean,
+            val horizontal: Boolean = false
+        ) : Command()
         data class WhatsAppSend(val name: String, val message: String) : Command()
         /** Tap the send button of the current chat/app (confirm first). */
         object SendCurrent : Command()
@@ -107,6 +113,26 @@ object PhoneControl {
             )
         }
 
+        // Open app, then scroll: "open instagram and scroll
+        // down", "open instagram then swipe up" (video bug:
+        // this fell to the brain, which claimed done while
+        // the home screen was still showing).
+        Regex(
+            """^(?:please )?(?:can you )?(?:open|launch|start) (.+?) (?:and|then) (?:scroll|swipe) (down|up|left|right)(?: .*)?$"""
+        ).find(t)?.let { m ->
+            val app = AppCommands.normalizeAppName(
+                m.groupValues[1]
+                    .removeSuffix(" from the screen")
+                    .removeSuffix(" from screen"))
+            if (app.isNotBlank()) {
+                return when (m.groupValues[2]) {
+                    "down" -> Command.OpenThenScroll(app, true)
+                    "up" -> Command.OpenThenScroll(app, false)
+                    "right" -> Command.OpenThenScroll(app, true, true)
+                    else -> Command.OpenThenScroll(app, false, true)
+                }
+            }
+        }
         // Open app, then tap: "open whatsapp and tap chats".
         Regex("""^(?:open|launch|start) (.+?) (?:and|then) (?:tap|click|press) (.+)$""")
             .find(t)?.let { m ->
@@ -159,13 +185,25 @@ object PhoneControl {
                 "open recents", "recent"
             )
         ) return Command.Recents
-        if (t in setOf("scroll down", "swipe down", "scroll")) {
+        if (t in setOf(
+                "scroll down", "swipe down", "scroll",
+                "scroll for me", "can you scroll",
+                "can you scroll for me", "scroll please",
+                "keep scrolling", "scroll more", "next",
+                "next reel", "next video"
+            )
+        ) {
             return Command.Scroll(down = true)
         }
-        if (t in setOf("scroll up", "swipe up")) {
+        if (t in setOf(
+                "scroll up", "swipe up", "previous",
+                "previous reel", "go back up"
+            )
+        ) {
             return Command.Scroll(down = false)
         }
-        Regex("""^(?:scroll|swipe) (down|up|left|right)(?: .*)?$""")
+        Regex(
+            """^(?:can you )?(?:scroll|swipe) (down|up|left|right)(?: for me| please)?$""")
             .find(t)?.let { m ->
                 return when (m.groupValues[1]) {
                     "down" -> Command.Scroll(down = true)

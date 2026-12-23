@@ -1,6 +1,6 @@
 {
-  "versionName": "2026.12.22.9",
-  "versionCode": 51,
+  "versionName": "2026.12.22.10",
+  "versionCode": 52,
   "apkUrl": "https://github.com/mustaph333/ai-bot/releases/latest/download/bro.apk",
-  "notes": "In-app Update button: check GitHub, download APK, Android installer confirms. Key/settings preserved (same package id, install over old, never uninstall first)."
+  "notes": "Video fixes + update fix: compound open+scroll parsed and verified (foreground/screen must change before Bro says done), real centre swipe with retry, no Rice name, short replies, silent pause, smaller orb halo not parked at top. Workflow publishes bro.apk Release so in-app Update works. Install over old, key/settings stay."
 }

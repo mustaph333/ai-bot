@@ -25,15 +25,27 @@ import java.net.URL
  * - The new APK must be signed with the same key as the
  *   installed one, or Android refuses the update.
  *
- * Update source, in order:
+ * Update source: BOTH are read and the newer one wins —
  * 1. Latest GitHub Release of mustaph333/ai-bot — the
  *    first .apk asset (prefer one named bro*.apk). Tag
- *    carries the version, e.g. bro-2026.12.22.4; release
- *    notes may carry "versionCode: 46".
+ *    carries the version, e.g. bro-2026.12.22.10; release
+ *    notes carry "versionCode: 52". The build workflow
+ *    publishes this release (asset bro.apk) on every
+ *    successful build, so releases/latest/download/bro.apk
+ *    is a public, no-login download.
  * 2. phone-cat/version.json in the same repo:
- *    {"versionName":"2026.12.22.4","versionCode":46,
+ *    {"versionName":"2026.12.22.10","versionCode":52,
  *     "apkUrl":"https://github.com/.../bro.apk"}
- * If neither answers, the UI says so — no fake "up to date".
+ * Actions artifacts are NOT an update source: GitHub
+ * requires a login/token for artifact downloads, so an
+ * artifact-only build can never update in-app. That was
+ * the old bare "Download failed (HTTP 404)": version.json
+ * already named the new version, but no Release existed
+ * yet, so its apkUrl 404'd. Now the APK link is checked
+ * before any download is offered, and a missing release
+ * is explained in plain words with the manual route.
+ * If neither source answers, the UI says so — no fake
+ * "up to date".
  */
 object BroUpdater {
 
@@ -42,6 +54,9 @@ object BroUpdater {
     private const val VERSION_JSON =
         "https://raw.githubusercontent.com/mustaph333/ai-bot" +
             "/main/phone-cat/version.json"
+    private const val LATEST_APK =
+        "https://github.com/mustaph333/ai-bot/releases" +
+            "/latest/download/bro.apk"
 
     data class UpdateInfo(
         val versionName: String,
@@ -139,26 +154,70 @@ object BroUpdater {
         val version = extractVersion(
             root.optString("versionName")) ?: return null
         val url = root.optString("apkUrl")
-        if (url.isBlank()) return null
+            .ifBlank { LATEST_APK }
         return UpdateInfo(
             version, root.optLong("versionCode", 0L), url)
+    }
+
+    /** True when the APK link really answers (HEAD, then
+     *  a 1-byte ranged GET for hosts that refuse HEAD).
+     *  Stops the old trap: offering a download whose
+     *  release asset does not exist yet (HTTP 404). */
+    private fun reachable(url: String): Boolean {
+        for (method in listOf("HEAD", "GET")) {
+            try {
+                val conn = URL(url).openConnection()
+                    as HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 20000
+                conn.instanceFollowRedirects = true
+                conn.requestMethod = method
+                conn.setRequestProperty("User-Agent",
+                    "Bro-Android")
+                if (method == "GET") {
+                    conn.setRequestProperty("Range",
+                        "bytes=0-0")
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        return true
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                // Try the next method, then report false.
+            }
+        }
+        return false
     }
 
     /** Blocking network call — run off the main thread. */
     fun check(ctx: Context): CheckResult {
         Prefs.setLastUpdateCheckAt(ctx, System.currentTimeMillis())
         val errors = mutableListOf<String>()
-        val info = try {
+        val fromRel = try {
             fromRelease()
         } catch (e: Exception) {
+            // 404 here simply means: no Release published yet.
             errors += "release: ${e.message ?: "no answer"}"
             null
-        } ?: try {
+        }
+        val fromJson = try {
             fromVersionJson()
         } catch (e: Exception) {
             errors += "version file: ${e.message ?: "no answer"}"
             null
-        } ?: return CheckResult.Failed(
+        }
+        // Newer of the two wins, so a lagging release can
+        // never hide a newer version.json (or the reverse).
+        val info = listOfNotNull(fromRel, fromJson)
+            .maxWithOrNull { a, b ->
+                val byName = compareVersions(
+                    a.versionName, b.versionName)
+                if (byName != 0) byName
+                else a.versionCode.compareTo(b.versionCode)
+            } ?: return CheckResult.Failed(
             "Could not check GitHub (${errors.joinToString("; ")}). " +
                 "No update was downloaded. Check internet and " +
                 "tap Update again.")
@@ -166,11 +225,24 @@ object BroUpdater {
             info.versionName, currentVersionName(ctx)) > 0
         val newerByCode = info.versionCode > 0 &&
             info.versionCode > currentVersionCode(ctx)
-        return if (newerByName || newerByCode) {
-            CheckResult.Newer(info)
-        } else {
-            CheckResult.UpToDate(info.versionName)
+        if (!newerByName && !newerByCode) {
+            return CheckResult.UpToDate(info.versionName)
         }
+        if (!reachable(info.apkUrl)) {
+            return CheckResult.Failed(
+                "Bro ${info.versionName} exists, but its " +
+                    "download is not published yet (no GitHub " +
+                    "Release bro.apk — that was the old " +
+                    "HTTP 404). Nothing was downloaded; this " +
+                    "version keeps working. Try Update again " +
+                    "after the release is published, or " +
+                    "install manually: GitHub repo " +
+                    "mustaph333/ai-bot → Actions → latest " +
+                    "green build → Artifacts → " +
+                    "xs-phone-cat-apk → install over this " +
+                    "Bro (never uninstall first).")
+        }
+        return CheckResult.Newer(info)
     }
 
     /**
@@ -198,7 +270,18 @@ object BroUpdater {
             val code = conn.responseCode
             if (code !in 200..299) {
                 throw IllegalStateException(
-                    "Download failed (HTTP $code).")
+                    if (code == 404) {
+                        "Bro ${info.versionName} download is " +
+                            "not published yet (no GitHub " +
+                            "Release bro.apk, HTTP 404). " +
+                            "Try Update again after the " +
+                            "release is published, or install " +
+                            "manually from GitHub Actions → " +
+                            "latest green build → Artifacts → " +
+                            "xs-phone-cat-apk, over this Bro."
+                    } else {
+                        "Download failed (HTTP $code)."
+                    })
             }
             val total = conn.contentLengthLong
             conn.inputStream.use { input ->

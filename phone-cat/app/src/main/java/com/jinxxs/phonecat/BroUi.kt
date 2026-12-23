@@ -550,14 +550,14 @@ class BroFloatingOrbView(context: Context) : View(context) {
         // Soft outer glow.
         paint.style = Paint.Style.FILL
         paint.shader = RadialGradient(
-            cx, cy, orbR * 2.1f,
-            Color.argb(110, Color.red(color),
+            cx, cy, orbR * 1.45f,
+            Color.argb(55, Color.red(color),
                 Color.green(color), Color.blue(color)),
             Color.argb(0, Color.red(color),
                 Color.green(color), Color.blue(color)),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, orbR * 2.1f, paint)
+        canvas.drawCircle(cx, cy, orbR * 1.45f, paint)
         paint.shader = null
 
         // Expanding rings while listening/speaking.
@@ -568,7 +568,7 @@ class BroFloatingOrbView(context: Context) : View(context) {
             for (i in 0 until 2) {
                 val phase =
                     ((now + i * 700L) % 1400L) / 1400f
-                val ringR = orbR + phase * 16f * d *
+                val ringR = orbR + phase * 9f * d *
                     (0.6f + level)
                 paint.strokeWidth = 2f * d
                 paint.color = Color.argb(

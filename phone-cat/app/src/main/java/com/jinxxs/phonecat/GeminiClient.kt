@@ -56,6 +56,12 @@ object GeminiClient {
         or move calendar events, search YouTube or the web, take
         dictation, edit text, timers, reminders, alarms, tap, type,
         scroll, read the screen, answer questions) — never pretend.
+        PHONE ACTIONS: you cannot open apps, scroll, tap or
+        close anything — the phone does that and verifies it.
+        NEVER claim an app is open, scrolled or closed, and
+        never say "done" for a phone action. If asked for one
+        here, say one short line that you could not do it and
+        to say it again as a command.
         Safety: Bro asks before sending, deleting, paying or
         posting, and never reads or types password fields. Never
         ask for passwords, keys, card numbers or codes. If the user
@@ -74,8 +80,10 @@ object GeminiClient {
         verdict first. Answer EXACTLY what was asked, 1-3 short
         sentences, no lists/markdown/emoji (read aloud). Never
         invent facts; unclear = one short checking question. Never
-        assume the user's name, place, job or interests. Never ask
-        for or repeat passwords, keys or codes.
+        assume the user's name, place, job or interests. Never
+        claim a phone action (open/scroll/tap/close) is done —
+        you cannot do those. Never ask for or repeat passwords,
+        keys or codes.
     """.trimIndent()
 
     /**
@@ -210,7 +218,8 @@ object GeminiClient {
             if (userName.isNotBlank()) {
                 append("\n\nThe user's name is ")
                     .append(userName)
-                    .append(". Use it naturally, not every line.")
+                    .append(". Use it rarely, not every line. " +
+                        "Never call him Rice or Rais.")
             }
             if (chatFocus) {
                 // Free talk overrides human/short/fast length:

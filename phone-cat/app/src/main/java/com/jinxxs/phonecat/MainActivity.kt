@@ -112,7 +112,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 "install unknown apps. Installing over this " +
                 "version keeps your key, name, memory and " +
                 "settings. Never uninstall first: uninstalling " +
-                "deletes them.",
+                "deletes them. If Bro says the download is " +
+                "not published yet, no GitHub Release exists " +
+                "for that build — install it manually from " +
+                "GitHub Actions → Artifacts, over this Bro.",
             13f, Color.rgb(190, 215, 255)))
         val updateStatusView = label(
             "Installed version $versionText. Tap Update to check.",

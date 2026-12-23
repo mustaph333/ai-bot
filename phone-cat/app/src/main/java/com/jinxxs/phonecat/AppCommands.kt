@@ -187,13 +187,21 @@ object AppCommands {
 
         val match = Regex("^(open|launch|start|run|go to) (.+)$")
             .find(text) ?: return null
+        // "open instagram from the screen / home screen" is a
+        // plain open (video bug: it fell to the brain).
+        val target = match.groupValues[2]
+            .removeSuffix(" from the screen")
+            .removeSuffix(" from screen")
+            .removeSuffix(" from the home screen")
+            .removeSuffix(" on the screen")
+            .removeSuffix(" on screen").trim()
         // Keep "signal" un-normalized here so openApp can
         // prefer the real Signal app when installed, and
         // only fall back to Instagram (mishearing) otherwise.
-        val appName = if (isSignalAlias(match.groupValues[2])) {
+        val appName = if (isSignalAlias(target)) {
             "signal"
         } else {
-            normalizeAppName(match.groupValues[2])
+            normalizeAppName(target)
         }
         if (appName.isEmpty()) return null
         // A known app followed by extra context ("open whatsapp in

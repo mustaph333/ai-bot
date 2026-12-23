@@ -92,6 +92,12 @@ object Comprehension {
         "alarme" to "alarm", "alaram" to "alarm",
         "remimber" to "remember", "forgit" to "forget",
         "scrol" to "scroll", "scrool" to "scroll",
+        "school down" to "scroll down",
+        "scroll dawn" to "scroll down",
+        "scroll dan" to "scroll down",
+        "hey pro" to "hey bro", "ok pro" to "ok bro",
+        "you tub" to "youtube", "insta gramme" to "instagram",
+        "open de" to "open the", "close de" to "close the",
         "surch" to "search", "serch" to "search",
         "serach" to "search",
         "cloze" to "close", "klose" to "close",
@@ -577,6 +583,25 @@ object Comprehension {
             }
         }
         if (rows.isEmpty()) return Verdict.SayAgain(alts[0])
+        // Vocabulary re-rank: recognizer order is not truth.
+        // An alternative that parses as a clear app/command
+        // beats a garbled higher-ranked one; confidence still
+        // counts, and a close call still clarifies below.
+        fun vocabBoost(norm: String): Double {
+            var boost = 0.0
+            val intent = classify(norm, lastTopic)
+            if (intent != Intent.CHAT &&
+                intent != Intent.COMMAND_UNKNOWN
+            ) boost += 0.18
+            if (AppCommands.parseOpenCommand(norm) != null ||
+                PhoneControl.parse(norm) != null
+            ) boost += 0.15
+            if (looksGarbled(norm)) boost -= 0.35
+            return boost
+        }
+        rows.sortByDescending { row ->
+            (row.third?.toDouble() ?: 0.5) + vocabBoost(row.second)
+        }
         val topRaw = rows[0].first
         val top = rows[0].second
         val topIntent = classify(top, lastTopic)
@@ -641,13 +666,27 @@ object Comprehension {
                 }
             ) return clarifyOrSayAgain()
         }
-        // Clear command but very low confidence + a different
-        // candidate exists: confirm before acting.
-        if (topScore != null && topScore < 0.35f) {
+        // Command below solid confidence: confirm the exact
+        // understood command before acting — never act on a
+        // maybe. Candidate may equal top ("did you mean open
+        // instagram?"); yes then executes it and learns.
+        if (topScore != null && topScore < 0.55f &&
+            topIntent != Intent.CHAT &&
+            topIntent != Intent.QUESTION
+        ) {
             val cand = rivalCandidate() ?: candidateFor(ctx, top)
-            if (cand != null && cand != top) {
-                return Verdict.Clarify(topRaw, cand)
-            }
+            return Verdict.Clarify(
+                topRaw, if (cand != null && cand != top) cand
+                else top)
+        }
+        // No score and alternatives disagree on the words of
+        // a command: ask, do not pick one silently.
+        if (topScore == null && rivals.isNotEmpty() &&
+            topIntent != Intent.CHAT &&
+            topIntent != Intent.QUESTION &&
+            rivals.any { it.second != top }
+        ) {
+            return Verdict.Clarify(topRaw, top)
         }
         return Verdict.Act(top, topIntent)
     }
