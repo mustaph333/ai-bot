@@ -56,7 +56,9 @@ never starts the microphone or screen session by itself.
 Read-screen stays on the phone; agent tasks may send masked
 screen labels (never passwords) to Gemini with your key.
 
-Version **2026.12.22.5** (code 47). Updating over an older
+Start is one Allow flow (Start session -> Allow -> overlay/mic Allow -> session starts). Floating bar: compact, opaque, only while a session is on and only over other apps.
+
+Version **2026.12.22.6** (code 48). Updating over an older
 install keeps your Gemini key, name, learned memory, accent
 memory, favourite apps and settings — the package id is
 unchanged on purpose.
@@ -82,8 +84,8 @@ version code), then opens Android's installer.
   installed one or Android refuses it. If the check or
   download fails, Bro says why and nothing is installed.
 - Publishing an update: build the APK, attach it to a
-  GitHub Release tagged e.g. `bro-2026.12.22.5` (asset
-  named `bro.apk`, notes may include `versionCode: 46`),
+  GitHub Release tagged e.g. `bro-2026.12.22.6` (asset
+  named `bro.apk`, notes may include `versionCode: 48`),
   and bump `phone-cat/version.json` to match.
 
 ## First run

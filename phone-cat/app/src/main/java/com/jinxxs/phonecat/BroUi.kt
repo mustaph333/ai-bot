@@ -183,6 +183,11 @@ class BroListeningBarView(context: Context) : View(context) {
             if (status == BroStatus.SPEAKING) invalidate()
         }
 
+    /** Compact overlay form (76dp): smaller orb/text, one
+     *  transcript line. Home screen keeps the full bar. */
+    var compact: Boolean = false
+        set(value) { field = value; invalidate() }
+
     /** Stop square is shown only while a session can end. */
     var stopVisible: Boolean = false
         set(value) {
@@ -229,8 +234,9 @@ class BroListeningBarView(context: Context) : View(context) {
     /** True when a tap at (x, y) hits the stop button. */
     fun isStopTap(x: Float, y: Float): Boolean {
         if (!stopVisible) return false
-        val r = context.dp(26f)
-        val cx = width - context.dp(44f)
+        val r = context.dp(if (compact) 20f else 26f)
+        val cx = width -
+            context.dp(if (compact) 36f else 44f)
         val cy = height / 2f
         val dx = x - cx
         val dy = y - cy
@@ -245,19 +251,25 @@ class BroListeningBarView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
         val d = resources.displayMetrics.density
 
-        // Dark navy rounded bar.
+        // Dark navy rounded bar. Reset alpha/style first:
+        // the waveform sets paint alpha < 255, and a reused
+        // paint made the whole bar translucent next frame
+        // (the see-through overlap in the .5 screenshots).
+        paint.alpha = 255
+        paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
             0f, 0f, 0f, h,
             Color.rgb(16, 28, 58), Color.rgb(7, 13, 32),
             Shader.TileMode.CLAMP
         )
         val bar = RectF(1f, 1f, w - 1f, h - 1f)
-        canvas.drawRoundRect(bar, 28f * d, 28f * d, paint)
+        val corner = if (compact) 22f * d else 28f * d
+        canvas.drawRoundRect(bar, corner, corner, paint)
         paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.2f * d
         paint.color = Color.argb(110, 120, 180, 255)
-        canvas.drawRoundRect(bar, 28f * d, 28f * d, paint)
+        canvas.drawRoundRect(bar, corner, corner, paint)
         paint.style = Paint.Style.FILL
 
         val active = status == BroStatus.LISTENING ||
@@ -271,12 +283,13 @@ class BroListeningBarView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
 
         // Glowing orb, left.
-        val orbCx = 58f * d
+        val orbCx = if (compact) 40f * d else 58f * d
         val orbCy = h / 2f
         val pulse = if (active) {
             1f + 0.05f * sin(now / 300.0).toFloat()
         } else 1f
-        val orbR = 34f * d * pulse * (1f + level * 0.18f)
+        val orbR = (if (compact) 23f else 34f) * d *
+            pulse * (1f + level * 0.18f)
         val color = accent()
         paint.shader = RadialGradient(
             orbCx, orbCy, orbR * 1.9f,
@@ -307,24 +320,27 @@ class BroListeningBarView(context: Context) : View(context) {
         paint.style = Paint.Style.FILL
 
         // Text column: status, waveform, transcript.
-        val textX = 112f * d
-        val stopReserve = if (stopVisible) 84f * d else 20f * d
+        val textX = if (compact) 76f * d else 112f * d
+        val stopReserve = if (stopVisible)
+            (if (compact) 64f else 84f) * d else 20f * d
         val textRight = w - stopReserve
-        statusPaint.textSize = 15f * d
-        val statusY = 34f * d
+        statusPaint.textSize =
+            (if (compact) 13.5f else 15f) * d
+        val statusY = if (compact) 23f * d else 34f * d
         canvas.drawText(label(), textX, statusY, statusPaint)
         val labelWidth = statusPaint.measureText(label())
         paint.color = color
         canvas.drawCircle(
             textX + labelWidth + 12f * d, statusY - 5f * d,
             4f * d, paint)
-        detailPaint.textSize = 11.5f * d
+        detailPaint.textSize =
+            (if (compact) 10.5f else 11.5f) * d
         canvas.drawText(
             detail, textX + labelWidth + 24f * d, statusY,
             detailPaint)
 
         // Waveform.
-        val waveY = 56f * d
+        val waveY = if (compact) 38f * d else 56f * d
         val waveLeft = textX
         val waveRight = min(textRight, textX + 210f * d)
         val bars = 36
@@ -337,8 +353,8 @@ class BroListeningBarView(context: Context) : View(context) {
                 0.55f + 0.45f *
                     sin(now / 160.0 + i * 0.55).toFloat()
             } else 0.35f
-            val amp = (3f + 13f * frac * anim *
-                (0.45f + level)) * d
+            val amp = (3f + (if (compact) 8f else 13f) *
+                frac * anim * (0.45f + level)) * d
             val x = waveLeft + i * step + step / 2f
             canvas.drawRoundRect(
                 RectF(x - 1.1f * d, waveY - amp,
@@ -347,20 +363,21 @@ class BroListeningBarView(context: Context) : View(context) {
         }
 
         // Transcript, up to two lines, ellipsised.
-        transcriptPaint.textSize = 16.5f * d
+        transcriptPaint.textSize =
+            (if (compact) 14.5f else 16.5f) * d
         val maxWidth = textRight - textX
         val lines = wrapText(transcript, transcriptPaint, maxWidth)
-        var ty = 86f * d
-        for (line in lines.take(2)) {
+        var ty = if (compact) 62f * d else 86f * d
+        for (line in lines.take(if (compact) 1 else 2)) {
             canvas.drawText(line, textX, ty, transcriptPaint)
             ty += 21f * d
         }
 
         // Stop button: outlined circle with white square.
         if (stopVisible) {
-            val cx = w - 44f * d
+            val cx = w - (if (compact) 36f else 44f) * d
             val cy = h / 2f
-            val r = 26f * d
+            val r = (if (compact) 20f else 26f) * d
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.6f * d
             paint.color = Color.argb(170, 190, 215, 245)

@@ -2,6 +2,7 @@ package com.jinxxs.phonecat
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -62,6 +63,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var onItCard: View? = null
     private var onItDetail: TextView? = null
     private var onItButton: TextView? = null
+    // One-Allow start flow: Start -> Allow dialog (consent)
+    // -> overlay Allow -> mic Allow -> session starts.
+    // pendingStart survives the trip to system settings.
+    private var pendingStart = false
+    private var pendingResume = false
+    private var pendingHomeCommand: String? = null
+    private var consentDialogShowing = false
+    private var awaitingOverlayReturn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -160,8 +169,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 "Say \"stop\" or tap Stop to end the session.",
             13f, Color.rgb(190, 215, 255)))
         val consentBox = CheckBox(this).apply {
-            text = "I understand and consent to mic + screen " +
-                "session while Bro session is active"
+            text = "Session consent allowed (mic + screen " +
+                "while a session is active). Untick to revoke."
             setTextColor(Color.rgb(13, 35, 80))
             isChecked = Prefs.sessionConsent(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
@@ -172,27 +181,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         sessionConsentBox = consentBox
         root.addView(consentBox)
         root.addView(button("Start session") {
-            when {
-                !consentBox.isChecked ->
-                    toast("Tick consent first — mic and screen " +
-                        "stay off until you do.")
-                !Settings.canDrawOverlays(this) ->
-                    toast("Allow Bro overlay first (step 2 below).")
-                checkSelfPermission(
-                    Manifest.permission.RECORD_AUDIO) !=
-                    PackageManager.PERMISSION_GRANTED ->
-                    toast("Allow microphone first (step 2 below).")
-                else -> {
-                    Prefs.setSessionConsent(this, true)
-                    startForegroundService(
-                        Intent(this, OverlayService::class.java)
-                            .setAction(
-                                OverlayService.ACTION_START_SESSION))
-                    toast("Session on — Listening. " +
-                        "What would you like to do?")
-                    moveTaskToBack(true)
-                }
-            }
+            ensureAllowThenStart(resume = false)
         })
         root.addView(button("Pause session") {
             if (!OverlayService.isRunning) {
@@ -208,18 +197,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
         root.addView(button("Resume session") {
-            if (!consentBox.isChecked) {
-                toast("Tick consent first.")
-            } else if (!Settings.canDrawOverlays(this)) {
-                toast("Allow Bro overlay first (step 2 below).")
-            } else {
-                startForegroundService(
-                    Intent(this, OverlayService::class.java)
-                        .setAction(
-                            OverlayService.ACTION_RESUME_SESSION))
-                toast("Listening. What would you like to do?")
-                moveTaskToBack(true)
-            }
+            ensureAllowThenStart(resume = true)
         })
         root.addView(button("Stop session") {
             if (!OverlayService.isRunning) {
@@ -1033,15 +1011,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
 
         root.addView(label("4) Bro overlay on / off", 16f, Color.WHITE))
-        root.addView(button("Show Bro overlay (session off)") {
-            if (!Settings.canDrawOverlays(this)) {
-                toast("Allow floating first (step 2).")
-            } else {
-                startForegroundService(Intent(this, OverlayService::class.java))
-                toast("Overlay shown. Session off — mic off, " +
-                    "screen off. Tap Start session.")
-                moveTaskToBack(true)
-            }
+        root.addView(button("Start Bro (floating bar)") {
+            ensureAllowThenStart(resume = false)
         })
         root.addView(button("Stop Bro overlay completely") {
             stopService(Intent(this, OverlayService::class.java))
@@ -1072,10 +1043,165 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 FrameLayout.LayoutParams.MATCH_PARENT))
         })
         tts = TextToSpeech(this, this)
+        if (intent?.getBooleanExtra(
+                OverlayService.EXTRA_AUTO_START, false) == true
+        ) {
+            mainHandler.post { ensureAllowThenStart(false) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent?.getBooleanExtra(
+                OverlayService.EXTRA_AUTO_START, false) == true
+        ) {
+            ensureAllowThenStart(false)
+        }
+    }
+
+    /** One Allow flow. Tapping Start session is the ask;
+     *  one clear Allow dialog gives consent, then Android's
+     *  own Allow screens (overlay, microphone) run in order
+     *  and the session starts by itself on return. No buried
+     *  checkbox, no "step 2 below" dead ends. */
+    private fun ensureAllowThenStart(resume: Boolean) {
+        if (!Prefs.sessionConsent(this)) {
+            if (consentDialogShowing) return
+            consentDialogShowing = true
+            AlertDialog.Builder(this)
+                .setTitle("Allow Bro session?")
+                .setMessage(
+                    "While a session is on, Bro listens with " +
+                    "the microphone and, if phone control is " +
+                    "on, reads/acts on the screen only for " +
+                    "your commands.\n\nMic and screen turn " +
+                    "off when you pause or stop. Passwords " +
+                    "are never read. Send/delete/pay/post " +
+                    "always ask your yes first.")
+                .setPositiveButton("Allow") { _, _ ->
+                    consentDialogShowing = false
+                    Prefs.setSessionConsent(this, true)
+                    sessionConsentBox?.isChecked = true
+                    refreshSessionStatus()
+                    ensureAllowThenStart(resume)
+                }
+                .setNegativeButton("Not now") { _, _ ->
+                    consentDialogShowing = false
+                    pendingStart = false
+                    pendingHomeCommand = null
+                    toast("Session stays off — mic off, " +
+                        "screen off.")
+                }
+                .setOnCancelListener {
+                    consentDialogShowing = false
+                    pendingStart = false
+                    pendingHomeCommand = null
+                }
+                .show()
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            pendingStart = true
+            pendingResume = resume
+            awaitingOverlayReturn = true
+            toast("Allow Bro to float over other apps, " +
+                "then come back — Bro starts by himself.")
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                toast("Open Settings > Apps > Bro > " +
+                    "Display over other apps > Allow.")
+            }
+            return
+        }
+        if (checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStart = true
+            pendingResume = resume
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            return
+        }
+        pendingStart = false
+        startForegroundService(
+            Intent(this, OverlayService::class.java)
+                .setAction(
+                    if (resume)
+                        OverlayService.ACTION_RESUME_SESSION
+                    else OverlayService.ACTION_START_SESSION))
+        toast("Session on — Listening. " +
+            "What would you like to do?")
+        val command = pendingHomeCommand
+        pendingHomeCommand = null
+        if (command != null) {
+            mainHandler.postDelayed({
+                startForegroundService(
+                    Intent(this, OverlayService::class.java)
+                        .setAction(
+                            OverlayService.ACTION_COMMAND)
+                        .putExtra(
+                            OverlayService.EXTRA_COMMAND_TEXT,
+                            command))
+            }, 900)
+        }
+        moveTaskToBack(true)
+        mainHandler.postDelayed({ refreshHomeBar() }, 500)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults)
+        if (requestCode == 10 && pendingStart) {
+            if (grantResults.firstOrNull() ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                ensureAllowThenStart(pendingResume)
+            } else {
+                pendingStart = false
+                pendingHomeCommand = null
+                toast("Microphone not allowed — session " +
+                    "stays off. Tap Start to try again.")
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        // Bro app/settings on screen: floating bar hides
+        // (home has its own bar). No doubling, no covering.
+        OverlayService.appInForeground = true
+        if (OverlayService.isRunning) {
+            startForegroundService(
+                Intent(this, OverlayService::class.java)
+                    .setAction(
+                        OverlayService.ACTION_APP_FOREGROUND))
+        }
+        // Back from the overlay Allow screen: finish the
+        // start (mic Allow chains next if still needed).
+        if (pendingStart && awaitingOverlayReturn) {
+            awaitingOverlayReturn = false
+            if (Settings.canDrawOverlays(this)) {
+                mainHandler.post {
+                    if (pendingStart) {
+                        ensureAllowThenStart(pendingResume)
+                    }
+                }
+            } else {
+                pendingStart = false
+                pendingHomeCommand = null
+                toast("Floating not allowed yet — tap " +
+                    "Start session when ready.")
+            }
+        }
         val pending = pendingUpdateApk
         if (awaitingInstallPermission && pending != null &&
             pending.isFile && BroUpdater.canInstall(this)
@@ -1100,6 +1226,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshHomeBar()
     }
 
+    override fun onPause() {
+        super.onPause()
+        OverlayService.appInForeground = false
+        if (OverlayService.isRunning) {
+            startForegroundService(
+                Intent(this, OverlayService::class.java)
+                    .setAction(
+                        OverlayService.ACTION_APP_BACKGROUND))
+        }
+    }
+
     private fun refreshSessionStatus() {
         val view = sessionStatus ?: return
         val micAllowed = checkSelfPermission(
@@ -1121,7 +1258,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             BroSessionState.OFF ->
                 "● Session OFF\n● Mic OFF\n● Screen OFF\n" +
                     "Consent: " +
-                    (if (consent) "given" else "not given") +
+                    (if (consent) "allowed" else
+                        "tap Start, then Allow") +
                     " · Overlay: " +
                     (if (overlayAllowed) "allowed" else "needed") +
                     " · Microphone: " +
@@ -1448,46 +1586,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 false
             }
             BroSessionState.PAUSED -> {
-                startForegroundService(
-                    Intent(this, OverlayService::class.java)
-                        .setAction(
-                            OverlayService.ACTION_RESUME_SESSION))
-                mainHandler.postDelayed({ refreshHomeBar() }, 400)
+                ensureAllowThenStart(resume = true)
                 true
             }
             BroSessionState.OFF -> {
-                when {
-                    !Prefs.sessionConsent(this) -> {
-                        toast("Review mic + screen consent " +
-                            "in Settings first.")
-                        showSettings(true)
-                        false
-                    }
-                    !Settings.canDrawOverlays(this) -> {
-                        toast("Allow Bro overlay in " +
-                            "Settings first.")
-                        showSettings(true)
-                        false
-                    }
-                    checkSelfPermission(
-                        Manifest.permission.RECORD_AUDIO) !=
-                        PackageManager.PERMISSION_GRANTED -> {
-                        toast("Allow microphone in " +
-                            "Settings first.")
-                        showSettings(true)
-                        false
-                    }
-                    else -> {
-                        startForegroundService(
-                            Intent(this,
-                                OverlayService::class.java)
-                                .setAction(OverlayService
-                                    .ACTION_START_SESSION))
-                        mainHandler.postDelayed(
-                            { refreshHomeBar() }, 500)
-                        true
-                    }
-                }
+                ensureAllowThenStart(resume = false)
+                true
             }
         }
     }
@@ -1508,6 +1612,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     Manifest.permission.RECORD_AUDIO) !=
                     PackageManager.PERMISSION_GRANTED)
         ) {
+            pendingHomeCommand = command
             homeSessionToggle()
             return
         }

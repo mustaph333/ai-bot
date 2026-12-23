@@ -39,6 +39,9 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
+import android.view.View
+import android.view.View
 import android.view.WindowManager
 import java.util.Locale
 import kotlin.math.abs
@@ -317,6 +320,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "com.jinxxs.phonecat.RESUME_SESSION"
         const val ACTION_STOP_SESSION =
             "com.jinxxs.phonecat.STOP_SESSION"
+        const val ACTION_APP_FOREGROUND =
+            "com.jinxxs.phonecat.APP_FOREGROUND"
+        const val ACTION_APP_BACKGROUND =
+            "com.jinxxs.phonecat.APP_BACKGROUND"
+        const val EXTRA_AUTO_START = "auto_start"
+        /** True while Bro's own app/settings is on screen:
+         *  the floating bar hides there (the home screen has
+         *  its own bar) and only floats over other apps. */
+        @Volatile var appInForeground = false
         const val EXTRA_SPEAK_TEXT = "speak_text"
         /** True while the Bro overlay service is alive. */
         @Volatile var isRunning = false
@@ -454,6 +466,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             ACTION_STOP_SESSION -> handler.post {
                 if (!destroyed) endSession(speak = true)
             }
+            ACTION_APP_FOREGROUND -> handler.post {
+                appInForeground = true
+                updateOverlayVisibility()
+            }
+            ACTION_APP_BACKGROUND -> handler.post {
+                appInForeground = false
+                updateOverlayVisibility()
+            }
             ACTION_TEST_WAKE, ACTION_TEST_HEARING ->
                 handler.post { testHearing() }
             ACTION_INTRO -> handler.post {
@@ -463,7 +483,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         "Start session first — review mic/screen " +
                             "consent on the start screen.",
                         8000)
-                    openSettings()
+                    openSettings(autoStart = true)
                 } else {
                     if (sessionState != BroSessionState.ACTIVE) {
                         startSession(runIntro = true)
@@ -664,7 +684,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 "Session off — Mic off · Screen off. " +
                     "Review consent on the start screen first.",
                 8000)
-            openSettings()
+            openSettings(autoStart = true)
             return
         }
         val micGranted = checkSelfPermission(
@@ -677,13 +697,13 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 "Microphone permission is off — session not " +
                     "started. Allow microphone on the start screen.",
                 8000)
-            openSettings()
+            openSettings(autoStart = true)
             return
         }
         if (!Settings.canDrawOverlays(this)) {
             sessionState = BroSessionState.OFF
             updateSessionUi()
-            openSettings()
+            openSettings(autoStart = true)
             return
         }
         sessionState = BroSessionState.ACTIVE
@@ -789,7 +809,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         refreshListeningVisual()
         showCaption(
             "Session ended — Mic off · Screen off. " +
-                "Tap Start session when you are ready.",
+                "Open Bro and tap Start session.",
             9000)
         if (speak && wasActive) {
             say("Session ended. Microphone and screen are off.")
@@ -808,6 +828,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     "Tap to start a session"
             }
         }
+        updateOverlayVisibility()
         updateNotification()
     }
 
@@ -917,12 +938,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      *  long-press = settings. It never moves and nothing
      *  is drawn over it. */
     private fun showOrb() {
-        orbView = BroListeningBarView(this)
+        orbView = BroListeningBarView(this).apply {
+            compact = true
+            visibility = View.GONE
+        }
         val d = resources.displayMetrics.density
         val screenWidth = resources.displayMetrics.widthPixels
         orbParams = WindowManager.LayoutParams(
             screenWidth - (24 * d).toInt(),
-            (118 * d).toInt(),
+            (76 * d).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -963,6 +987,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
         wm.addView(orbView, orbParams)
         updateSessionUi()
+        updateOverlayVisibility()
     }
 
     /**
@@ -980,11 +1005,24 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun openSettings() {
+    private fun openSettings(autoStart: Boolean = false) {
         startActivity(
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(EXTRA_AUTO_START, autoStart)
         )
+    }
+
+    /** Floating bar rules: only while a session is on
+     *  (active/paused), only over OTHER apps — never idle
+     *  covering the bottom of the screen, never doubled
+     *  over Bro's own home/settings. */
+    private fun updateOverlayVisibility() {
+        if (!::orbView.isInitialized) return
+        orbView.visibility =
+            if (sessionState != BroSessionState.OFF &&
+                !appInForeground
+            ) View.VISIBLE else View.GONE
     }
 
     private fun backToIdle(delayMs: Long) {
