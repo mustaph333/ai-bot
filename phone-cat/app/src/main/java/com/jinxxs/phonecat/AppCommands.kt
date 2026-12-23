@@ -98,6 +98,13 @@ object AppCommands {
         "playstore" to "play store", "google play store" to "play store",
         "watch app" to "whatsapp", "u tube" to "youtube",
         "tick tock" to "tiktok", "insta" to "instagram",
+        // Recognizer hears "Instagram" as "signal" (user bug
+        // 2026-12-23) and splits it as "insta gram". "signal"
+        // only falls back to Instagram when the real Signal
+        // app is not installed — see openApp/packageForApp.
+        "signal" to "instagram", "insta-gram" to "instagram",
+        "instgram" to "instagram", "instegram" to "instagram",
+        "instagrm" to "instagram", "insta gram app" to "instagram",
         "messanger" to "messenger", "chrom" to "chrome",
         "g mail" to "gmail", "spotifi" to "spotify",
         "netflex" to "netflix", "calc" to "calculator",
@@ -135,6 +142,8 @@ object AppCommands {
      *   "open the whatsapp app"    -> "whatsapp"
      *   "open whats app"           -> "whatsapp"   (mishearing)
      *   "open whatsap please"      -> "whatsapp"   (mishearing)
+   *   "open signal"              -> "instagram"  (mishearing)
+   *   "open insta gram"          -> "instagram"  (mishearing)
      *   "please open whatsapp"     -> "whatsapp"
      *   "can you open whatsapp"    -> "whatsapp"   (polite command)
      *   "how do i open whatsapp"   -> null         (question -> brain)
@@ -178,13 +187,20 @@ object AppCommands {
 
         val match = Regex("^(open|launch|start|run|go to) (.+)$")
             .find(text) ?: return null
-        val appName = normalizeAppName(match.groupValues[2])
+        // Keep "signal" un-normalized here so openApp can
+        // prefer the real Signal app when installed, and
+        // only fall back to Instagram (mishearing) otherwise.
+        val appName = if (isSignalAlias(match.groupValues[2])) {
+            "signal"
+        } else {
+            normalizeAppName(match.groupValues[2])
+        }
         if (appName.isEmpty()) return null
         // A known app followed by extra context ("open whatsapp in
         // python", "open chrome and search news") is a question/task
         // for the brain, not a plain app-open. Unknown names are
         // allowed up to 3 words so fuzzy home-screen labels still work.
-        val known = appName in KNOWN
+        val known = appName in KNOWN || appName == "signal"
         if (!known) {
             val knownPrefix = KNOWN.keys
                 .filter { appName.startsWith("$it ") }
@@ -203,6 +219,10 @@ object AppCommands {
      *  without launching — for close/force-stop. Known map
      *  first (installed check), then fuzzy launcher label. */
     fun packageForApp(context: Context, rawName: String): Pair<String, String>? {
+        // Real Signal installed wins over the Instagram alias.
+        if (isSignalAlias(rawName) && isInstalled(context, SIGNAL_PACKAGE)) {
+            return SIGNAL_PACKAGE to "Signal"
+        }
         val name = normalizeAppName(rawName)
         if (name.isBlank()) return null
         val pm = context.packageManager
@@ -219,6 +239,11 @@ object AppCommands {
     }
 
     fun openApp(context: Context, rawName: String): String? {
+        // "open signal": real Signal if installed, else the
+        // recognizer meant Instagram (normalizeAppName alias).
+        if (isSignalAlias(rawName) && isInstalled(context, SIGNAL_PACKAGE)) {
+            return if (launchPackage(context, SIGNAL_PACKAGE)) "Signal" else null
+        }
         val name = normalizeAppName(rawName)
         if (name.isEmpty()) return null
         val pm = context.packageManager
@@ -253,8 +278,7 @@ object AppCommands {
         val candidates = KNOWN[name]
         if (candidates != null) {
             for (pkg in candidates) {
-                val intent = pm.getLaunchIntentForPackage(pkg) ?: continue
-                if (launch(context, intent)) return DISPLAY[name] ?: name
+                if (launchPackage(context, pkg)) return DISPLAY[name] ?: name
             }
             // Known app but not installed: still try fuzzy (e.g. a clone),
             // otherwise report not found below.
@@ -262,8 +286,138 @@ object AppCommands {
 
         // 3) Fuzzy match over installed launcher apps by label.
         val match = fuzzyLauncherApp(context, name) ?: return null
-        val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return null
-        return if (launch(context, intent)) match.loadLabel(pm).toString() else null
+        return if (launchPackage(context, match.activityInfo.packageName)) {
+            match.loadLabel(pm).toString()
+        } else null
+    }
+
+    private const val SIGNAL_PACKAGE = "org.thoughtcrime.securesms"
+
+    private fun isSignalAlias(rawName: String): Boolean {
+        val cleaned = rawName.lowercase(Locale.US).trim()
+            .trim('.', '!', '?').replace(Regex("\\s+"), " ")
+            .removePrefix("the ").removeSuffix(" app").trim()
+        return cleaned == "signal"
+    }
+
+    private fun isInstalled(context: Context, pkg: String): Boolean = try {
+        context.packageManager.getPackageInfo(pkg, 0); true
+    } catch (_: Exception) { false }
+
+    /**
+     * Launch a package reliably: normal launch intent first,
+     * then an explicit MAIN/LAUNCHER component query (some
+     * apps return no launch intent yet have a launcher
+     * activity), so a known app never silently fails to open.
+     */
+    private fun launchPackage(context: Context, pkg: String): Boolean {
+        val pm = context.packageManager
+        pm.getLaunchIntentForPackage(pkg)?.let {
+            if (launch(context, it)) return true
+        }
+        val query = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+        val activity = try {
+            pm.queryIntentActivities(query, PackageManager.MATCH_ALL)
+                .firstOrNull()?.activityInfo
+        } catch (_: Exception) { null } ?: return false
+        val explicit = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClassName(pkg, activity.name)
+        return launch(context, explicit)
+    }
+
+
+    /**
+     * Closest INSTALLED launcher app to a spoken name that did
+     * not open — for "did you mean X?" instead of a dead
+     * "not found". Fuzzy over real labels on this phone:
+     * edit-distance similarity, common prefix, containment
+     * and consonant skeleton (accent: vowels dropped, so
+     * "instgram"/"watsap"-style hearings still land close).
+     * Returns the display label, or null when nothing is
+     * close enough to offer honestly. A generic "open
+     * something/app" suggests the user's favourite app.
+     */
+    fun closestInstalledApp(
+        context: Context,
+        rawName: String,
+        favourites: List<String> = emptyList()
+    ): String? {
+        val name = normalizeAppName(rawName)
+        if (name.isBlank()) return null
+        val pm = context.packageManager
+        val query = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+        val labels = try {
+            pm.queryIntentActivities(query, PackageManager.MATCH_ALL)
+        } catch (_: Exception) { return null }
+            .filter { it.activityInfo.packageName != context.packageName }
+            .map { it.loadLabel(pm).toString().trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.US) }
+        if (labels.isEmpty()) return null
+        if (name in setOf("something", "anything", "app",
+                "application", "that app", "this app")) {
+            return favourites.firstOrNull { fav ->
+                labels.any { it.equals(fav, ignoreCase = true) }
+            } ?: labels.firstOrNull {
+                it.equals(favourites.firstOrNull() ?: "",
+                    ignoreCase = true)
+            }
+        }
+        fun compact(v: String) = v.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]"), "")
+        fun skeleton(v: String) = compact(v)
+            .filter { it !in "aeiou" }
+        fun similarity(a: String, b: String): Double {
+            if (a.isEmpty() || b.isEmpty()) return 0.0
+            if (a == b) return 1.0
+            val dist = editDistance(a, b)
+            var score = 1.0 - dist.toDouble() / maxOf(a.length, b.length)
+            val prefix = a.commonPrefixWith(b).length
+            if (prefix >= 3) {
+                score = maxOf(score,
+                    0.55 + 0.45 * prefix / maxOf(a.length, b.length))
+            }
+            if (a.contains(b) || b.contains(a)) {
+                score = maxOf(score, 0.75)
+            }
+            return score
+        }
+        val target = compact(name)
+        if (target.length < 3) return null
+        var best: String? = null
+        var bestScore = 0.0
+        for (label in labels) {
+            val labelCompact = compact(label)
+            var score = maxOf(
+                similarity(target, labelCompact),
+                similarity(skeleton(name), skeleton(label)) * 0.92
+            )
+            // Favourite apps win near-ties: he opens them most.
+            if (favourites.any { it.equals(label, true) }) score += 0.03
+            if (score > bestScore) {
+                bestScore = score; best = label
+            }
+        }
+        return if (bestScore >= 0.52) best else null
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1)
+            cur[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1,
+                    prev[j - 1] + cost)
+            }
+            prev = cur
+        }
+        return prev[b.length]
     }
 
     private fun fuzzyLauncherApp(context: Context, name: String): ResolveInfo? {

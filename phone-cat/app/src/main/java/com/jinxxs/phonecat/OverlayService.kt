@@ -45,10 +45,13 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Bro overlay: a clean professional orb/bar (BroOrbView)
- * showing Idle / Listening / Thinking / Speaking / Paused,
- * privacy indicators, Pause/Stop session controls and a
- * transcript caption under it. No character.
+ * Bro overlay outside the app: ONLY a small circular
+ * animated orb — no bar, no text, no buttons (the long
+ * bottom bar covered the screen and could not be moved).
+ * Status shows as orb colour/animation. Drag = move
+ * (snaps to the nearest edge, position saved),
+ * tap = pause/resume, double-tap = stop session,
+ * long-press = settings. No character.
  *
  * Skydive-style session model:
  *  - Session OFF: microphone off, screen session off. Bro does
@@ -64,12 +67,11 @@ import kotlin.math.abs
 class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     private lateinit var wm: WindowManager
-    private lateinit var orbView: BroListeningBarView
+    private lateinit var orbView: BroFloatingOrbView
     private lateinit var orbParams: WindowManager.LayoutParams
-    // One overlay window only: the bottom listening bar.
-    // Caption text lives inside the bar (transcript), and
-    // Pause/Resume/Stop are tap / stop-square on the bar,
-    // so nothing ever overlaps anything else.
+    // One overlay window only: the circular orb. Heard/
+    // understood text is accessibility-only (never drawn
+    // outside the app); the home screen keeps its bar.
     private var captionHideRunnable: Runnable? = null
 
     private var tts: TextToSpeech? = null
@@ -244,7 +246,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     if (sessionState == BroSessionState.PAUSED) {
                         showCaption(
                             "Session paused — Mic paused · " +
-                                "Screen paused. Tap Resume.",
+                                "Screen paused. Tap the orb to resume.",
                             6000)
                     }
                 }
@@ -256,7 +258,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     if (sessionState == BroSessionState.PAUSED) {
                         showCaption(
                             "Session paused — Mic paused · " +
-                                "Screen paused. Tap Resume.",
+                                "Screen paused. Tap the orb to resume.",
                             6000)
                     }
                 }
@@ -291,7 +293,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                                 showCaption(
                                     "Session paused — battery low. " +
                                         "Mic paused · Screen paused. " +
-                                        "Plug in, then tap Resume.",
+                                        "Plug in, then tap the orb.",
                                     7000)
                             }
                         }
@@ -324,7 +326,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "com.jinxxs.phonecat.APP_BACKGROUND"
         const val EXTRA_AUTO_START = "auto_start"
         /** True while Bro's own app/settings is on screen:
-         *  the floating bar hides there (the home screen has
+         *  the floating orb hides there (the home screen has
          *  its own bar) and only floats over other apps. */
         @Volatile var appInForeground = false
         const val EXTRA_SPEAK_TEXT = "speak_text"
@@ -747,7 +749,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val suffix = if (reason.isBlank()) "" else " ($reason)"
         showCaption(
             "Session paused$suffix — Mic paused · " +
-                "Screen paused. Tap Resume or Stop.",
+                "Screen paused. Tap orb to resume, double-tap to stop.",
             0)
         if (speak) {
             say("Session paused. Microphone and screen are paused.")
@@ -819,12 +821,6 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     private fun updateSessionUi() {
         if (::orbView.isInitialized) {
             orbView.detail = privacyDetail()
-            orbView.stopVisible =
-                sessionState != BroSessionState.OFF
-            if (sessionState == BroSessionState.OFF) {
-                orbView.transcript =
-                    "Tap to start a session"
-            }
         }
         updateOverlayVisibility()
         updateNotification()
@@ -876,7 +872,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 "Listening — What would you like to do? " +
                     privacyDetail() + "."
             BroSessionState.PAUSED ->
-                privacyDetail() + ". Tap Resume or Stop."
+                privacyDetail() + ". Tap orb to resume."
             BroSessionState.OFF ->
                 privacyDetail() + ". Tap Start session."
         }
@@ -922,62 +918,116 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         return builder.build()
     }
 
-    /** Session controls live on the listening bar itself
-     *  (tap = start/pause/resume, stop square = end,
+    /** Session controls live on the orb itself
+     *  (tap = pause/resume, double-tap = stop,
      *  long-press = settings). No second window. */
     private fun showSessionControls() {
         updateSessionUi()
     }
 
-    // ---------- overlay bottom listening bar (only UI) ----------
-    /** The exact bar from the home screen, anchored to the
-     *  bottom of the display, full width with margins.
-     *  Tap = start/pause/resume, stop square = end session,
-     *  long-press = settings. It never moves and nothing
-     *  is drawn over it. */
+    // ---------- overlay circular orb (only UI outside app) ----------
+    /** Small round orb (76dp touch window, orb drawn inside),
+     *  draggable anywhere, snaps to the nearest screen edge
+     *  and remembers its place. Tap = pause/resume,
+     *  double-tap = stop session, long-press = settings.
+     *  No bar, text or buttons outside the app. */
     private fun showOrb() {
-        orbView = BroListeningBarView(this).apply {
-            compact = true
+        orbView = BroFloatingOrbView(this).apply {
             visibility = View.GONE
         }
         val d = resources.displayMetrics.density
-        val screenWidth = resources.displayMetrics.widthPixels
+        val metrics = resources.displayMetrics
+        val size = (76 * d).toInt()
+        val margin = (8 * d).toInt()
+        val maxX = (metrics.widthPixels - size).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - size).coerceAtLeast(0)
+        val savedX = Prefs.orbX(this)
+        val savedY = Prefs.orbY(this)
         orbParams = WindowManager.LayoutParams(
-            screenWidth - (24 * d).toInt(),
-            (76 * d).toInt(),
+            size,
+            size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.START
-            x = (12 * d).toInt()
-            y = (12 * d).toInt()
+            gravity = Gravity.TOP or Gravity.START
+            x = if (savedX >= 0) savedX.coerceIn(0, maxX)
+                else (maxX - margin).coerceAtLeast(0)
+            y = if (savedY >= 0) savedY.coerceIn(0, maxY)
+                else (metrics.heightPixels * 0.72f).toInt()
+                    .coerceIn(0, maxY)
         }
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var dragging = false
         var longPressed = false
+        var lastTapAt = 0L
+        val slop = 10f * d
         val longPressRunnable = Runnable {
             longPressed = true
             openSettings()
         }
+        val singleTapRunnable = Runnable { onTap() }
         orbView.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    downRawX = e.rawX
+                    downRawY = e.rawY
+                    startX = orbParams.x
+                    startY = orbParams.y
+                    dragging = false
                     longPressed = false
-                    handler.postDelayed(longPressRunnable, 650)
+                    handler.postDelayed(longPressRunnable, 550)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downRawX
+                    val dy = e.rawY - downRawY
+                    if (!dragging &&
+                        (abs(dx) > slop || abs(dy) > slop)
+                    ) {
+                        dragging = true
+                        handler.removeCallbacks(longPressRunnable)
+                        handler.removeCallbacks(singleTapRunnable)
+                    }
+                    if (dragging) {
+                        orbParams.x = (startX + dx.toInt())
+                            .coerceIn(0, maxX)
+                        orbParams.y = (startY + dy.toInt())
+                            .coerceIn(0, maxY)
+                        try {
+                            wm.updateViewLayout(orbView, orbParams)
+                        } catch (_: Exception) {}
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(longPressRunnable)
-                    if (!longPressed) {
-                        if (orbView.isStopTap(e.x, e.y)) {
-                            endSession(speak = true)
-                        } else {
-                            onTap()
+                    when {
+                        longPressed -> { /* settings already open */ }
+                        dragging -> snapOrbToEdge(maxX, margin)
+                        else -> {
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastTapAt < 350) {
+                                // Double-tap: stop the session.
+                                lastTapAt = 0L
+                                handler.removeCallbacks(
+                                    singleTapRunnable)
+                                endSession(speak = true)
+                            } else {
+                                lastTapAt = now
+                                handler.postDelayed(
+                                    singleTapRunnable, 320)
+                            }
                         }
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPressRunnable)
+                    if (dragging) snapOrbToEdge(maxX, margin)
                     true
                 }
                 else -> false
@@ -988,12 +1038,47 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         updateOverlayVisibility()
     }
 
+    /** After a drag, glide the orb to the nearest left/right
+     *  edge so it sits out of the way, and save the place. */
+    private fun snapOrbToEdge(maxX: Int, margin: Int) {
+        if (!::orbView.isInitialized) return
+        val targetX = if (orbParams.x + orbParams.width / 2 <
+            (maxX + orbParams.width) / 2
+        ) margin else (maxX - margin).coerceAtLeast(0)
+        val fromX = orbParams.x
+        if (fromX == targetX) {
+            Prefs.setOrbPos(this, orbParams.x, orbParams.y)
+            return
+        }
+        val startAt = SystemClock.uptimeMillis()
+        val step = object : Runnable {
+            override fun run() {
+                if (destroyed) return
+                val t = ((SystemClock.uptimeMillis() - startAt) /
+                    180f).coerceIn(0f, 1f)
+                orbParams.x =
+                    (fromX + (targetX - fromX) * t).toInt()
+                try {
+                    wm.updateViewLayout(orbView, orbParams)
+                } catch (_: Exception) {}
+                if (t < 1f) {
+                    handler.postDelayed(this, 16)
+                } else {
+                    Prefs.setOrbPos(
+                        this@OverlayService,
+                        orbParams.x, orbParams.y)
+                }
+            }
+        }
+        handler.post(step)
+    }
+
     /**
      * Tap behaviour follows the session:
      *  - session off: start session (consent screen if needed)
      *  - session active: pause mic + screen actions
      *  - session paused: resume listening
-     * Long-press opens settings; Stop button ends the session.
+     * Double-tap ends the session; long-press opens settings.
      */
     private fun onTap() {
         when (sessionState) {
@@ -1011,15 +1096,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         )
     }
 
-    /** Floating bar rules: only while a session is on
-     *  (active/paused), only over OTHER apps — never idle
-     *  covering the bottom of the screen, never doubled
-     *  over Bro's own home/settings. */
+    /** Floating orb rules: only while a session is on
+     *  (active/paused), only over OTHER apps, only with
+     *  the screen on — never idle, never doubled over
+     *  Bro's own home/settings, never animating screen-off
+     *  (screen off also pauses the session). */
     private fun updateOverlayVisibility() {
         if (!::orbView.isInitialized) return
         orbView.visibility =
             if (sessionState != BroSessionState.OFF &&
-                !appInForeground
+                !appInForeground && screenOn
             ) View.VISIBLE else View.GONE
     }
 
@@ -1028,9 +1114,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         handler.postDelayed(idleRunnable, delayMs)
     }
 
-    // ---------- transcript inside the listening bar ----------
-    /** Caption text is the bar transcript — no separate
-     *  floating caption window to overlap the bar. */
+    // ---------- heard/understood text (not drawn outside) ----------
+    /** Outside the app only the orb shows; this text feeds
+     *  the orb's accessibility description and nothing else.
+     *  The home screen bar still shows it inside the app. */
     private fun showCaption(text: String, hideAfterMs: Long = 6000) {
         if (!::orbView.isInitialized) return
         orbView.transcript = text.replace("\n", " ")
@@ -1274,6 +1361,35 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (!speaking && !thinking) scheduleWake(WAKE_RESTART_MS)
     }
 
+
+    /**
+     * App did not open: suggest the closest installed app
+     * ("open instgram" -> "did you mean Instagram? Say yes
+     * or no") via the pending-clarify flow, so "yes" opens
+     * it and learns the mishearing. False = nothing close.
+     */
+    private fun suggestClosestApp(appName: String): Boolean {
+        val suggestion = AppCommands.closestInstalledApp(
+            this, appName,
+            LearnedMemory.favouriteApps(this).map { it.first }
+        ) ?: return false
+        pendingClarifyHeard = lastHeardText
+        pendingClarifyCandidate =
+            "open " + suggestion.lowercase(Locale.US)
+        pendingClarifyAt = SystemClock.elapsedRealtime()
+        say("I heard \"$lastHeardText\" — did you mean " +
+            "open $suggestion? Say yes or no.")
+        showCaption(
+            "\u201c$lastHeardText\u201d \u2192 did you mean " +
+                "$suggestion? Yes / no", 10000)
+        handler.postDelayed({
+            if (pendingClarifyCandidate.isNotEmpty() && !destroyed) {
+                startCommandListen()
+            }
+        }, 2400)
+        return true
+    }
+
     private fun handleUserText(raw: String, heardOriginal: String = raw) {
         // Comprehension: mishearing dictionary first, so he acts
         // on what the user meant, not recognizer noise.
@@ -1393,6 +1509,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             "show calculator" -> "calculator"
             "browser", "open browser", "show browser",
             "internet", "open internet" -> "browser"
+            // Bare app name in a session opens it; "signal" is
+            // the recognizer's Instagram (real Signal wins in
+            // AppCommands when installed).
+            "instagram", "insta", "insta gram" -> "instagram"
+            "signal" -> "signal"
             else -> null
         }
         if (bareApp != null &&
@@ -1407,14 +1528,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                 }
                 say("Opening $opened${nameSuffix()}.")
                 showCaption(
-                    "Heard: “$lastHeardText” → Opening $opened.\n" +
-                        privacyDetail() + ".",
+                    "“$lastHeardText” → Opening $opened ✓",
                     6000)
                 recordHistory(text, "Opening $opened.")
+            } else if (suggestClosestApp(bareApp)) {
+                return
             } else {
                 say("I could not find $bareApp installed${nameSuffix()}.")
                 showCaption(
-                    "Heard: “$lastHeardText” → $bareApp not found.",
+                    "“$lastHeardText” → $bareApp not found",
                     6000)
             }
             backToIdle(5000)
@@ -1690,10 +1812,15 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     LearnedMemory.recordAppUse(this, opened)
                 }
                 say("Opening $opened${nameSuffix()}.")
+                // Result-first short caption (accessibility/home):
+                // one line, so "open signal → Opening
+                // Instagram ✓" must fit without truncation.
                 showCaption(
-                    "Heard: \u201c$lastHeardText\u201d \u2192 " +
-                        "Opening $opened.", 6000)
+                    "\u201c$lastHeardText\u201d \u2192 " +
+                        "Opening $opened \u2713", 6000)
                 recordHistory(text, "Opening $opened.")
+            } else if (suggestClosestApp(appName)) {
+                return
             } else {
                 say(
                     "I could not find " +
@@ -1702,8 +1829,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         "name exactly as it shows on your home screen."
                 )
                 showCaption(
-                    "Heard: \u201c$lastHeardText\u201d \u2192 " +
-                        "app not found.", 6000
+                    "\u201c$lastHeardText\u201d \u2192 " +
+                        "app not found", 6000
                 )
             }
             backToIdle(5000)
@@ -4660,7 +4787,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             pauseSession(reason = "battery low", speak = false)
             showCaption(
                 "Session paused — battery low. Mic paused · " +
-                    "Screen paused. Plug in, then tap Resume.",
+                    "Screen paused. Plug in, then tap the orb.",
                 7000)
             return
         }
@@ -4793,7 +4920,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             showCaption(
                 if (sessionState == BroSessionState.PAUSED) {
                     "Session paused — Mic paused · Screen " +
-                        "paused. Tap Resume."
+                        "paused. Tap the orb to resume."
                 } else {
                     "Session off — Mic off · Screen off. " +
                         "Tap Start session."

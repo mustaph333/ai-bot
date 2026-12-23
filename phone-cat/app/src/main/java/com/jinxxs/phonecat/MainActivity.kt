@@ -1011,7 +1011,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
 
         root.addView(label("4) Bro overlay on / off", 16f, Color.WHITE))
-        root.addView(button("Start Bro (floating bar)") {
+        root.addView(button("Start Bro (floating orb)") {
             ensureAllowThenStart(resume = false)
         })
         root.addView(button("Stop Bro overlay completely") {
@@ -1176,7 +1176,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
-        // Bro app/settings on screen: floating bar hides
+        // Bro app/settings on screen: floating orb hides
         // (home has its own bar). No doubling, no covering.
         OverlayService.appInForeground = true
         if (OverlayService.isRunning) {
@@ -1830,7 +1830,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.78f))
         column.addView(cardRow)
 
-        // Bottom listening bar — same view as the overlay.
+        // Bottom listening bar — inside the app only.
+        // Outside the app, only the circular orb floats.
         column.addView(View(this), LinearLayout.LayoutParams(
             0, 0, 1f))
         val bar = BroListeningBarView(this)

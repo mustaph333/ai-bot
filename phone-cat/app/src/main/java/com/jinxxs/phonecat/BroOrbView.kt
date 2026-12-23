@@ -120,9 +120,9 @@ class BroOrbView(context: Context) : View(context) {
         canvas.drawRoundRect(bar, radius, radius, barPaint)
         canvas.drawRoundRect(bar, radius, radius, borderPaint)
 
+        // Low energy: animate only listening/speaking.
         val active = status == BroStatus.LISTENING ||
-            status == BroStatus.SPEAKING ||
-            status == BroStatus.THINKING
+            status == BroStatus.SPEAKING
         val pulse = if (active) {
             1f + 0.06f * sin(
                 SystemClock.uptimeMillis() / 280.0).toFloat()
@@ -152,6 +152,6 @@ class BroOrbView(context: Context) : View(context) {
         canvas.drawText(label(), textX, cy + 18f, statusPaint)
         canvas.drawText(detail, textX, cy + 54f, detailPaint)
 
-        if (active) postInvalidateDelayed(60)
+        if (active) postInvalidateDelayed(80)
     }
 }

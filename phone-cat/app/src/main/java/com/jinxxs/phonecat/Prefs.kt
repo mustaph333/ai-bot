@@ -99,6 +99,17 @@ object Prefs {
     fun setNoiseGate(ctx: Context, on: Boolean) =
         prefs(ctx).edit().putBoolean("noise_gate", on).apply()
 
+    /** Floating orb position (px, top-left). -1 = default
+     *  (right side, above the bottom). Dragging the orb
+     *  outside the app saves where the user left it. */
+    fun orbX(ctx: Context): Int =
+        prefs(ctx).getInt("orb_x", -1)
+    fun orbY(ctx: Context): Int =
+        prefs(ctx).getInt("orb_y", -1)
+    fun setOrbPos(ctx: Context, x: Int, y: Int) =
+        prefs(ctx).edit().putInt("orb_x", x)
+            .putInt("orb_y", y).apply()
+
     fun lastUpdateCheckAt(ctx: Context): Long =
         prefs(ctx).getLong("last_update_check_at", 0L)
     fun setLastUpdateCheckAt(ctx: Context, at: Long) =

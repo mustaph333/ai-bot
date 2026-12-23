@@ -272,9 +272,11 @@ class BroListeningBarView(context: Context) : View(context) {
         canvas.drawRoundRect(bar, corner, corner, paint)
         paint.style = Paint.Style.FILL
 
+        // Low energy: animation ONLY while listening or
+        // speaking. Thinking/idle/paused draw once, static —
+        // no constant redraw loop.
         val active = status == BroStatus.LISTENING ||
-            status == BroStatus.SPEAKING ||
-            status == BroStatus.THINKING
+            status == BroStatus.SPEAKING
         val level = when (status) {
             BroStatus.LISTENING -> micLevel
             BroStatus.SPEAKING -> speechLevel
@@ -390,7 +392,7 @@ class BroListeningBarView(context: Context) : View(context) {
                 3f * d, 3f * d, paint)
         }
 
-        if (active) postInvalidateDelayed(60)
+        if (active) postInvalidateDelayed(80)
     }
 
     private fun wrapText(
@@ -426,5 +428,199 @@ class BroListeningBarView(context: Context) : View(context) {
             if (joined.length < text.length) lines[1] = "$last…"
         }
         return lines.ifEmpty { listOf("") }
+    }
+}
+
+/**
+ * Outside-app overlay: ONLY a circular animated orb.
+ * No bar, no text, no buttons, no transcript — the long
+ * bottom bar covered the screen and could not be moved.
+ * Status is shown by colour/animation alone:
+ * listening = blue pulse + expanding rings (mic level),
+ * speaking = green pulse (speech level),
+ * thinking = violet static arc, paused = dim grey,
+ * idle = soft blue. Transcript/detail are kept only as
+ * the accessibility content description, never drawn.
+ * Drag to move, tap = pause/resume, double-tap = stop
+ * session, long-press = settings (touch handling in
+ * OverlayService).
+ */
+class BroFloatingOrbView(context: Context) : View(context) {
+
+    var status: BroStatus = BroStatus.IDLE
+        set(value) {
+            if (field != value) {
+                field = value
+                contentDescription = "Bro, ${label()}. $detail"
+                invalidate()
+            }
+        }
+
+    var detail: String = "Mic off · Screen off"
+        set(value) {
+            if (field != value) {
+                field = value
+                contentDescription = "Bro, ${label()}. $value"
+            }
+        }
+
+    /** Heard/understood text: accessibility only, not drawn. */
+    var transcript: String = ""
+        set(value) {
+            field = value
+            contentDescription =
+                "Bro, ${label()}. $detail. $value"
+        }
+
+    // Low energy: tiny level wiggles do not redraw; the
+    // 80ms animation tick already refreshes while active.
+    var micLevel: Float = 0f
+        set(value) {
+            val v = value.coerceIn(0f, 1f)
+            if (abs(v - field) >= 0.05f || v == 0f) {
+                field = v
+                if (status == BroStatus.LISTENING) invalidate()
+            } else {
+                field = v
+            }
+        }
+
+    var speechLevel: Float = 0f
+        set(value) {
+            val v = value.coerceIn(0f, 1f)
+            if (abs(v - field) >= 0.05f || v == 0f) {
+                field = v
+                if (status == BroStatus.SPEAKING) invalidate()
+            } else {
+                field = v
+            }
+        }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+        contentDescription = "Bro, Idle. Mic off · Screen off"
+    }
+
+    private fun label(): String = when (status) {
+        BroStatus.IDLE -> "Idle"
+        BroStatus.LISTENING -> "Listening"
+        BroStatus.THINKING -> "Thinking"
+        BroStatus.SPEAKING -> "Speaking"
+        BroStatus.PAUSED -> "Paused"
+    }
+
+    private fun accent(): Int = when (status) {
+        BroStatus.LISTENING -> Color.rgb(80, 190, 255)
+        BroStatus.THINKING -> Color.rgb(160, 140, 255)
+        BroStatus.SPEAKING -> Color.rgb(80, 230, 190)
+        BroStatus.PAUSED -> Color.rgb(150, 160, 175)
+        BroStatus.IDLE -> Color.rgb(100, 155, 230)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val d = resources.displayMetrics.density
+        val cx = w / 2f
+        val cy = h / 2f
+        val now = SystemClock.uptimeMillis()
+        // Low energy: animation ONLY while listening or
+        // speaking. Thinking shows a static arc, idle/paused
+        // a static orb — drawn once, no redraw loop. Screen
+        // off pauses the session (OverlayService), so the
+        // orb is hidden and never animates then either.
+        val active = status == BroStatus.LISTENING ||
+            status == BroStatus.SPEAKING
+        val level = when (status) {
+            BroStatus.LISTENING -> micLevel
+            BroStatus.SPEAKING -> speechLevel
+            else -> 0f
+        }
+        val color = accent()
+        val baseR = min(w, h) * 0.30f
+        val pulse = if (active) {
+            1f + 0.06f * sin(now / 280.0).toFloat()
+        } else 1f
+        val orbR = baseR * pulse * (1f + level * 0.22f)
+
+        paint.alpha = 255
+        // Soft outer glow.
+        paint.style = Paint.Style.FILL
+        paint.shader = RadialGradient(
+            cx, cy, orbR * 2.1f,
+            Color.argb(110, Color.red(color),
+                Color.green(color), Color.blue(color)),
+            Color.argb(0, Color.red(color),
+                Color.green(color), Color.blue(color)),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, orbR * 2.1f, paint)
+        paint.shader = null
+
+        // Expanding rings while listening/speaking.
+        if (status == BroStatus.LISTENING ||
+            status == BroStatus.SPEAKING
+        ) {
+            paint.style = Paint.Style.STROKE
+            for (i in 0 until 2) {
+                val phase =
+                    ((now + i * 700L) % 1400L) / 1400f
+                val ringR = orbR + phase * 16f * d *
+                    (0.6f + level)
+                paint.strokeWidth = 2f * d
+                paint.color = Color.argb(
+                    ((1f - phase) * 150).toInt(),
+                    Color.red(color), Color.green(color),
+                    Color.blue(color))
+                canvas.drawCircle(cx, cy, ringR, paint)
+            }
+        }
+
+        // Static arc while thinking (no animation loop).
+        if (status == BroStatus.THINKING) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f * d
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.color = Color.argb(220, Color.red(color),
+                Color.green(color), Color.blue(color))
+            val arcR = orbR + 8f * d
+            val start = -60f
+            canvas.drawArc(
+                RectF(cx - arcR, cy - arcR,
+                    cx + arcR, cy + arcR),
+                start, 110f, false, paint)
+            paint.strokeCap = Paint.Cap.BUTT
+        }
+
+        // Orb body: glossy sphere, dimmed when paused.
+        paint.style = Paint.Style.FILL
+        paint.shader = RadialGradient(
+            cx - orbR * 0.3f, cy - orbR * 0.35f,
+            orbR * 1.25f,
+            intArrayOf(
+                Color.WHITE,
+                Color.rgb(150, 205, 255),
+                color,
+                Color.rgb(20, 70, 170)
+            ),
+            floatArrayOf(0f, 0.35f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        if (status == BroStatus.PAUSED) paint.alpha = 150
+        canvas.drawCircle(cx, cy, orbR, paint)
+        paint.shader = null
+        paint.alpha = 255
+
+        // Thin rim so the orb reads on any background.
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.4f * d
+        paint.color = Color.argb(120, 170, 215, 255)
+        canvas.drawCircle(cx, cy, orbR + 5f * d, paint)
+        paint.style = Paint.Style.FILL
+
+        if (active) postInvalidateDelayed(80)
     }
 }

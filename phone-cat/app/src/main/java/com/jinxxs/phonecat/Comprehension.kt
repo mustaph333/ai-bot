@@ -371,7 +371,8 @@ object Comprehension {
         // Bare session navigation apps.
         if (t in setOf(
                 "camera", "messages", "message", "calculator",
-                "browser", "internet", "show camera",
+                "browser", "internet", "instagram", "insta",
+                "insta gram", "signal", "show camera",
                 "show messages", "show calculator",
                 "show browser"
             )
