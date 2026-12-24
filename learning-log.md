@@ -356,3 +356,8 @@ Day-by-day notes on what I am building and learning.
 - Iterated Bro through .7/.9/.11: orb-only outside the app (draggable, animation only while listening/speaking to save energy), Instagram aliases plus did-you-mean that learns on yes, verified open/scroll before claiming success, Rais pronounced rah-EES, a circle icon and smoother orb animation. The .11 build went green; install over the old app (key/settings stay) and the on-phone test are still unconfirmed.
 - Learned why in-app Update/download fails: no GitHub Release exists yet, so the updater 404s and Actions artifacts need login. A one-time workflow paste in GitHub's web UI is needed so builds publish a Release bro.apk, with manual install meanwhile.
 - B1 German drills continued via @raisxs_bot - evening phrase #152, index now 153.
+
+## 2026-12-24
+- Explored Python scripting inside Blender: a `scene.py` script builds and animates a 3D scene programmatically instead of clicking everything by hand, with the source and .blend kept for reuse. Lesson: rendering is the bottleneck - about 4 minutes for 5 seconds at low resolution on a weak VM, so code can generate a scene fast but frames still cost real compute.
+- Learned the remote-automation setup for my own PC: Tailscale puts the PC on a private network and SSH lets me run programs on it remotely, but both must be on - the PC was not appearing on Tailscale yet, so it needs Tailscale Connected plus SSH enabled before any remote Blender work can run on its RTX 2060. Readiness still unconfirmed.
+- B1 German drills continued via @raisxs_bot - phrases #153 to #155 sent today, index now 156.
