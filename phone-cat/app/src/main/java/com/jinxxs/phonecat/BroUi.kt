@@ -4,8 +4,11 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -13,6 +16,7 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.View
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -27,6 +31,167 @@ import kotlin.math.sin
 
 internal fun Context.dp(value: Float): Float =
     value * resources.displayMetrics.density
+
+/**
+ * Fluid "liquid" orb painter (Skydive-like feel, original
+ * Bro look): the edge is a soft morphing blob, not a hard
+ * circle — radius varies gently around the circle with
+ * low-frequency sine harmonics, voice level swells and
+ * ripples it, and the inner colour gradient drifts slowly
+ * so colour flows inside. No expanding rings (they read
+ * cheap/poppy), no hard rim. All objects preallocated:
+ * onDraw allocates nothing.
+ */
+internal class FluidOrb {
+    val path = Path()
+    val pts = FloatArray(56 * 2)
+    val matrix = Matrix()
+    // Claude OrbView integration (2026-12-25): orbiting
+    // colour blobs inside the morphing body, two-stage
+    // level smoothing, level-driven morph speed. Phases
+    // integrate dt so motion is frame-rate independent;
+    // they advance ONLY while active (listening/speaking)
+    // — idle/thinking/paused stay static (Isaac low-energy
+    // rule, overrides Claude's 30fps idle loop).
+    var flow = 0f
+    var morph = 0f
+    var env = 0f
+    var level2 = 0f
+    var lastMs = 0L
+    val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+    }
+    val blobColors = intArrayOf(
+        Color.rgb(64, 224, 255),   // cyan
+        Color.rgb(168, 92, 255),   // violet
+        Color.rgb(255, 112, 184),  // pink
+        Color.rgb(36, 120, 255)    // blue
+    )
+    var blobShaders: Array<RadialGradient?> =
+        arrayOfNulls(4)
+    var blobShaderR = 0f
+}
+
+internal fun drawFluidOrb(
+    canvas: Canvas, paint: Paint, fluid: FluidOrb,
+    cx: Float, cy: Float, orbR: Float, now: Long,
+    levelIn: Float, color: Int, d: Float, active: Boolean,
+    bodyShader: RadialGradient?, glowShader: RadialGradient?,
+    alpha: Int = 255
+) {
+    // Claude two-stage smoothing + dt-integrated phases.
+    // Inactive: phases/level frozen, drawn once, no loop.
+    val dt = if (!active || fluid.lastMs == 0L) 0f
+        else ((now - fluid.lastMs) / 1000f).coerceAtMost(0.05f)
+    fluid.lastMs = if (active) now else 0L
+    if (active && dt > 0f) {
+        val tau = if (levelIn > fluid.env) 0.08f else 0.35f
+        fluid.env += (levelIn - fluid.env) *
+            (1f - kotlin.math.exp(-dt / tau))
+        fluid.level2 += (fluid.env - fluid.level2) *
+            (1f - kotlin.math.exp(-dt / 0.09f))
+        fluid.flow += dt
+        fluid.morph += dt * (0.7f + fluid.level2 * 1.8f)
+    } else if (!active) {
+        fluid.env = 0f; fluid.level2 = 0f
+    }
+    val level = if (active) fluid.level2 else 0f
+
+    // Morphing edge: Claude harmonics (2/3/5, weighted),
+    // amp grows with voice level; frozen shape inactive.
+    val n = 56
+    val amp = if (active) 0.035f + 0.07f * level else 0.012f
+    val m = if (active) fluid.morph else 0.7f
+    for (i in 0 until n) {
+        val t = i * 2.0 * Math.PI / n
+        val wave = 0.55f * sin(2.0 * t + m).toFloat() +
+            0.30f * sin(3.0 * t - m * 1.3f).toFloat() +
+            0.15f * sin(5.0 * t + m * 1.7f).toFloat()
+        val r = orbR * (1f + amp * wave)
+        fluid.pts[i * 2] = cx + r * cos(t).toFloat()
+        fluid.pts[i * 2 + 1] = cy + r * sin(t).toFloat()
+    }
+    val path = fluid.path
+    path.reset()
+    val last = (n - 1) * 2
+    path.moveTo(
+        (fluid.pts[last] + fluid.pts[0]) / 2f,
+        (fluid.pts[last + 1] + fluid.pts[1]) / 2f)
+    for (i in 0 until n) {
+        val j = ((i + 1) % n) * 2
+        path.quadTo(
+            fluid.pts[i * 2], fluid.pts[i * 2 + 1],
+            (fluid.pts[i * 2] + fluid.pts[j]) / 2f,
+            (fluid.pts[i * 2 + 1] + fluid.pts[j + 1]) / 2f)
+    }
+    path.close()
+
+    // Soft halo (replaces Claude BlurMaskFilter, which is
+    // unreliable on the hardware layer and costlier on S9).
+    paint.style = Paint.Style.FILL
+    paint.alpha = alpha
+    paint.shader = glowShader
+    canvas.save()
+    canvas.translate(cx, cy)
+    canvas.scale(1.22f, 1.22f)
+    canvas.translate(-cx, -cy)
+    canvas.drawPath(path, paint)
+    canvas.restore()
+
+    // Body gradient, centre drifting with flow phase.
+    if (bodyShader != null) {
+        val driftX = if (active)
+            orbR * 0.16f * sin(fluid.flow * 0.77f) else 0f
+        val driftY = if (active)
+            orbR * 0.12f * cos(fluid.flow * 0.59f) else 0f
+        fluid.matrix.setTranslate(driftX, driftY)
+        bodyShader.setLocalMatrix(fluid.matrix)
+    }
+    paint.shader = bodyShader
+    canvas.drawPath(path, paint)
+    paint.shader = null
+
+    // Claude orbiting colour blobs, clipped to the body
+    // (clipPath instead of saveLayer: cheaper per frame).
+    // Shaders cached, rebuilt only on radius-bucket change.
+    val blobR = orbR * 1.15f
+    val bucket = (blobR / (2f * d)).toInt() * 2f * d
+    if (fluid.blobShaders[0] == null ||
+        fluid.blobShaderR != bucket) {
+        fluid.blobShaderR = bucket
+        for (i in 0 until 4) {
+            val c = fluid.blobColors[i]
+            fluid.blobShaders[i] = RadialGradient(
+                0f, 0f, bucket.coerceAtLeast(1f),
+                c, c and 0x00FFFFFF, Shader.TileMode.CLAMP)
+        }
+    }
+    canvas.save()
+    canvas.clipPath(path)
+    for (i in 0 until 4) {
+        val a = fluid.flow * (0.35f + i * 0.09f) *
+            (if (i % 2 == 0) 1f else -1f) + i * 1.6f
+        val orbit = orbR *
+            (0.45f + 0.15f * sin(fluid.flow * 0.5f + i))
+        fluid.blobPaint.shader = fluid.blobShaders[i]
+        fluid.blobPaint.alpha = alpha
+        canvas.save()
+        canvas.translate(cx + orbit * cos(a),
+            cy + orbit * sin(a))
+        canvas.drawCircle(0f, 0f, blobR, fluid.blobPaint)
+        canvas.restore()
+    }
+    canvas.restore()
+    fluid.blobPaint.shader = null
+
+    // Soft edge stroke following the morph, no hard rim.
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 1.2f * d
+    paint.color = Color.argb(75, 170, 215, 255)
+    canvas.drawPath(path, paint)
+    paint.style = Paint.Style.FILL
+    paint.alpha = 255
+}
 
 /** Light-blue silk background of the home screen. */
 class BroHomeBackgroundView(context: Context) : View(context) {
@@ -173,16 +338,24 @@ class BroListeningBarView(context: Context) : View(context) {
             }
         }
 
+    // Level setters never invalidate while the vsync loop
+    // runs: extra invalidate() calls from recognizer/TTS
+    // updates landed between vsyncs and made frame pacing
+    // uneven (visible jank on the S9). The loop reads the
+    // newest level each frame. Only kick one draw if the
+    // loop is not running yet (lastFrameAt == 0).
     var micLevel: Float = 0f
         set(value) {
             field = value.coerceIn(0f, 1f)
-            if (status == BroStatus.LISTENING) invalidate()
+            if (status == BroStatus.LISTENING &&
+                lastFrameAt == 0L) invalidate()
         }
 
     var speechLevel: Float = 0f
         set(value) {
             field = value.coerceIn(0f, 1f)
-            if (status == BroStatus.SPEAKING) invalidate()
+            if (status == BroStatus.SPEAKING &&
+                lastFrameAt == 0L) invalidate()
         }
 
     /** Compact overlay form (76dp): smaller orb/text, one
@@ -201,6 +374,35 @@ class BroListeningBarView(context: Context) : View(context) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    // Cached per-frame drawing objects: onDraw allocates
+    // nothing. Gradients are rebuilt only when size, colour
+    // or the radius bucket changes (radius is quantised to
+    // 2dp steps; the drawn circle keeps its exact radius,
+    // so the look is unchanged). Two fresh RadialGradients
+    // + arrays + RectFs every frame caused GC jank.
+    private val fluid = FluidOrb()
+    private val barRect = RectF()
+    private val waveRect = RectF()
+    private val stopRect = RectF()
+    private val orbStops = floatArrayOf(0f, 0.35f, 0.72f, 1f)
+    private val orbColors = IntArray(4)
+    private val waveFrac = FloatArray(36) { i ->
+        val seed = sin(i * 12.9898) * 43758.5453
+        abs(seed - seed.toInt()).toFloat()
+    }
+    private var barShader: LinearGradient? = null
+    private var barShaderH = -1f
+    private var glowShader: RadialGradient? = null
+    private var glowKey = Long.MIN_VALUE
+    private var bodyShader: RadialGradient? = null
+    private var cachedLabel = ""
+    private var cachedLabelWidth = 0f
+    private var cachedLabelKey = -1
+    private var cachedWrapFor: String? = null
+    private var cachedWrapWidth = -1f
+    private var cachedWrapCompact = false
+    private var cachedLines: List<String> = emptyList()
+
     // Smooth animation state: displayed level interpolates
     // toward the mic/speech target every vsync frame, so
     // motion is fluid at 30-60fps instead of jumping on
@@ -211,7 +413,10 @@ class BroListeningBarView(context: Context) : View(context) {
         val dt = if (lastFrameAt == 0L) 16L
             else (now - lastFrameAt).coerceIn(1L, 100L)
         lastFrameAt = now
-        val alpha = dt / (dt + 90f) // ~90ms time constant
+        // Attack/release: swell fast on voice (~45ms),
+        // settle slowly (~220ms) — liquid, not jumpy.
+        val tau = if (target > displayedLevel) 45f else 220f
+        val alpha = dt / (dt + tau)
         displayedLevel += (target - displayedLevel) * alpha
         if (kotlin.math.abs(target - displayedLevel) < 0.001f) {
             displayedLevel = target
@@ -280,12 +485,17 @@ class BroListeningBarView(context: Context) : View(context) {
         // (the see-through overlap in the .5 screenshots).
         paint.alpha = 255
         paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            0f, 0f, 0f, h,
-            Color.rgb(16, 28, 58), Color.rgb(7, 13, 32),
-            Shader.TileMode.CLAMP
-        )
-        val bar = RectF(1f, 1f, w - 1f, h - 1f)
+        if (barShader == null || barShaderH != h) {
+            barShaderH = h
+            barShader = LinearGradient(
+                0f, 0f, 0f, h,
+                Color.rgb(16, 28, 58), Color.rgb(7, 13, 32),
+                Shader.TileMode.CLAMP
+            )
+        }
+        paint.shader = barShader
+        barRect.set(1f, 1f, w - 1f, h - 1f)
+        val bar = barRect
         val corner = if (compact) 22f * d else 28f * d
         canvas.drawRoundRect(bar, corner, corner, paint)
         paint.shader = null
@@ -312,39 +522,41 @@ class BroListeningBarView(context: Context) : View(context) {
         // Glowing orb, left.
         val orbCx = if (compact) 40f * d else 58f * d
         val orbCy = h / 2f
+        // Slow breathing (~4s), not a hard pulse.
         val pulse = if (active) {
-            1f + 0.05f * sin(now / 300.0).toFloat()
+            1f + 0.03f * sin(now / 650.0).toFloat()
         } else 1f
         val orbR = (if (compact) 23f else 34f) * d *
             pulse * (1f + level * 0.18f)
         val color = accent()
-        paint.shader = RadialGradient(
-            orbCx, orbCy, orbR * 1.9f,
-            Color.argb(120, Color.red(color),
-                Color.green(color), Color.blue(color)),
-            Color.argb(0, Color.red(color),
-                Color.green(color), Color.blue(color)),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(orbCx, orbCy, orbR * 1.9f, paint)
-        paint.shader = RadialGradient(
-            orbCx - orbR * 0.3f, orbCy - orbR * 0.35f, orbR * 1.25f,
-            intArrayOf(
-                Color.WHITE,
-                Color.rgb(150, 205, 255),
-                color,
-                Color.rgb(20, 70, 170)
-            ),
-            floatArrayOf(0f, 0.35f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(orbCx, orbCy, orbR, paint)
-        paint.shader = null
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.6f * d
-        paint.color = Color.argb(90, 160, 210, 255)
-        canvas.drawCircle(orbCx, orbCy, orbR + 7f * d, paint)
-        paint.style = Paint.Style.FILL
+        val bucket = (orbR / (2f * d)).toInt()
+        val key = (color.toLong() shl 32) or
+            (bucket.toLong() and 0xFFFFFFFFL) or
+            (if (compact) 1L shl 31 else 0L)
+        if (glowShader == null || glowKey != key) {
+            glowKey = key
+            val qR = bucket * 2f * d
+            glowShader = RadialGradient(
+                orbCx, orbCy, qR * 1.9f,
+                Color.argb(70, Color.red(color),
+                    Color.green(color), Color.blue(color)),
+                Color.argb(0, Color.red(color),
+                    Color.green(color), Color.blue(color)),
+                Shader.TileMode.CLAMP
+            )
+            orbColors[0] = Color.WHITE
+            orbColors[1] = Color.rgb(150, 205, 255)
+            orbColors[2] = color
+            orbColors[3] = Color.rgb(20, 70, 170)
+            bodyShader = RadialGradient(
+                orbCx - qR * 0.3f, orbCy - qR * 0.35f,
+                qR * 1.25f, orbColors, orbStops,
+                Shader.TileMode.CLAMP
+            )
+        }
+        drawFluidOrb(
+            canvas, paint, fluid, orbCx, orbCy, orbR, now,
+            level, color, d, active, bodyShader, glowShader)
 
         // Text column: status, waveform, transcript.
         val textX = if (compact) 76f * d else 112f * d
@@ -354,8 +566,16 @@ class BroListeningBarView(context: Context) : View(context) {
         statusPaint.textSize =
             (if (compact) 13.5f else 15f) * d
         val statusY = if (compact) 23f * d else 34f * d
-        canvas.drawText(label(), textX, statusY, statusPaint)
-        val labelWidth = statusPaint.measureText(label())
+        val labelKey = status.ordinal * 2 +
+            (if (compact) 1 else 0)
+        if (cachedLabelKey != labelKey) {
+            cachedLabelKey = labelKey
+            cachedLabel = label()
+            cachedLabelWidth =
+                statusPaint.measureText(cachedLabel)
+        }
+        canvas.drawText(cachedLabel, textX, statusY, statusPaint)
+        val labelWidth = cachedLabelWidth
         paint.color = color
         canvas.drawCircle(
             textX + labelWidth + 12f * d, statusY - 5f * d,
@@ -374,26 +594,33 @@ class BroListeningBarView(context: Context) : View(context) {
         val step = (waveRight - waveLeft) / bars
         paint.color = Color.argb(220, 120, 190, 255)
         for (i in 0 until bars) {
-            val seed = sin(i * 12.9898) * 43758.5453
-            val frac = abs(seed - seed.toInt()).toFloat()
             val anim = if (active) {
                 0.55f + 0.45f *
                     sin(now / 160.0 + i * 0.55).toFloat()
             } else 0.35f
             val amp = (3f + (if (compact) 8f else 13f) *
-                frac * anim * (0.45f + level)) * d
+                waveFrac[i] * anim * (0.45f + level)) * d
             val x = waveLeft + i * step + step / 2f
+            waveRect.set(x - 1.1f * d, waveY - amp,
+                x + 1.1f * d, waveY + amp)
             canvas.drawRoundRect(
-                RectF(x - 1.1f * d, waveY - amp,
-                    x + 1.1f * d, waveY + amp),
-                1.1f * d, 1.1f * d, paint)
+                waveRect, 1.1f * d, 1.1f * d, paint)
         }
 
         // Transcript, up to two lines, ellipsised.
         transcriptPaint.textSize =
             (if (compact) 14.5f else 16.5f) * d
         val maxWidth = textRight - textX
-        val lines = wrapText(transcript, transcriptPaint, maxWidth)
+        if (cachedWrapFor != transcript ||
+            cachedWrapWidth != maxWidth ||
+            cachedWrapCompact != compact) {
+            cachedWrapFor = transcript
+            cachedWrapWidth = maxWidth
+            cachedWrapCompact = compact
+            cachedLines = wrapText(
+                transcript, transcriptPaint, maxWidth)
+        }
+        val lines = cachedLines
         var ty = if (compact) 62f * d else 86f * d
         for (line in lines.take(if (compact) 1 else 2)) {
             canvas.drawText(line, textX, ty, transcriptPaint)
@@ -412,9 +639,9 @@ class BroListeningBarView(context: Context) : View(context) {
             paint.style = Paint.Style.FILL
             paint.color = Color.WHITE
             val s = 9f * d
+            stopRect.set(cx - s, cy - s, cx + s, cy + s)
             canvas.drawRoundRect(
-                RectF(cx - s, cy - s, cx + s, cy + s),
-                3f * d, 3f * d, paint)
+                stopRect, 3f * d, 3f * d, paint)
         }
 
         // Vsync-driven (30-60fps) ONLY while listening or
@@ -500,31 +727,43 @@ class BroFloatingOrbView(context: Context) : View(context) {
                 "Bro, ${label()}. $detail. $value"
         }
 
-    // Low energy: tiny level wiggles do not redraw; the
-    // vsync animation already refreshes while active.
+    // Level setters never invalidate while the vsync loop
+    // runs: recognizer RMS updates arrive many times a
+    // second, and each extra invalidate() landed between
+    // vsyncs, making frame pacing uneven (visible jank on
+    // the S9). The loop reads the newest level each frame
+    // and smoothLevel interpolates it. Only kick one draw
+    // if the loop is not running yet (lastFrameAt == 0).
     var micLevel: Float = 0f
         set(value) {
-            val v = value.coerceIn(0f, 1f)
-            if (abs(v - field) >= 0.05f || v == 0f) {
-                field = v
-                if (status == BroStatus.LISTENING) invalidate()
-            } else {
-                field = v
-            }
+            field = value.coerceIn(0f, 1f)
+            if (status == BroStatus.LISTENING &&
+                lastFrameAt == 0L) invalidate()
         }
 
     var speechLevel: Float = 0f
         set(value) {
-            val v = value.coerceIn(0f, 1f)
-            if (abs(v - field) >= 0.05f || v == 0f) {
-                field = v
-                if (status == BroStatus.SPEAKING) invalidate()
-            } else {
-                field = v
-            }
+            field = value.coerceIn(0f, 1f)
+            if (status == BroStatus.SPEAKING &&
+                lastFrameAt == 0L) invalidate()
         }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // Cached per-frame drawing objects: onDraw allocates
+    // nothing. Gradients rebuild only when colour or the
+    // radius bucket changes (quantised to 2dp steps; the
+    // drawn circle keeps its exact radius, look unchanged).
+    // Two fresh RadialGradients + arrays every frame, in a
+    // software-rendered overlay window, caused GC/raster
+    // jank on the S9.
+    private val fluid = FluidOrb()
+    private val arcRect = RectF()
+    private val orbStops = floatArrayOf(0f, 0.35f, 0.72f, 1f)
+    private val orbColors = IntArray(4)
+    private var glowShader: RadialGradient? = null
+    private var bodyShader: RadialGradient? = null
+    private var shaderKey = Long.MIN_VALUE
 
     // Smooth animation state: displayed level interpolates
     // toward the mic/speech target every vsync frame, so
@@ -536,7 +775,10 @@ class BroFloatingOrbView(context: Context) : View(context) {
         val dt = if (lastFrameAt == 0L) 16L
             else (now - lastFrameAt).coerceIn(1L, 100L)
         lastFrameAt = now
-        val alpha = dt / (dt + 90f) // ~90ms time constant
+        // Attack/release: swell fast on voice (~45ms),
+        // settle slowly (~220ms) — liquid, not jumpy.
+        val tau = if (target > displayedLevel) 45f else 220f
+        val alpha = dt / (dt + tau)
         displayedLevel += (target - displayedLevel) * alpha
         if (kotlin.math.abs(target - displayedLevel) < 0.001f) {
             displayedLevel = target
@@ -548,6 +790,12 @@ class BroFloatingOrbView(context: Context) : View(context) {
         // Transparent circular window: no square background,
         // no halo plate — only the round orb is drawn.
         setBackgroundColor(Color.TRANSPARENT)
+        // GPU layer for the small transparent orb: gradients
+        // rasterise on GPU instead of the CPU every frame.
+        // Safe here — tiny view, no text, alpha preserved.
+        // The overlay window also sets
+        // FLAG_HARDWARE_ACCELERATED (OverlayService).
+        setLayerType(LAYER_TYPE_HARDWARE, null)
         contentDescription = "Bro, Idle. Mic off · Screen off"
     }
 
@@ -592,8 +840,9 @@ class BroFloatingOrbView(context: Context) : View(context) {
             else { displayedLevel = 0f; lastFrameAt = 0L; 0f }
         val color = accent()
         val baseR = min(w, h) * 0.30f
+        // Slow breathing (~4s), not a hard pulse.
         val pulse = if (active) {
-            1f + 0.06f * sin(now / 280.0).toFloat()
+            1f + 0.03f * sin(now / 650.0).toFloat()
         } else 1f
         val orbR = baseR * pulse * (1f + level * 0.22f)
         // Hard cap: glow/rings/arc/rim never reach the square
@@ -601,80 +850,55 @@ class BroFloatingOrbView(context: Context) : View(context) {
         val maxR = min(w, h) / 2f - 2f * d
 
         paint.alpha = 255
-        // Soft outer glow.
-        paint.style = Paint.Style.FILL
-        paint.shader = RadialGradient(
-            cx, cy, min(orbR * 1.45f, maxR),
-            Color.argb(55, Color.red(color),
-                Color.green(color), Color.blue(color)),
-            Color.argb(0, Color.red(color),
-                Color.green(color), Color.blue(color)),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, min(orbR * 1.45f, maxR), paint)
-        paint.shader = null
-
-        // Expanding rings while listening/speaking.
-        if (status == BroStatus.LISTENING ||
-            status == BroStatus.SPEAKING
-        ) {
-            paint.style = Paint.Style.STROKE
-            for (i in 0 until 2) {
-                val phase =
-                    ((now + i * 700L) % 1400L) / 1400f
-                val ringR = min(
-                    orbR + phase * 9f * d * (0.6f + level),
-                    maxR)
-                paint.strokeWidth = 2f * d
-                paint.color = Color.argb(
-                    ((1f - phase) * 150).toInt(),
-                    Color.red(color), Color.green(color),
-                    Color.blue(color))
-                canvas.drawCircle(cx, cy, ringR, paint)
-            }
+        // Soft outer glow + body gradients, cached by
+        // colour + radius bucket (see fields above).
+        val bucket = (orbR / (2f * d)).toInt()
+        val key = (color.toLong() shl 32) or
+            (bucket.toLong() and 0xFFFFFFFFL) or
+            (width.toLong() shl 16)
+        if (glowShader == null || shaderKey != key) {
+            shaderKey = key
+            val qR = bucket * 2f * d
+            glowShader = RadialGradient(
+                cx, cy, min(qR * 1.45f, maxR),
+                Color.argb(55, Color.red(color),
+                    Color.green(color), Color.blue(color)),
+                Color.argb(0, Color.red(color),
+                    Color.green(color), Color.blue(color)),
+                Shader.TileMode.CLAMP
+            )
+            orbColors[0] = Color.WHITE
+            orbColors[1] = Color.rgb(150, 205, 255)
+            orbColors[2] = color
+            orbColors[3] = Color.rgb(20, 70, 170)
+            bodyShader = RadialGradient(
+                cx - qR * 0.3f, cy - qR * 0.35f,
+                qR * 1.25f, orbColors, orbStops,
+                Shader.TileMode.CLAMP
+            )
         }
 
         // Static arc while thinking (no animation loop).
         if (status == BroStatus.THINKING) {
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3f * d
+            paint.strokeWidth = 2.5f * d
             paint.strokeCap = Paint.Cap.ROUND
-            paint.color = Color.argb(220, Color.red(color),
+            paint.color = Color.argb(180, Color.red(color),
                 Color.green(color), Color.blue(color))
             val arcR = min(orbR + 8f * d, maxR)
             val start = -60f
-            canvas.drawArc(
-                RectF(cx - arcR, cy - arcR,
-                    cx + arcR, cy + arcR),
-                start, 110f, false, paint)
+            arcRect.set(cx - arcR, cy - arcR,
+                cx + arcR, cy + arcR)
+            canvas.drawArc(arcRect, start, 110f, false, paint)
             paint.strokeCap = Paint.Cap.BUTT
         }
 
-        // Orb body: glossy sphere, dimmed when paused.
-        paint.style = Paint.Style.FILL
-        paint.shader = RadialGradient(
-            cx - orbR * 0.3f, cy - orbR * 0.35f,
-            orbR * 1.25f,
-            intArrayOf(
-                Color.WHITE,
-                Color.rgb(150, 205, 255),
-                color,
-                Color.rgb(20, 70, 170)
-            ),
-            floatArrayOf(0f, 0.35f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        if (status == BroStatus.PAUSED) paint.alpha = 150
-        canvas.drawCircle(cx, cy, orbR, paint)
-        paint.shader = null
-        paint.alpha = 255
-
-        // Thin rim so the orb reads on any background.
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.4f * d
-        paint.color = Color.argb(120, 170, 215, 255)
-        canvas.drawCircle(cx, cy, min(orbR + 5f * d, maxR), paint)
-        paint.style = Paint.Style.FILL
+        // Fluid orb body: morphing liquid edge, soft halo,
+        // flowing colour — dimmed when paused.
+        drawFluidOrb(
+            canvas, paint, fluid, cx, cy, orbR, now,
+            level, color, d, active, bodyShader, glowShader,
+            alpha = if (status == BroStatus.PAUSED) 150 else 255)
 
         // Vsync-driven (30-60fps) ONLY while listening or
         // speaking; idle/thinking/paused draw once and stay

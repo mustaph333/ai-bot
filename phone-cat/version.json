@@ -1,6 +1,1 @@
-{
-  "versionName": "2026.12.22.11",
-  "versionCode": 53,
-  "apkUrl": "https://github.com/mustaph333/ai-bot/releases/latest/download/bro.apk",
-  "notes": "Name/icon/animation fix: preferred name Rais (rah-EES, not Rice/Isaac) \u2014 stored Rice/Isaac migrates to Rais, Edge respells Rais for speech only; circular transparent orb launcher icon, no square tile/halo; smooth vsync 30-60fps orb animation while listening/speaking only, static idle. Hearing/understanding/verified-action fixes kept. Install over old, key/settings stay."
-}
+{"apkUrl": "https://github.com/mustaph333/ai-bot/releases/latest/download/bro.apk", "notes": "Verified open/scroll hardening (Claude review adopted): splash screen is not ready (needs real labelled content), three-state scroll verdict MOVED/NOT_MOVED/UNKNOWN with re-swipe only when the screen truly did not move and an honest can't-confirm line otherwise, counters/playback times excluded from the screen fingerprint, command-ID guard so stale callbacks cannot speak or swipe, live-window re-check before every swipe, faster 280ms swipe. Fluid Skydive-like orb: soft morphing liquid edge, slow breathing, voice swell/ripple with attack/release smoothing, flowing inner colour, no hard rings; hardware-accelerated overlay + zero per-frame allocations for smooth 60fps. Supersedes .11 (skip it). Install over old, key/settings stay.", "versionCode": 54, "versionName": "2026.12.22.12"}

@@ -11,7 +11,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Bro phone control (accessibility service; class name kept
@@ -312,9 +314,14 @@ class XsAccessibilityService : AccessibilityService() {
             path.lineTo(x, (startY + endY) / 2f)
             path.lineTo(x, endY)
         }
+        // 280ms normal / 360ms strong (was 420/520): a slow
+        // drag can end as a press-and-hold or snap back in
+        // Reels instead of paging. Strong keeps a little
+        // more time because its path is longer, so it does
+        // not fling past a Reel.
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(
-                path, 0, if (strong) 520 else 420))
+                path, 0, if (strong) 360 else 280))
             .build()
         val callback = done?.let {
             object : GestureResultCallback() {
@@ -331,39 +338,166 @@ class XsAccessibilityService : AccessibilityService() {
         } catch (_: Exception) { false }
     }
 
-    /** Fingerprint of what is on screen (package + visible
-     *  labels with positions), to verify a scroll/open really
-     *  changed the screen before Bro says "done". Local
-     *  only, never sent anywhere. */
-    fun screenSignature(): String {
-        val root = rootInActiveWindow ?: return ""
-        val parts = mutableListOf(
-            root.packageName?.toString() ?: "")
-        collectSignature(root, parts, 80)
-        return parts.joinToString("|").hashCode().toString() +
-            ":" + parts.size
+    /** Three-state scroll verdict. UNKNOWN means the
+     *  accessibility tree is too sparse or the evidence is
+     *  mixed — Bro must say he cannot confirm and must NOT
+     *  swipe again (a second swipe could skip a Reel). */
+    enum class ScrollVerdict { MOVED, NOT_MOVED, UNKNOWN }
+
+    /** Local-only screen fingerprint: package + normalized
+     *  visible labels with their vertical position. Counters
+     *  and playback times are excluded/normalized so a
+     *  ticking timer can never fake a MOVED verdict.
+     *  Labels stay on the phone; only counts/hash are logged. */
+    class ScreenFingerprint(
+        val pkg: String,
+        val items: List<Pair<String, Int>>
+    ) {
+        val labelled: Int get() = items.size
+        val hash: Int get() = items.hashCode()
     }
 
-    private fun collectSignature(
+    /**
+     * Root of the active application window, optionally
+     * requiring a package match. Queried fresh every call —
+     * never cached (a cached root/flag is the classic
+     * open-after-close failure). Falls back to
+     * rootInActiveWindow when the window list is empty
+     * (some OEM builds), still package-checked.
+     */
+    fun activeAppRoot(
+        expectedPkg: String? = null
+    ): AccessibilityNodeInfo? {
+        val fromWindows = try {
+            windows.firstOrNull {
+                it.type ==
+                    AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    it.isActive
+            }?.root
+        } catch (_: Exception) { null }
+        val root = fromWindows ?: rootInActiveWindow
+            ?: return null
+        val pkg = root.packageName?.toString() ?: return null
+        if (expectedPkg != null && pkg != expectedPkg) {
+            return null
+        }
+        return root
+    }
+
+    /** Visible labelled-node count under [root] (passwords
+     *  excluded, counters/times do not count as content). */
+    fun labelledNodeCount(root: AccessibilityNodeInfo): Int {
+        var count = 0
+        fun walk(node: AccessibilityNodeInfo) {
+            if (count >= 40 || node.isPassword) return
+            if (node.isVisibleToUser) {
+                val label = (node.text?.toString()?.trim()
+                    ?: node.contentDescription?.toString()
+                        ?.trim() ?: "")
+                if (label.isNotEmpty() &&
+                    !isCounterOrTime(label)
+                ) count++
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                walk(child)
+                if (count >= 40) return
+            }
+        }
+        walk(root)
+        return count
+    }
+
+    /**
+     * True only when [pkg] is the active application window
+     * AND real content is on screen. A splash screen (logo,
+     * almost no labelled nodes) is not "ready" — swiping or
+     * tapping then is how false "done" happens.
+     */
+    fun isAppReady(pkg: String): Boolean {
+        val root = activeAppRoot(pkg) ?: return false
+        return labelledNodeCount(root) >= MIN_READY_LABELS
+    }
+
+    fun screenFingerprint(): ScreenFingerprint {
+        val root = activeAppRoot()
+            ?: return ScreenFingerprint("", emptyList())
+        val items = mutableListOf<Pair<String, Int>>()
+        collectFingerprint(root, items, 80)
+        return ScreenFingerprint(
+            root.packageName?.toString() ?: "", items)
+    }
+
+    private fun collectFingerprint(
         node: AccessibilityNodeInfo,
-        out: MutableList<String>, limit: Int
+        out: MutableList<Pair<String, Int>>, limit: Int
     ) {
         if (out.size >= limit || node.isPassword) return
         if (node.isVisibleToUser) {
             val label = (node.text?.toString()?.trim()
                 ?: node.contentDescription?.toString()?.trim()
                 ?: "")
-            if (label.isNotEmpty()) {
+            if (label.isNotEmpty() && !isCounterOrTime(label)) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                out.add(label.take(40) + "@" + rect.top)
+                out.add(normalizeLabel(label) to rect.top)
             }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            collectSignature(child, out, limit)
+            collectFingerprint(child, out, limit)
             if (out.size >= limit) return
         }
+    }
+
+    /**
+     * Compare fingerprints from before/after one swipe.
+     * MOVED: most content replaced, or matching items
+     * shifted by over 15% of screen height. NOT_MOVED: a
+     * rich fingerprint is essentially unchanged. UNKNOWN:
+     * sparse tree, package changed, or mixed evidence.
+     */
+    fun scrollVerdict(
+        before: ScreenFingerprint,
+        after: ScreenFingerprint
+    ): ScrollVerdict {
+        if (before.pkg.isEmpty() || after.pkg.isEmpty() ||
+            before.pkg != after.pkg
+        ) return ScrollVerdict.UNKNOWN
+        if (before.labelled < MIN_READY_LABELS ||
+            after.labelled < MIN_READY_LABELS
+        ) return ScrollVerdict.UNKNOWN
+        val beforeLabels = before.items.map { it.first }
+        val afterLabels = after.items.map { it.first }
+        val common = beforeLabels.toSet()
+            .intersect(afterLabels.toSet())
+        val replaced = 1.0 - common.size.toDouble() /
+            maxOf(beforeLabels.size, afterLabels.size)
+        if (replaced >= 0.5) return ScrollVerdict.MOVED
+        // Same items, but did they physically shift up/down?
+        val screenH = resources.displayMetrics.heightPixels
+            .coerceAtLeast(1)
+        val shifts = common.mapNotNull { label ->
+            val b = before.items.firstOrNull {
+                it.first == label }?.second
+            val a = after.items.firstOrNull {
+                it.first == label }?.second
+            if (b == null || a == null) null else abs(a - b)
+        }.sorted()
+        val medianShift = if (shifts.isEmpty()) 0
+            else shifts[shifts.size / 2]
+        if (medianShift > screenH * 0.15) {
+            return ScrollVerdict.MOVED
+        }
+        if (replaced <= 0.2) return ScrollVerdict.NOT_MOVED
+        return ScrollVerdict.UNKNOWN
+    }
+
+    /** Back-compat string signature (hash + count only). */
+    fun screenSignature(): String {
+        val fp = screenFingerprint()
+        return if (fp.pkg.isEmpty()) ""
+            else fp.hash.toString() + ":" + fp.labelled
     }
 
     /** Horizontal swipe. [right] = move content right-to-left
@@ -444,6 +578,48 @@ class XsAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        /** Labelled nodes needed before a screen counts as
+         *  real content (not splash / not too sparse to
+         *  judge a scroll). */
+        const val MIN_READY_LABELS = 3
+
+        private val PURE_NUMBER_OR_TIME = Regex(
+            """^[\d\s.,:%/+\-]+$""")
+        private val COUNTER = Regex(
+            """(?i)^[\d.,]+\s*[kmb]?\s*(likes?|views?|""" +
+                """comments?|shares?|followers?|following|""" +
+                """posts?|reels?)?$""")
+        private val RELATIVE_TIME = Regex(
+            """(?i)^\d+\s*(s|sec|secs|m|min|mins|h|hr|hrs|""" +
+                """d|day|days|w|week|weeks|mo|month|months|""" +
+                """y|year|years)(\s+ago)?$""")
+        private val CLOCK_TIME = Regex(
+            """^\d{1,2}:\d{2}(:\d{2})?\s*(?i)(am|pm)?$""")
+
+        /**
+         * True for labels that change on their own without
+         * any scroll: like/view counters, playback times,
+         * clocks, relative times. These must never count as
+         * screen content or fake a MOVED verdict.
+         */
+        fun isCounterOrTime(label: String): Boolean {
+            val t = label.trim()
+            if (t.isEmpty()) return true
+            return PURE_NUMBER_OR_TIME.matches(t) ||
+                COUNTER.matches(t) ||
+                RELATIVE_TIME.matches(t) ||
+                CLOCK_TIME.matches(t)
+        }
+
+        /** Label identity with digit runs masked, so an
+         *  embedded count ("12 comments" inside a longer
+         *  label, a username's numbers) cannot change the
+         *  fingerprint by itself. */
+        fun normalizeLabel(label: String): String =
+            label.trim().lowercase(Locale.US)
+                .replace(Regex("""\d+"""), "#")
+                .take(40)
+
         @Volatile
         var instance: XsAccessibilityService? = null
             private set

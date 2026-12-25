@@ -37,6 +37,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -340,7 +341,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // Restart the mic 800ms after a session ends/errors. The old
         // 2.5s minimum + backoff doubling on every silent cycle (up to
         // 15s) meant "xs" usually landed in a dead gap.
-        private const val WAKE_RESTART_MS = 800L // every error/no-match restarts here
+        private const val WAKE_RESTART_MS = 350L // every error/no-match restarts here
         private const val WAKE_RECHECK_MS = 800L // guard re-check, never a dead loop
         private const val WATCHDOG_MS = 5000L    // screen-on listening watchdog
         private const val LOW_BATTERY_MIN_PCT = 10 // screen on: <=10% unplugged pauses
@@ -947,7 +948,14 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             size,
             size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            // FLAG_HARDWARE_ACCELERATED: overlay windows from
+            // a Service are software-rendered without it —
+            // the orb's gradients rasterised on CPU every
+            // frame (jank on the S9). With it the small
+            // transparent orb draws on GPU.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams
+                    .FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -1185,8 +1193,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
 
     /** Instant acknowledgement for actions that take a beat. */
     private fun onIt() {
-        showCaption("On it${nameSuffix()}…", 4000)
-        say("On it${nameSuffix()}.")
+        // Instant ack is visual only: spoken "On it" queued
+        // Edge TTS network work ahead of the real result.
+        showCaption("On it…", 4000)
+        orbView.status = BroStatus.THINKING
     }
 
     private fun greet() {
@@ -1374,21 +1384,51 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         if (!speaking && !thinking) scheduleWake(WAKE_RESTART_MS)
     }
 
-    private var verifiedFlowGen = 0
+    /**
+     * Command ID for verified open/scroll flows. Every new
+     * user command increments it (handleUserText), so stale
+     * polls, timers and gesture callbacks from a previous
+     * command can neither speak nor swipe. Saying the same
+     * command twice quickly cancels the first run — one
+     * final line, no stale swipe.
+     */
+    private var commandGen = 0
+
+    /** Local-only flow log for on-phone diagnosis. Counts,
+     *  hashes and verdicts only — never screen labels,
+     *  never personal data, never sent anywhere. */
+    private fun flowLog(gen: Int, event: String) {
+        Log.d(
+            "BroFlow",
+            "cmd=$gen t=${SystemClock.elapsedRealtime()} $event"
+        )
+    }
 
     /**
-     * Open an app and VERIFY it reached the foreground
-     * before saying so (video bug: "done, Instagram open"
-     * while home was showing). Polls the foreground package,
-     * retries the launch once, else says plainly it failed.
-     * [then] runs only after verification.
+     * Open an app and VERIFY it reached the foreground with
+     * real content before saying so (video bug: "done,
+     * Instagram open" while home was showing; a splash
+     * screen is not ready either). Retries the launch once
+     * if the package never reaches the front, else says
+     * plainly what happened. [then] runs only after
+     * verification, and only while this command is still
+     * the current one (commandGen).
      */
     private fun openAppVerified(
         appName: String,
         then: ((String) -> Unit)? = null
     ) {
+        val gen = commandGen
         val resolved = AppCommands.packageForApp(this, appName)
-        val opened = AppCommands.openApp(this, appName)
+        // Single resolve + launch (was resolve, then openApp
+        // resolved again). Special intents keep openApp path.
+        val opened = if (resolved != null &&
+            AppCommands.normalizeAppName(appName) !in setOf(
+                "camera", "settings", "browser", "internet",
+                "messages", "message")
+        ) AppCommands.launchResolved(this, resolved.first, resolved.second)
+          ?: AppCommands.openApp(this, appName)
+        else AppCommands.openApp(this, appName)
         if (opened == null) {
             if (!suggestClosestApp(appName)) {
                 say("I could not find " +
@@ -1408,27 +1448,37 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         captionAction("Opening $opened\u2026")
         val pkg = resolved?.first
         val control = XsAccessibilityService.instance
+        flowLog(gen, "open start pkg=$pkg routeMs=${SystemClock.elapsedRealtime()-lastHeardAt}")
         if (pkg == null || control == null) {
             // Cannot verify (no phone control): say opening,
             // never "done".
             say("Opening $opened.")
             recordHistory(lastCommandText, "Opening $opened.")
             if (then != null) {
-                handler.postDelayed({ then(opened) }, 1800)
+                handler.postDelayed({
+                    if (!destroyed && gen == commandGen) {
+                        then(opened)
+                    }
+                }, 1800)
             } else backToIdle(5000)
             return
         }
-        val gen = ++verifiedFlowGen
         var attempts = 0
         var retried = false
+        var loggedSplash = false
         lateinit var poll: Runnable
         poll = Runnable {
-            if (destroyed || gen != verifiedFlowGen) {
+            if (destroyed || gen != commandGen) {
+                flowLog(gen, "open poll stale, dropped")
                 return@Runnable
             }
-            val fg = XsAccessibilityService.instance
-                ?.foregroundPackage()
-            if (fg == pkg) {
+            val svc = XsAccessibilityService.instance
+            val fg = svc?.foregroundPackage()
+            val ready = fg == pkg && svc?.isAppReady(pkg) == true
+            if (ready) {
+                flowLog(
+                    gen,
+                    "open verified attempts=$attempts")
                 if (then == null) say("Opening $opened.")
                 showCaption(
                     "\u201c$lastHeardText\u201d \u2192 " +
@@ -1437,40 +1487,68 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     lastCommandText, "$opened opened (verified).")
                 if (then != null) {
                     handler.postDelayed({
-                        if (!destroyed &&
-                            gen == verifiedFlowGen
-                        ) then(opened)
-                    }, 900)
+                        if (!destroyed && gen == commandGen) {
+                            then(opened)
+                        }
+                    }, 200)
                 } else backToIdle(5000)
                 return@Runnable
             }
+            if (fg == pkg && !loggedSplash) {
+                // Foreground but splash/sparse: keep waiting,
+                // do not relaunch, do not swipe yet.
+                loggedSplash = true
+                flowLog(gen, "open foreground, not ready yet")
+            }
             attempts++
-            if (attempts == 7 && !retried) {
+            if (attempts == 14 && !retried && fg != pkg) {
                 retried = true
+                flowLog(gen, "open relaunch once")
                 AppCommands.openApp(this, appName)
             }
-            if (attempts >= 16) {
-                say("$opened did not open. Say it again.")
-                captionAction("$opened did not open \u2717")
-                recordHistory(
-                    lastCommandText, "$opened failed to open.")
+            // ~12s cap: cold opens on the S9 can be slow,
+            // but a command must not hang forever.
+            if (attempts >= 80) {
+                if (fg == pkg) {
+                    flowLog(gen, "open timeout, still loading")
+                    say("$opened is open, but still loading.")
+                    captionAction("$opened still loading")
+                    recordHistory(
+                        lastCommandText,
+                        "$opened open, not ready.")
+                } else {
+                    flowLog(gen, "open timeout, never front")
+                    say("$opened did not open. Say it again.")
+                    captionAction("$opened did not open \u2717")
+                    recordHistory(
+                        lastCommandText,
+                        "$opened failed to open.")
+                }
                 backToIdle(6000)
                 return@Runnable
             }
-            handler.postDelayed(poll, 350)
+            handler.postDelayed(poll, 150)
         }
-        handler.postDelayed(poll, 350)
+        handler.postDelayed(poll, 120)
     }
 
     /**
-     * Real swipe + verify the screen moved before saying
+     * Real swipe + three-state verdict before saying
      * "scrolled" (video bug: claimed scroll, same post).
+     * MOVED earns the done line. NOT_MOVED gets exactly one
+     * stronger re-swipe, then "The screen didn't move."
+     * UNKNOWN (sparse tree / mixed evidence) is never
+     * re-swiped — that could skip a Reel — and says
+     * "I swiped, but can't confirm."
      * Orb hides during the swipe so it cannot eat the
-     * gesture. One stronger retry, then honest failure.
+     * gesture. The active window/package is re-checked
+     * immediately before every swipe, so pressing Home
+     * during loading means no swipe on the home screen.
      */
     private fun scrollVerified(
         down: Boolean, horizontal: Boolean,
-        doneLabel: String, announce: Boolean = true
+        doneLabel: String, announce: Boolean = true,
+        expectedPkg: String? = null
     ) {
         val control = XsAccessibilityService.instance
         if (control == null) {
@@ -1478,45 +1556,116 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             backToIdle(5000)
             return
         }
-        val gen = ++verifiedFlowGen
-        val before = control.screenSignature()
-        if (::orbView.isInitialized) {
-            orbView.visibility = View.GONE
-        }
-        fun finish(moved: Boolean) {
+        val gen = commandGen
+        val startPkg = expectedPkg
+            ?: control.foregroundPackage()
+        flowLog(gen, "scroll start pkg=$startPkg")
+        fun finish(line: String, moved: Boolean) {
             updateOverlayVisibility()
+            captionAction(line)
             if (moved) {
-                captionAction(doneLabel)
-                if (announce) say(doneLabel)
-                recordHistory(lastCommandText, doneLabel)
+                if (announce) say(line)
             } else {
-                captionAction("Swiped, screen did not move.")
-                say("I swiped, but the screen did not move.")
-                recordHistory(
-                    lastCommandText, "Scroll did not move screen.")
+                say(line)
             }
+            recordHistory(lastCommandText, line)
+            flowLog(gen, "scroll finish moved=$moved")
             backToIdle(5000)
         }
-        fun attempt(strong: Boolean) {
-            control.scrollAsync(down, horizontal, strong) { ok ->
+        fun attempt(strong: Boolean, isRetry: Boolean) {
+            if (destroyed || gen != commandGen) {
+                flowLog(gen, "scroll attempt stale, dropped")
+                updateOverlayVisibility()
+                return
+            }
+            val svc = XsAccessibilityService.instance
+            if (svc == null) {
+                finish("Phone control is off. I cannot scroll.",
+                    false)
+                return
+            }
+            // Re-check the live window right before swiping:
+            // wrong package (Home pressed, app closed) means
+            // no swipe at all.
+            val rootOk = if (expectedPkg != null) {
+                svc.activeAppRoot(expectedPkg) != null
+            } else {
+                startPkg == null ||
+                    svc.foregroundPackage() == startPkg
+            }
+            if (!rootOk) {
+                flowLog(gen, "scroll aborted, wrong window")
+                finish(
+                    "That app is not in front. " +
+                        "I did not scroll.", false)
+                return
+            }
+            val before = svc.screenFingerprint()
+            flowLog(
+                gen,
+                "scroll swipe strong=$strong retry=$isRetry " +
+                    "before labels=${before.labelled} " +
+                    "hash=${before.hash}")
+            if (::orbView.isInitialized) {
+                orbView.visibility = View.GONE
+            }
+            svc.scrollAsync(down, horizontal, strong) { ok ->
                 handler.postDelayed({
-                    if (destroyed || gen != verifiedFlowGen) {
+                    if (destroyed || gen != commandGen) {
+                        flowLog(
+                            gen,
+                            "scroll callback stale, dropped")
                         updateOverlayVisibility()
                         return@postDelayed
                     }
+                    if (!ok) {
+                        // Gesture rejected/cancelled by Android.
+                        flowLog(gen, "scroll gesture rejected")
+                        if (!isRetry) attempt(true, true)
+                        else finish("I couldn't swipe.", false)
+                        return@postDelayed
+                    }
                     val after = XsAccessibilityService.instance
-                        ?.screenSignature() ?: ""
-                    val moved = ok && after.isNotBlank() &&
-                        after != before
-                    if (moved) finish(true)
-                    else if (!strong) attempt(true)
-                    else finish(false)
-                }, 700)
+                        ?.screenFingerprint()
+                    if (after == null) {
+                        finish(
+                            "I swiped, but can't confirm.",
+                            false)
+                        return@postDelayed
+                    }
+                    val verdict = XsAccessibilityService
+                        .instance?.scrollVerdict(before, after)
+                        ?: XsAccessibilityService
+                            .ScrollVerdict.UNKNOWN
+                    flowLog(
+                        gen,
+                        "scroll verdict=$verdict " +
+                            "after labels=${after.labelled} " +
+                            "hash=${after.hash}")
+                    when (verdict) {
+                        XsAccessibilityService
+                            .ScrollVerdict.MOVED ->
+                            finish(doneLabel, true)
+                        XsAccessibilityService
+                            .ScrollVerdict.NOT_MOVED ->
+                            if (!isRetry) {
+                                attempt(true, true)
+                            } else {
+                                finish(
+                                    "The screen didn't move.",
+                                    false)
+                            }
+                        XsAccessibilityService
+                            .ScrollVerdict.UNKNOWN ->
+                            finish(
+                                "I swiped, but can't confirm.",
+                                false)
+                    }
+                }, 900)
             }
         }
-        attempt(false)
+        attempt(false, false)
     }
-
 
     /**
      * App did not open: suggest the closest installed app
@@ -1547,6 +1696,11 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun handleUserText(raw: String, heardOriginal: String = raw) {
+        // New command cancels any verified open/scroll flow
+        // still running from the previous command: its polls,
+        // timers and gesture callbacks become stale and can
+        // neither speak nor swipe (command ID guard).
+        commandGen++
         // Comprehension: mishearing dictionary first, so he acts
         // on what the user meant, not recognizer noise.
         var text = Comprehension.normalize(this, raw)
@@ -1582,7 +1736,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // hearing had to be corrected, so a misunderstanding
         // is caught before/without a wrong claim. Clear
         // commands echo in their short result instead.
-        if (Comprehension.clean(heardOriginal) != text &&
+        val reflexFast = AppCommands.parseOpenCommand(text) != null ||
+            PhoneControl.parse(text) != null
+        if (!reflexFast &&
+            Comprehension.clean(heardOriginal) != text &&
             Comprehension.classify(text, lastTopic) !in setOf(
                 Comprehension.Intent.CHAT,
                 Comprehension.Intent.QUESTION,
@@ -3068,7 +3225,10 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     captionAction("$opened open, scrolling\u2026")
                     scrollVerified(
                         command.down, command.horizontal,
-                        "$opened open. $label")
+                        "$opened open. $label",
+                        expectedPkg = AppCommands
+                            .packageForApp(this, command.app)
+                            ?.first)
                 }
             }
             is PhoneControl.Command.WhatsAppSend ->
@@ -3767,8 +3927,16 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         val control = XsAccessibilityService.instance
             ?: return ""
         val pkg = control.foregroundPackage().orEmpty()
+        // Counters/times excluded + digits masked, so a
+        // ticking timer cannot fake a screen change.
         val texts = control.readScreenTexts(30)
-            .map { PhoneControl.maskSecrets(it) }
+            .filterNot {
+                XsAccessibilityService.isCounterOrTime(it)
+            }
+            .map {
+                XsAccessibilityService.normalizeLabel(
+                    PhoneControl.maskSecrets(it))
+            }
         return pkg + "|" + texts.joinToString("|")
     }
 

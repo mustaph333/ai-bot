@@ -246,6 +246,22 @@ object AppCommands {
         return pkg to label
     }
 
+    // Launcher list cache: queryIntentActivities is slow on
+    // the S9 and ran on every open/closest check.
+    private var launcherCache: List<ResolveInfo>? = null
+    private var launcherCacheAt = 0L
+    fun launcherAppsCached(context: Context): List<ResolveInfo> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        launcherCache?.let { if (now - launcherCacheAt < 60_000) return it }
+        val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val list = try { context.packageManager.queryIntentActivities(q, 0) } catch (_: Exception) { emptyList() }
+        launcherCache = list; launcherCacheAt = now
+        return list
+    }
+    /** Launch an already-resolved package (no second resolve). */
+    fun launchResolved(context: Context, pkg: String, label: String): String? =
+        if (launchPackage(context, pkg)) label else null
+
     fun openApp(context: Context, rawName: String): String? {
         // "open signal": real Signal if installed, else the
         // recognizer meant Instagram (normalizeAppName alias).
@@ -355,11 +371,7 @@ object AppCommands {
         val name = normalizeAppName(rawName)
         if (name.isBlank()) return null
         val pm = context.packageManager
-        val query = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-        val labels = try {
-            pm.queryIntentActivities(query, PackageManager.MATCH_ALL)
-        } catch (_: Exception) { return null }
+        val labels = launcherAppsCached(context)
             .filter { it.activityInfo.packageName != context.packageName }
             .map { it.loadLabel(pm).toString().trim() }
             .filter { it.isNotBlank() }
@@ -430,12 +442,7 @@ object AppCommands {
 
     private fun fuzzyLauncherApp(context: Context, name: String): ResolveInfo? {
         val pm = context.packageManager
-        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps: List<ResolveInfo> = try {
-            pm.queryIntentActivities(query, PackageManager.MATCH_ALL)
-        } catch (_: Exception) {
-            return null
-        }
+        val apps: List<ResolveInfo> = launcherAppsCached(context)
         val words = name.split(" ").filter { it.isNotEmpty() }
         var best: ResolveInfo? = null
         var bestScore = 0
