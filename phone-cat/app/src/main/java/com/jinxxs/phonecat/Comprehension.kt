@@ -94,6 +94,8 @@ object Comprehension {
         "scrol" to "scroll", "scrool" to "scroll",
         "school down" to "scroll down",
         "scroll dawn" to "scroll down",
+        "school dawn" to "scroll down", "scroll down please" to "scroll down",
+        "swipe dawn" to "scroll down", "scroll app" to "scroll up",
         "scroll dan" to "scroll down",
         "hey pro" to "hey bro", "ok pro" to "ok bro",
         "you tub" to "youtube", "insta gramme" to "instagram",
@@ -635,6 +637,24 @@ object Comprehension {
                 ) return Verdict.Clarify(topRaw, cand)
             }
         }
+        // .13: a cleanly parseable command ACTS. Samsung/Google
+        // often return no confidence scores and wording variants
+        // ("scroll down"/"scrolling down"); clarifying those made
+        // Bro feel deaf (user repeats, nothing happens). Only a
+        // rival naming a DIFFERENT app/target, or very low score,
+        // still clarifies below.
+        val clearCommand = PhoneControl.parse(top) != null ||
+            AppCommands.parseOpenCommand(top) != null ||
+            CoreCommands.parse(top) != null
+        if (clearCommand && (topScore == null || topScore >= 0.35f)) {
+            val topApp = AppCommands.parseOpenCommand(top)
+            val rivalApp = rivals.firstNotNullOfOrNull {
+                AppCommands.parseOpenCommand(it.second) }
+            if (topApp == null || rivalApp == null ||
+                rivalApp.equals(topApp, true)) {
+                return Verdict.Act(top, topIntent)
+            }
+        }
         // Rival with a different clear intent: clarify unless
         // the top is confident AND clearly ahead of the rival.
         val rival = rivals.firstOrNull { r ->
@@ -670,7 +690,7 @@ object Comprehension {
         // understood command before acting — never act on a
         // maybe. Candidate may equal top ("did you mean open
         // instagram?"); yes then executes it and learns.
-        if (topScore != null && topScore < 0.55f &&
+        if (topScore != null && topScore < 0.35f &&
             topIntent != Intent.CHAT &&
             topIntent != Intent.QUESTION
         ) {
@@ -679,15 +699,7 @@ object Comprehension {
                 topRaw, if (cand != null && cand != top) cand
                 else top)
         }
-        // No score and alternatives disagree on the words of
-        // a command: ask, do not pick one silently.
-        if (topScore == null && rivals.isNotEmpty() &&
-            topIntent != Intent.CHAT &&
-            topIntent != Intent.QUESTION &&
-            rivals.any { it.second != top }
-        ) {
-            return Verdict.Clarify(topRaw, top)
-        }
+        // .13: no-score wording disagreement alone never blocks a command.
         return Verdict.Act(top, topIntent)
     }
 }

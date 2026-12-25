@@ -1,7 +1,11 @@
 package com.jinxxs.phonecat
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.widget.Toast
 import android.net.Uri
 import android.os.Build
 import org.json.JSONObject
@@ -193,6 +197,12 @@ object BroUpdater {
     }
 
     /** Blocking network call — run off the main thread. */
+    /** Claude Updater: automatic checks at most daily,
+     *  silent unless there is news. Manual tap always runs. */
+    fun autoCheckDue(ctx: Context): Boolean =
+        System.currentTimeMillis() -
+            Prefs.lastUpdateCheckAt(ctx) >= 86_400_000L
+
     fun check(ctx: Context): CheckResult {
         Prefs.setLastUpdateCheckAt(ctx, System.currentTimeMillis())
         val errors = mutableListOf<String>()
@@ -367,6 +377,68 @@ object BroUpdater {
                 "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * Claude Updater session install: PackageInstaller
+     * session instead of a VIEW intent — Android still
+     * shows its own confirm screen (STATUS_PENDING_USER_
+     * ACTION via BroInstallReceiver), never silent, and
+     * the result is reported in plain words. APK already
+     * verified same-package/newer in download().
+     * Blocking file copy — run off the main thread.
+     * Returns false if the session could not start, so
+     * the caller can fall back to installIntent().
+     */
+    fun installViaSession(ctx: Context, apk: File): Boolean {
+        return try {
+            val pi = ctx.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams
+                    .MODE_FULL_INSTALL)
+            val id = pi.createSession(params)
+            pi.openSession(id).use { session ->
+                session.openWrite("bro", 0, apk.length())
+                    .use { out ->
+                        apk.inputStream().use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
+                val flags =
+                    PendingIntent.FLAG_UPDATE_CURRENT or
+                        if (Build.VERSION.SDK_INT >= 31)
+                            PendingIntent.FLAG_MUTABLE else 0
+                val done = PendingIntent.getBroadcast(
+                    ctx, id,
+                    Intent(ctx, BroInstallReceiver::class.java),
+                    flags)
+                session.commit(done.intentSender)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+/** Claude Updater install result, plain words. */
+class BroInstallReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        when (i.getIntExtra(
+            PackageInstaller.EXTRA_STATUS, -1)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION ->
+                @Suppress("DEPRECATION")
+                i.getParcelableExtra<Intent>(
+                    Intent.EXTRA_INTENT)?.let {
+                    c.startActivity(it.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            PackageInstaller.STATUS_SUCCESS -> {}
+            else -> Toast.makeText(
+                c,
+                "Update wasn't installed. " +
+                    "Keep your current Bro.",
+                Toast.LENGTH_LONG).show()
         }
     }
 }

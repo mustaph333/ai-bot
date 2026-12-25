@@ -63,6 +63,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var onItCard: View? = null
     private var onItDetail: TextView? = null
     private var onItButton: TextView? = null
+    private var homeStatus: TextView? = null
+    private var homeMainButton: TextView? = null
+    private var homeStopButton: TextView? = null
     // One-Allow start flow: Start -> Allow dialog (consent)
     // -> overlay Allow -> mic Allow -> session starts.
     // pendingStart survives the trip to system settings.
@@ -125,6 +128,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val updateBtn = button("Update") { runUpdate() }
         updateButton = updateBtn
         root.addView(updateBtn)
+        root.addView(button("Bro keeps stopping (battery)") {
+            // Claude BroUi settings: plain battery help.
+            try {
+                startActivity(Intent(
+                    Settings
+                        .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                toast("Find Bro and choose Don't optimize, " +
+                    "so Samsung does not stop him.")
+            } catch (_: Exception) {
+                toast("Open Settings → Apps → Bro → " +
+                    "Battery → Unrestricted.")
+            }
+        })
+        root.addView(label(
+            "Floating orb: tap to pause, double-tap to " +
+                "stop, hold for settings, drag to move. " +
+                "Bro listens only after you tap Start.",
+            13f, Color.rgb(190, 215, 255)))
         val crashText = CrashLog.lastCrash(this)
         root.addView(label(
             if (crashText != null)
@@ -1049,6 +1070,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 FrameLayout.LayoutParams.MATCH_PARENT))
         })
         tts = TextToSpeech(this, this)
+        // Claude Updater: automatic check at most daily,
+        // silent unless a newer Bro exists. Never downloads
+        // or installs by itself — the user taps Update.
+        if (BroUpdater.autoCheckDue(this)) {
+            Thread {
+                val r = BroUpdater.check(this)
+                if (r is BroUpdater.CheckResult.Newer) {
+                    mainHandler.post {
+                        updateStatus?.text =
+                            "New Bro ${r.info.versionName} " +
+                                "is ready. Tap Update — " +
+                                "your key and settings stay."
+                        toast("New Bro ${r.info.versionName} " +
+                            "ready — Settings → Update Bro.")
+                    }
+                }
+            }.start()
+        }
         if (intent?.getBooleanExtra(
                 OverlayService.EXTRA_AUTO_START, false) == true
         ) {
@@ -1363,9 +1402,25 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                                         "downloaded. Confirm in " +
                                         "Android's installer — " +
                                         "your key and settings stay."
-                                startActivity(
-                                    BroUpdater.installIntent(
-                                        this, apk))
+                                Thread {
+                                    val ok = BroUpdater
+                                        .installViaSession(
+                                            this, apk)
+                                    if (!ok) mainHandler.post {
+                                        try {
+                                            startActivity(
+                                                BroUpdater
+                                                    .installIntent(
+                                                        this, apk))
+                                        } catch (_: Exception) {
+                                            updateStatus?.text =
+                                                "Installer did " +
+                                                    "not open. " +
+                                                    "Tap Update " +
+                                                    "to try again."
+                                        }
+                                    }
+                                }.start()
                             }
                         }
                     } catch (e: Exception) {
@@ -1550,6 +1605,23 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun refreshHomeBar() {
         val bar = homeBar ?: return
+        when (OverlayService.sessionState) {
+            BroSessionState.ACTIVE -> {
+                homeStatus?.text = "Listening"
+                homeMainButton?.text = "Pause"
+                homeStopButton?.visibility = View.VISIBLE
+            }
+            BroSessionState.PAUSED -> {
+                homeStatus?.text = "Paused"
+                homeMainButton?.text = "Resume"
+                homeStopButton?.visibility = View.VISIBLE
+            }
+            BroSessionState.OFF -> {
+                homeStatus?.text = "Ready — tap Start to talk"
+                homeMainButton?.text = "Start"
+                homeStopButton?.visibility = View.GONE
+            }
+        }
         when (OverlayService.sessionState) {
             BroSessionState.ACTIVE -> {
                 bar.status = BroStatus.LISTENING
@@ -1861,6 +1933,56 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         column.addView(bar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(118f)))
+        // Claude BroUi easy home: one plain status line
+        // (live region) + big Start/Pause and Stop buttons,
+        // so nobody must guess the bar is tappable.
+        val statusLine = homeText(
+            "Ready — tap Start to talk", 17f, navy,
+            bold = true, center = true).apply {
+            accessibilityLiveRegion =
+                View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(0, dp(10f), 0, dp(8f))
+        }
+        homeStatus = statusLine
+        column.addView(statusLine)
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun bigButton(
+            text: String, fill: Int, tap: () -> Unit
+        ): TextView = TextView(this).apply {
+            this.text = text
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            minHeight = dp(64f)
+            background = pillBackground(fill, fill, 24f)
+            setOnClickListener { tap() }
+        }
+        val mainBtn = bigButton(
+            "Start", Color.rgb(25, 110, 235)) {
+            homeSessionToggle()
+            mainHandler.postDelayed({ refreshHomeBar() }, 500)
+        }
+        homeMainButton = mainBtn
+        controls.addView(mainBtn, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { rightMargin = dp(6f) })
+        val stopBtn = bigButton(
+            "Stop", Color.rgb(179, 54, 74)) {
+            startForegroundService(
+                Intent(this, OverlayService::class.java)
+                    .setAction(
+                        OverlayService.ACTION_STOP_SESSION))
+            mainHandler.postDelayed({ refreshHomeBar() }, 500)
+        }
+        stopBtn.visibility = View.GONE
+        homeStopButton = stopBtn
+        controls.addView(stopBtn, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { leftMargin = dp(6f) })
+        column.addView(controls)
         refreshHomeBar()
         return frame
     }
@@ -1889,7 +2011,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         Button(this).apply {
             this.text = text
             setAllCaps(false)
-            textSize = 15f
+            textSize = 17f
+            minHeight = dp(64f)
             setTextColor(Color.rgb(13, 35, 80))
             background = pillBackground(
                 Color.WHITE,

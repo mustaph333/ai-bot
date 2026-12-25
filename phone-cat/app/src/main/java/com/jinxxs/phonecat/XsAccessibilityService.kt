@@ -278,6 +278,40 @@ class XsAccessibilityService : AccessibilityService() {
      *  when Android reports the gesture completed, false if
      *  cancelled/rejected. [strong] = longer, slower swipe
      *  for the retry when the screen did not move. */
+    /** .13 fallback: ACTION_SCROLL on the largest visible
+     *  scrollable node (Instagram feed RecyclerView). Gesture
+     *  can be eaten/snap back; node scroll is deterministic.
+     *  Returns true only if Android accepted the action. */
+    fun scrollNode(down: Boolean): Boolean {
+        val root = activeAppRoot() ?: return false
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0L
+        val screenH = resources.displayMetrics.heightPixels
+        fun walk(n: AccessibilityNodeInfo) {
+            if (n.isVisibleToUser && n.isScrollable && !n.isPassword) {
+                val r = Rect(); n.getBoundsInScreen(r)
+                val area = r.width().toLong() * r.height()
+                // Claude guards: tall list only — skip the
+                // stories tray (rowCount 1) and the
+                // horizontal tab pager, either of which
+                // would "scroll" the wrong thing.
+                if (r.height() > screenH / 2 && area > bestArea &&
+                    n.className?.toString() !=
+                    "androidx.viewpager.widget.ViewPager" &&
+                    n.collectionInfo?.rowCount != 1
+                ) { bestArea = area; best = n }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+        }
+        walk(root)
+        val node = best ?: return false
+        return try {
+            node.performAction(
+                if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        } catch (_: Exception) { false }
+    }
+
     fun scrollAsync(
         down: Boolean, horizontal: Boolean, strong: Boolean,
         done: (Boolean) -> Unit
@@ -303,7 +337,7 @@ class XsAccessibilityService : AccessibilityService() {
             path.lineTo((startX + endX) / 2f, y)
             path.lineTo(endX, y)
         } else {
-            val x = w * 0.46f
+            val x = w * 0.50f
             val startY = h * if (down) {
                 if (strong) 0.86f else 0.78f
             } else if (strong) 0.18f else 0.26f
@@ -321,7 +355,7 @@ class XsAccessibilityService : AccessibilityService() {
         // not fling past a Reel.
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(
-                path, 0, if (strong) 360 else 280))
+                path, 0, if (strong) 300 else 220))
             .build()
         val callback = done?.let {
             object : GestureResultCallback() {

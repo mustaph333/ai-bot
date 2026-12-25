@@ -166,7 +166,7 @@ class BroOrbView(context: Context) : View(context) {
         canvas.drawText(label(), textX, cy + 18f, statusPaint)
         canvas.drawText(detail, textX, cy + 54f, detailPaint)
 
-        // Vsync 30-60fps while active only; static idle.
-        if (active) postInvalidateOnAnimation()
+        // Claude battery snippet: ~30fps while active.
+        if (isShown && active) postInvalidateDelayed(33)
     }
 }

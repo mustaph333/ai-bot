@@ -517,7 +517,16 @@ class BroListeningBarView(context: Context) : View(context) {
             else -> 0f
         }
         val level = if (active) smoothLevel(targetLevel, now)
-            else { displayedLevel = 0f; lastFrameAt = 0L; 0f }
+            else {
+                // Short settle decay (Claude battery snippet):
+                // a few 33ms frames while level falls to rest,
+                // then fully static — no idle loop.
+                displayedLevel =
+                    if (displayedLevel > 0.01f)
+                        displayedLevel * 0.72f else 0f
+                lastFrameAt = 0L
+                displayedLevel
+            }
 
         // Glowing orb, left.
         val orbCx = if (compact) 40f * d else 58f * d
@@ -644,10 +653,12 @@ class BroListeningBarView(context: Context) : View(context) {
                 stopRect, 3f * d, 3f * d, paint)
         }
 
-        // Vsync-driven (30-60fps) ONLY while listening or
-        // speaking; idle/thinking/paused draw once and stay
-        // static — low energy, no redraw loop.
-        if (active) postInvalidateOnAnimation()
+        // Claude battery snippet (2026-12-25): ~30fps cap
+        // while listening/speaking, plus a short settle
+        // while the level decays; idle/thinking/paused
+        // draw once and stay static — low energy.
+        if (isShown && (active || displayedLevel > 0.01f))
+            postInvalidateDelayed(33)
     }
 
     private fun wrapText(
@@ -837,7 +848,16 @@ class BroFloatingOrbView(context: Context) : View(context) {
             else -> 0f
         }
         val level = if (active) smoothLevel(targetLevel, now)
-            else { displayedLevel = 0f; lastFrameAt = 0L; 0f }
+            else {
+                // Short settle decay (Claude battery snippet):
+                // a few 33ms frames while level falls to rest,
+                // then fully static — no idle loop.
+                displayedLevel =
+                    if (displayedLevel > 0.01f)
+                        displayedLevel * 0.72f else 0f
+                lastFrameAt = 0L
+                displayedLevel
+            }
         val color = accent()
         val baseR = min(w, h) * 0.30f
         // Slow breathing (~4s), not a hard pulse.
@@ -900,9 +920,11 @@ class BroFloatingOrbView(context: Context) : View(context) {
             level, color, d, active, bodyShader, glowShader,
             alpha = if (status == BroStatus.PAUSED) 150 else 255)
 
-        // Vsync-driven (30-60fps) ONLY while listening or
-        // speaking; idle/thinking/paused draw once and stay
-        // static — low energy, no redraw loop.
-        if (active) postInvalidateOnAnimation()
+        // Claude battery snippet (2026-12-25): ~30fps cap
+        // while listening/speaking, plus a short settle
+        // while the level decays; idle/thinking/paused
+        // draw once and stay static — low energy.
+        if (isShown && (active || displayedLevel > 0.01f))
+            postInvalidateDelayed(33)
     }
 }

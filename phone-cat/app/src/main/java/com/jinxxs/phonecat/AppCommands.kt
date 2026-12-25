@@ -258,6 +258,30 @@ object AppCommands {
         launcherCache = list; launcherCacheAt = now
         return list
     }
+    /** Lowercase launcher label -> package, for
+     *  CommandParser (Claude). Known-app aliases included
+     *  so "instagram" resolves even if its label differs;
+     *  only installed packages are added. */
+    fun launcherLabelPackages(
+        context: Context
+    ): Map<String, String> {
+        val pm = context.packageManager
+        val out = LinkedHashMap<String, String>()
+        for (info in launcherAppsCached(context)) {
+            val label = info.loadLabel(pm).toString()
+                .lowercase(Locale.US).trim()
+            if (label.isNotEmpty()) {
+                out.putIfAbsent(
+                    label, info.activityInfo.packageName)
+            }
+        }
+        for ((name, pkgs) in KNOWN) {
+            val pkg = pkgs.firstOrNull { isInstalled(context, it) }
+            if (pkg != null) out.putIfAbsent(name, pkg)
+        }
+        return out
+    }
+
     /** Launch an already-resolved package (no second resolve). */
     fun launchResolved(context: Context, pkg: String, label: String): String? =
         if (launchPackage(context, pkg)) label else null

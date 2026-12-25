@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -657,6 +658,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun clearSessionWork() {
+        commandFlow?.cancel()
+        commandFlow = null
         controlFlowGen++
         brainGen++
         pendingConfirmAction = null
@@ -1394,6 +1397,32 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
      */
     private var commandGen = 0
 
+    // Claude CommandFlow for open/scroll (2026-12-25).
+    // Recreated per command so it never holds a stale
+    // accessibility service; cancelled by any new command
+    // or session end.
+    private var commandFlow: CommandFlow? = null
+
+    /** Orb pass-through (Claude snippet, adapted names):
+     *  while a swipe runs the orb window must not eat the
+     *  gesture. Restored on flow finish/cancel. */
+    private fun setOrbPassThrough(on: Boolean) {
+        if (!::orbView.isInitialized ||
+            !::orbParams.isInitialized || !::wm.isInitialized
+        ) return
+        val lp = orbParams
+        lp.flags = if (on) {
+            lp.flags or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            lp.flags and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        try {
+            wm.updateViewLayout(orbView, lp)
+        } catch (_: Exception) {}
+    }
+
     /** Local-only flow log for on-phone diagnosis. Counts,
      *  hashes and verdicts only — never screen labels,
      *  never personal data, never sent anywhere. */
@@ -1572,7 +1601,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             flowLog(gen, "scroll finish moved=$moved")
             backToIdle(5000)
         }
-        fun attempt(strong: Boolean, isRetry: Boolean) {
+        fun attempt(strong: Boolean, isRetry: Boolean, stage: Int = 0) {
             if (destroyed || gen != commandGen) {
                 flowLog(gen, "scroll attempt stale, dropped")
                 updateOverlayVisibility()
@@ -1608,6 +1637,30 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     "hash=${before.hash}")
             if (::orbView.isInitialized) {
                 orbView.visibility = View.GONE
+            }
+            if (stage == 1 && !horizontal) {
+                // .13: deterministic node-scroll fallback
+                // (Instagram feed) before stronger gesture.
+                val nodeOk = svc.scrollNode(down)
+                flowLog(gen, "scroll node ok=$nodeOk")
+                handler.postDelayed({
+                    if (destroyed || gen != commandGen) {
+                        updateOverlayVisibility(); return@postDelayed
+                    }
+                    val after = XsAccessibilityService.instance
+                        ?.screenFingerprint()
+                    val verdict = if (after == null)
+                        XsAccessibilityService.ScrollVerdict.UNKNOWN
+                    else XsAccessibilityService.instance
+                        ?.scrollVerdict(before, after)
+                        ?: XsAccessibilityService.ScrollVerdict.UNKNOWN
+                    flowLog(gen, "scroll node verdict=$verdict")
+                    if (verdict == XsAccessibilityService
+                            .ScrollVerdict.MOVED) {
+                        finish(doneLabel, true)
+                    } else attempt(true, true, 2)
+                }, 700)
+                return
             }
             svc.scrollAsync(down, horizontal, strong) { ok ->
                 handler.postDelayed({
@@ -1649,7 +1702,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                         XsAccessibilityService
                             .ScrollVerdict.NOT_MOVED ->
                             if (!isRetry) {
-                                attempt(true, true)
+                                attempt(false, true, 1)
                             } else {
                                 finish(
                                     "The screen didn't move.",
@@ -1657,7 +1710,9 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                             }
                         XsAccessibilityService
                             .ScrollVerdict.UNKNOWN ->
-                            finish(
+                            if (!isRetry && !horizontal) {
+                                attempt(false, true, 1)
+                            } else finish(
                                 "I swiped, but can't confirm.",
                                 false)
                     }
@@ -1701,6 +1756,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         // timers and gesture callbacks become stale and can
         // neither speak nor swipe (command ID guard).
         commandGen++
+        commandFlow?.cancel()
+        commandFlow = null
         // Comprehension: mishearing dictionary first, so he acts
         // on what the user meant, not recognizer noise.
         var text = Comprehension.normalize(this, raw)
@@ -4883,11 +4940,35 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         r.startListening(intent)
     }
 
+    /** Claude Speech.kt: prefer Google's recogniser
+     *  component explicitly — the default on Samsung can
+     *  resolve to a weaker engine. Falls back to default. */
+    private fun googleRecognizerComponent(): ComponentName? =
+        try {
+            packageManager.queryIntentServices(
+                Intent(
+                    android.speech.RecognitionService
+                        .SERVICE_INTERFACE), 0)
+                .map {
+                    ComponentName(
+                        it.serviceInfo.packageName,
+                        it.serviceInfo.name)
+                }
+                .firstOrNull {
+                    it.packageName ==
+                        "com.google.android.googlequicksearchbox"
+                }
+        } catch (_: Exception) {
+            null
+        }
+
     /** Single recognizer instance, reused for tap-to-talk and wake word. */
     private fun ensureRecognizer(): SpeechRecognizer? {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return null
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer = googleRecognizerComponent()?.let {
+                SpeechRecognizer.createSpeechRecognizer(this, it)
+            } ?: SpeechRecognizer.createSpeechRecognizer(this)
             recognizer?.setRecognitionListener(listener)
         }
         return recognizer
@@ -4936,6 +5017,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         wake: Boolean = false, barge: Boolean = false
     ): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             // the user's accent: language from settings / voice
             // ("listen in arabic"), AUTO rotates on failure.
@@ -4970,7 +5053,7 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
             // Top-8 alternatives + confidence: judge() re-ranks
             // them with app/command vocabulary, so a clear
             // "open instagram" alternative beats a garbled top.
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 10)
             // Vocabulary bias where the recognizer supports it
             // (Android 13+; ignored harmlessly below that, the
             // re-rank in judge() covers older phones).
@@ -4981,7 +5064,8 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
                     "open YouTube", "open TikTok", "scroll down",
                     "scroll up", "close Instagram", "go home",
                     "read screen", "open camera", "open messages",
-                    "timer", "remind me", "weather", "battery")
+                    "timer", "remind me", "weather", "battery",
+                    "yes", "no", "open Instagram and scroll down")
             )
             // Do not cut speech early: long silence tolerance,
             // especially for commands with a pause mid-phrase
@@ -6248,6 +6332,86 @@ class OverlayService : Service(), TextToSpeech.OnInitListener {
         listeningForCommand = false
         Prefs.setWakeHeardAt(this, System.currentTimeMillis())
         wakeBackoffMs = WAKE_RESTART_MS
+
+        // Claude CommandParser + CommandFlow: the narrow
+        // open/scroll grammar runs the verified flow
+        // directly (ready-wait, orb pass-through, shifted-
+        // label verdict). Ask = rival app / low similarity
+        // -> existing did-you-mean. Other -> judge below,
+        // unchanged. No accessibility service -> fall
+        // through to the existing verified path.
+        val flowSvc = XsAccessibilityService.instance
+        if (flowSvc != null) {
+            val parsed = CommandParser.parse(
+                commandAlts,
+                if (commandScores.size == commandAlts.size) {
+                    commandScores.toFloatArray()
+                } else null,
+                AppCommands.launcherLabelPackages(this))
+            when (parsed) {
+                is BroHeard.Run -> {
+                    commandGen++
+                    lastHeardText = heard
+                    lastHeardAt =
+                        SystemClock.elapsedRealtime()
+                    lastCommandText = commandAlts[0]
+                    showCaption("Heard: “$heard”", 5000)
+                    if (parsed.app != null) {
+                        markAppOpened()
+                        captionAction(
+                            "Opening ${parsed.label}…")
+                    }
+                    val flow = CommandFlow(
+                        flowSvc,
+                        passThrough = { on ->
+                            setOrbPassThrough(on)
+                        },
+                        say = { line -> say(line) },
+                        onDone = { line ->
+                            captionAction(line)
+                            recordHistory(lastCommandText, line)
+                            updateOverlayVisibility()
+                            backToIdle(5000)
+                        })
+                    commandFlow = flow
+                    flow.run(parsed)
+                    scheduleWake(WAKE_RESTART_MS)
+                    return
+                }
+                is BroHeard.Ask -> {
+                    pendingClarifyHeard = heard
+                    pendingClarifyCandidate =
+                        "open " + parsed.label +
+                            when (parsed.cmd.scrollUp) {
+                                true -> " and scroll up"
+                                false -> " and scroll down"
+                                null -> ""
+                            }
+                    pendingClarifyAt =
+                        SystemClock.elapsedRealtime()
+                    lastHeardText = heard
+                    lastHeardAt =
+                        SystemClock.elapsedRealtime()
+                    val niceLabel = parsed.label
+                        .replaceFirstChar { it.uppercase() }
+                    say(
+                        "I heard \"$heard\" — did you mean " +
+                            "open $niceLabel? Say yes or no.")
+                    showCaption(
+                        "Heard: “$heard” → did you mean " +
+                            "$niceLabel? Yes / no", 10000)
+                    handler.postDelayed({
+                        if (pendingClarifyCandidate
+                                .isNotEmpty() && !destroyed
+                        ) {
+                            startCommandListen()
+                        }
+                    }, 2200)
+                    return
+                }
+                BroHeard.Other -> Unit // judge below
+            }
+        }
 
         when (val verdict = Comprehension.judge(
             this, commandAlts,

@@ -132,6 +132,11 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
+        <!-- Claude Updater: PackageInstaller result. -->
+        <receiver
+            android:name=".BroInstallReceiver"
+            android:exported="false" />
+
         <!-- Timers/reminders fire here: notification + voice. -->
         <receiver
             android:name=".ReminderReceiver"
